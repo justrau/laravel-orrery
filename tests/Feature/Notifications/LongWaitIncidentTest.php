@@ -294,6 +294,7 @@ final class LongWaitIncidentTest extends TestCase
         }
 
         self::assertCount(1, $this->recovered, 'a known wait of 1 s is quiet');
+        self::assertSame(0, $this->recovered[0]->seconds, 'an undecided minute is not a minute over the threshold');
         self::assertSame(['ok' => true], $this->pingLongWaits());
     }
 
