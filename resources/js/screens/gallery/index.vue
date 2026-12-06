@@ -7,6 +7,7 @@
     import FilterBar from '../../components/ui/FilterBar.vue';
     import Notice from '../../components/ui/Notice.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
+    import StatTiles from '../../components/ui/StatTiles.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
@@ -113,7 +114,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, ToolbarControls, WaitGauge},
+        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -123,6 +124,23 @@
 
             return {
                 now,
+                statTiles: [
+                    {key: 'total', label: 'Total', value: 12480},
+                    {key: 'processed', label: 'Processed', value: 12016},
+                    {key: 'pending', label: 'Pending', value: 0},
+                    {key: 'failed', label: 'Failed', value: 464, tone: 'danger'},
+                ],
+                statTilesUnknown: [
+                    {key: 'total', label: 'Total', value: 540},
+                    {key: 'processed', label: 'Processed', value: null},
+                    {key: 'pending', label: 'Pending', value: 128},
+                    {key: 'failed', label: 'Failed', value: 23, unknown: true},
+                ],
+                statTilesAtLeast: [
+                    {key: 'progress', label: 'Progress', value: '76%', wide: true},
+                    {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
+                    {key: 'failed', label: 'Failed', value: 1000, atLeast: true, tone: 'danger'},
+                ],
                 from,
                 to,
                 sheet: {open: false, tone: 'primary'},
@@ -322,6 +340,16 @@
                 <wait-gauge size="large" :oldest-age="134" :threshold="60" :over-limit="true" />
             </div>
         </template>
+
+        <section class="g-section" data-gallery="stat-tiles">
+            <h2 class="g-heading">StatTiles</h2>
+            <div class="g-label">Counts, one in danger</div>
+            <stat-tiles :tiles="statTiles" />
+            <div class="g-label">Unknown values ("—", never 0)</div>
+            <stat-tiles :tiles="statTilesUnknown" />
+            <div class="g-label">At least, a wide tile, stale</div>
+            <stat-tiles :tiles="statTilesAtLeast" :stale="true" />
+        </section>
 
         <section class="g-section" data-gallery="gauges">
             <h2 class="g-heading">WaitGauge</h2>
