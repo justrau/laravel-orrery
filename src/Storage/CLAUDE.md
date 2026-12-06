@@ -15,6 +15,7 @@
 - Postgres, direct: `READ COMMITTED`, `lock_timeout = '5s'`, `statement_timeout`, `idle_in_transaction_session_timeout = '30s'`.
 - Postgres, pooled (`sessions.pooled`, read by `PackageSession::pooledSetting()`: true, a boolean word or a list of names, also comma-separated; or Laravel's `pooled`/`direct` keys): no session `SET`. Transactions begin with `SET LOCAL` timeouts in one `exec()`; each autocommit statement carries its own `SET LOCAL`. Only the server's default `search_path` is supported; relations are named with their schema. Namespace-changing `server_options` are refused (`PooledSessionRefused`).
 - SQLite: `busy_timeout` 5000 ms. On a host file only `busy_timeout` and `foreign_key_constraints`; an automatic session opens it read-only, an operator session read-write.
+- The counts of bulk runs and `orrery:forget --all` (`CommittedReads`): on MySQL and MariaDB each chunk (`LockedChunks`, at most 1,000 rows) is a `READ COMMITTED` transaction of its own (`SET TRANSACTION ISOLATION LEVEL READ COMMITTED` right before it: record locks only, no gap locks) with `FOR SHARE NOWAIT` (MariaDB `LOCK IN SHARE MODE NOWAIT`); a conflict reads that chunk again, until 5 s. On Postgres the count waits in `pg_locks` for the writers of the allocating table and takes no lock.
 
 ## The connect bound
 
