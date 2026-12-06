@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Justrau\Orrery\Tests\Feature\Schema;
 
 use Illuminate\Database\Connection;
+use Illuminate\Support\Facades\Artisan;
 use Justrau\Orrery\Control\SignalState;
 use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Database\Schema\SchemaStatus;
@@ -99,6 +100,39 @@ final class SignalScopeUpgradeTest extends TestCase
         self::assertSame(11, PackageSchema::installedVersion($mirror));
         self::assertSame($after, $this->rows($mirror));
         self::assertSame(PackageSchema::byteExactCollation($mirror), $this->scopeCollation($mirror));
+    }
+
+    /**
+     * Rejects: an upgrade migration that `php artisan migrate` does not find or run (a wrong
+     * file name, a connection other than the mirror's, an up() that does not call upgradeTo()),
+     * and a migration run that leaves the marker at 10 or the case-insensitive collation.
+     * Still passes: a migration that the package's provider would not load without `--path`
+     * (MigrationLoadingTest covers the loading).
+     */
+    public function test_php_artisan_migrate_runs_the_upgrade_migration_from_the_baseline(): void
+    {
+        $mirror = $this->mirror();
+        $name = $this->testEnvironment()->mirrorConnectionName();
+        $migrations = $this->app['db']->connection($name)->table('migrations');
+        $v11 = '2026_12_06_000000_upgrade_orrery_schema_to_v11';
+        $batch = (int) (clone $migrations)->where('migration', '2026_09_23_000000_create_orrery_tables')->value('batch');
+        self::assertGreaterThan(0, $batch, 'The harness recorded the main migration.');
+
+        // A deploy of this release on a mirror of the baseline: the main migration is recorded, the upgrade is not.
+        $this->buildBaseline($mirror);
+        (clone $migrations)->where('migration', $v11)->delete();
+        self::assertSame(PackageSchema::BASELINE, PackageSchema::installedVersion($mirror));
+
+        $status = Artisan::call('migrate', ['--database' => $name, '--path' => (string) realpath(dirname(__DIR__, 3).'/database/migrations'), '--realpath' => true, '--force' => true]);
+        $output = Artisan::output();
+        // The harness's rollback after the test undoes one batch: keep the upgrade in the main migration's batch.
+        (clone $migrations)->where('migration', $v11)->update(['batch' => $batch]);
+
+        self::assertSame(0, $status, $output);
+        self::assertStringContainsString($v11, $output, 'migrate ran the upgrade migration.');
+        self::assertSame(1, (clone $migrations)->where('migration', $v11)->count());
+        self::assertSame(11, PackageSchema::installedVersion($mirror));
+        self::assertSame(PackageSchema::byteExactCollation($mirror), $this->scopeCollation($mirror), 'scope_value has the byte-exact collation of the engine.');
     }
 
     /**
