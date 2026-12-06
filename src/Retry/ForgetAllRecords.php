@@ -50,7 +50,10 @@ use stdClass;
  *
  * NoFailedRecords: the failed mirror rows of the scope with `operation_id
  * IS NULL`, in batches of BATCH by (failed_at, id) up to the largest key at
- * the start; a held row is skipped (operation_in_progress), and a row bound
+ * the start and up to the largest `occurrence_id` at the start (a failure
+ * written later is not reached, also when its worker's clock is behind,
+ * except the commit-order window in docs/known-limits.md);
+ * a held row is skipped (operation_in_progress), and a row bound
  * to a failed record (`provider_id` set: the failed-job storage changed
  * after the failure) is skipped as target_changed.
  *
@@ -83,7 +86,7 @@ final class ForgetAllRecords
      * of another failed-record kind than the bound failer's (the storage
      * changed after the preview) is refused (`scope_changed`).
      *
-     * @param  array{kind: string, id: int, at: ?string}|null  $bound
+     * @param  array{kind: string, id: int, at: ?string, occurrence: ?int}|null  $bound
      * @return array{result: string, code: ?string, message: ?string, deleted: int, provider_only: int, skipped: array<string, int>}
      *
      * @throws LogicException inside an open mirror transaction
@@ -123,7 +126,7 @@ final class ForgetAllRecords
      * out, so the count is an upper bound of what the run forgets. An
      * operator action, as run().
      *
-     * @return array{result: string, code: ?string, message: ?string, count: int, bound: array{kind: string, id: int, at: ?string}|null}
+     * @return array{result: string, code: ?string, message: ?string, count: int, bound: array{kind: string, id: int, at: ?string, occurrence: ?int}|null}
      */
     public function preview(?string $connection = null, ?string $queue = null): array
     {
@@ -140,8 +143,11 @@ final class ForgetAllRecords
                 $query = $this->sessions->forAction($records->connection())->table($records->table())->where('id', '<=', $bound['id']);
                 self::prefilter($query, $connection, $queue);
             } else {
+                // The key bound only: the occurrence bound can only leave rows
+                // out, so the count stays an upper bound and needs no table
+                // read per row (the scope's indexes hold the key, not the occurrence).
                 $query = $this->failedRows($connection, $queue);
-                self::withinBound($query, $bound);
+                self::withinKey($query, $bound);
             }
 
             return ['result' => self::DONE, 'code' => null, 'message' => null, 'count' => $bound['id'] === 0 ? 0 : $query->count(), 'bound' => $bound];
@@ -150,24 +156,34 @@ final class ForgetAllRecords
 
     /**
      * The bound of a walk, taken now: SqlFailedRecords the largest id of the
-     * failed table; else the last failed mirror row of the scope by
-     * (failed_at, id). Id 0 when there is nothing.
+     * failed table; else the largest occurrence id of the mirror (global, as
+     * the bulk runs read it: one index lookup, and every id at or below it
+     * was allocated before this read), then the last failed mirror row of the
+     * scope by (failed_at, id). Id 0 when there is nothing.
      *
-     * @return array{kind: string, id: int, at: ?string}
+     * failed_at is the worker's clock at the failure, not the order of the
+     * commits: a later failure from a worker whose clock is behind sorts
+     * below the (failed_at, id) bound. The occurrence id (the auto-increment
+     * id of the row's `failed` history entry, written in the failure's
+     * transaction) only grows, so it is the bound that keeps such a failure
+     * out of the run, except the commit-order window in known-limits.md.
+     *
+     * @return array{kind: string, id: int, at: ?string, occurrence: ?int}
      */
     private function bound(FailedRecords $records, ?string $connection, ?string $queue): array
     {
         if ($records instanceof SqlFailedRecords) {
             $max = $this->sessions->forAction($records->connection())->table($records->table())->max('id');
 
-            return ['kind' => self::boundKind($records), 'id' => is_numeric($max) ? (int) $max : 0, 'at' => null];
+            return ['kind' => self::boundKind($records), 'id' => is_numeric($max) ? (int) $max : 0, 'at' => null, 'occurrence' => null];
         }
 
+        $occurrence = $this->sessions->mirror()->table(JobStore::TABLE)->max('occurrence_id');
         $last = $this->failedRows($connection, $queue)->orderByDesc('failed_at')->orderByDesc('id')->first(['failed_at', 'id']);
 
         return $last instanceof stdClass
-            ? ['kind' => self::boundKind($records), 'id' => (int) $last->id, 'at' => self::decimal($last->failed_at)]
-            : ['kind' => self::boundKind($records), 'id' => 0, 'at' => null];
+            ? ['kind' => self::boundKind($records), 'id' => (int) $last->id, 'at' => self::decimal($last->failed_at), 'occurrence' => is_numeric($occurrence) ? (int) $occurrence : 0]
+            : ['kind' => self::boundKind($records), 'id' => 0, 'at' => null, 'occurrence' => null];
     }
 
     private static function boundKind(FailedRecords $records): string
@@ -187,11 +203,24 @@ final class ForgetAllRecords
     }
 
     /**
-     * Rows up to the bound by (failed_at, id).
+     * Rows up to the bound by (failed_at, id), and up to its occurrence id:
+     * the walk leaves out a row past either.
      *
-     * @param  array{kind: string, id: int, at: ?string}  $bound
+     * @param  array{kind: string, id: int, at: ?string, occurrence: ?int}  $bound
      */
     private static function withinBound(Builder $query, array $bound): void
+    {
+        self::withinKey($query, $bound);
+        // Null (a bound of the other kind) admits no row: never a run without this bound.
+        $query->where('occurrence_id', '<=', $bound['occurrence'] ?? 0);
+    }
+
+    /**
+     * Rows up to the bound by (failed_at, id).
+     *
+     * @param  array{kind: string, id: int, at: ?string, occurrence: ?int}  $bound
+     */
+    private static function withinKey(Builder $query, array $bound): void
     {
         $query->where(static function (Builder $query) use ($bound): void {
             $query->where('failed_at', '<', $bound['at'])->orWhere(static function (Builder $query) use ($bound): void {
@@ -287,7 +316,7 @@ final class ForgetAllRecords
 
     /**
      * @param  array{result: string, code: ?string, message: ?string, deleted: int, provider_only: int, skipped: array<string, int>}  $report
-     * @param  array{kind: string, id: int, at: ?string}  $bound
+     * @param  array{kind: string, id: int, at: ?string, occurrence: ?int}  $bound
      * @return array{result: string, code: ?string, message: ?string, deleted: int, provider_only: int, skipped: array<string, int>}
      */
     private function walkRows(?string $connection, ?string $queue, array $report, array $bound): array

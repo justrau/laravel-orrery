@@ -445,7 +445,8 @@ final class CapturingProviderTest extends TestCase
         }
 
         // Two writers that both reach the test server; Laravel picks one when it resolves the connection.
-        $config->set('database.connections.multi', array_merge($primary, ['write' => [['host' => $primary['host']], ['host' => $primary['host']]]]));
+        // Laravel uses `write` only next to a `read` block.
+        $config->set('database.connections.multi', array_merge($primary, ['read' => ['host' => $primary['host']], 'write' => [['host' => $primary['host']], ['host' => $primary['host']]]]));
         $this->useCapturingFailer('failed_jobs', 'multi');
         $u = '0f5a3c1e-6b1d-4e57-9a3e-000000000010';
         $this->failedRow($u, 51);
