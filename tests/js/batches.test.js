@@ -12,6 +12,7 @@ import {
     QUERY_MAX,
     batchSource,
     batchState,
+    batchTiles,
     batchTitle,
     bulkPanelMounted,
     bulkStorageKey,
@@ -128,6 +129,25 @@ test('countParts gives the count line of a row', () => {
     assert.equal(countText(null), '—');
     assert.equal(countText(0), '0');
     assert.equal(countText(1200), '1,200');
+});
+
+// Rejects: an unknown count turned into 0, a Failed tile in danger at 0 or when unknown, and a lost Progress tile.
+test('batchTiles gives the count tiles of the detail', () => {
+    assert.deepEqual(batchTiles(batch()), [
+        {key: 'progress', label: 'Progress', value: '76%', wide: true},
+        {key: 'total', label: 'Total', value: 540},
+        {key: 'processed', label: 'Processed', value: 412},
+        {key: 'pending', label: 'Pending', value: 128},
+        {key: 'failed', label: 'Failed', value: 23, tone: 'danger'},
+    ]);
+    assert.equal(batchTiles(batch({failed_jobs: 0})).at(-1).tone, null);
+    assert.deepEqual(batchTiles(batch({progress: null, total_jobs: null, processed_jobs: '3', pending_jobs: -1, failed_jobs: null})).map(tile => [tile.value, tile.tone]), [
+        ['—', undefined],
+        [null, undefined],
+        [null, undefined],
+        [null, undefined],
+        [null, null],
+    ]);
 });
 
 // Rejects: a bar from `progress` that ignores the failed share, a bar for unknown counts, and shares that pass 100 %.

@@ -4,6 +4,7 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import StatTiles from '../../components/ui/StatTiles.vue';
     import {bodyWith, objectBody} from '../../shell/data.js';
     import {setToolbar} from '../../shell/store';
     import {nowSeconds, timeZoneLabel} from '../../support/time.js';
@@ -14,6 +15,7 @@
         SEARCH_DEBOUNCE_MS,
         batchSource,
         batchState,
+        batchTiles,
         batchTitle,
         bulkPanelMounted,
         bulkStorageKey,
@@ -24,7 +26,6 @@
         cancelVisible,
         contentShown,
         countParts,
-        countText,
         headerTimes,
         leaveDecision,
         listParams,
@@ -83,7 +84,7 @@
      * - Escape in the detail closes it and returns the focus to its row.
      */
     export default {
-        components: {BulkRun, ConfirmSheet, Notice, 'o-button': Button},
+        components: {BulkRun, ConfirmSheet, Notice, 'o-button': Button, StatTiles},
 
         props: {
             batchId: {type: String, default: null},
@@ -519,7 +520,7 @@
             countParts,
             rowMeta,
             staleText,
-            countText,
+            batchTiles,
             headerTimes,
             progressBar,
             progressText,
@@ -669,33 +670,13 @@
                     <button type="button" class="o-batches__link" @click="loadDetail()">Retry now</button>
                 </div>
 
-                <div class="o-batches__counts o-batches__wide-only" :class="{'o-batches__counts--stale': detailStale}">
-                    <div class="o-batches__count o-batches__count--progress">
-                        <span class="o-batches__count-label">Progress</span>
-                        <span class="o-batches__progress">
-                            <span class="o-batches__count-value">{{ progressText(batch) }}</span>
-                            <span class="o-batches__bar o-batches__bar--grow" aria-hidden="true">
-                                <span v-for="(segment, index) in bar || []" :key="index" :class="`o-batches__bar-part o-batches__bar-part--${segment.tone}`" :style="barStyle(segment)"></span>
-                            </span>
+                <stat-tiles class="o-batches__wide-only" :tiles="batchTiles(batch)" :stale="detailStale">
+                    <template #progress>
+                        <span class="o-batches__bar o-batches__bar--grow" aria-hidden="true">
+                            <span v-for="(segment, index) in bar || []" :key="index" :class="`o-batches__bar-part o-batches__bar-part--${segment.tone}`" :style="barStyle(segment)"></span>
                         </span>
-                    </div>
-                    <div class="o-batches__count">
-                        <span class="o-batches__count-label">Total</span>
-                        <span class="o-batches__count-value">{{ countText(batch.total_jobs) }}</span>
-                    </div>
-                    <div class="o-batches__count">
-                        <span class="o-batches__count-label">Processed</span>
-                        <span class="o-batches__count-value">{{ countText(batch.processed_jobs) }}</span>
-                    </div>
-                    <div class="o-batches__count">
-                        <span class="o-batches__count-label">Pending</span>
-                        <span class="o-batches__count-value">{{ countText(batch.pending_jobs) }}</span>
-                    </div>
-                    <div class="o-batches__count">
-                        <span class="o-batches__count-label">Failed</span>
-                        <span class="o-batches__count-value" :class="{'o-batches__danger': batch.failed_jobs > 0}">{{ countText(batch.failed_jobs) }}</span>
-                    </div>
-                </div>
+                    </template>
+                </stat-tiles>
 
                 <div class="o-batches__card o-batches__narrow-only">
                     <div class="o-batches__card-line">
@@ -1198,40 +1179,11 @@
         stroke-width: 1.2;
     }
 
-    .o-batches__counts {
-        border: 1px solid var(--color-separator);
-        border-radius: var(--radius-card);
-        display: flex;
-        overflow: hidden;
-    }
 
-    .o-batches__counts--stale {
-        opacity: 0.7;
-    }
 
-    .o-batches__count {
-        border-right: 1px solid var(--color-separator);
-        display: flex;
-        flex: 1 1 0%;
-        flex-direction: column;
-        gap: 6px;
-        min-width: 0;
-        padding: 12px 14px;
-    }
 
-    .o-batches__count:last-child {
-        border-right: 0;
-    }
 
-    .o-batches__count--progress {
-        flex-grow: 1.4;
-    }
 
-    .o-batches__count-label {
-        color: var(--color-text-secondary);
-        font-size: var(--text-caption);
-        line-height: 16px;
-    }
 
     .o-batches__count-value {
         color: var(--color-text);
@@ -1241,11 +1193,6 @@
         line-height: 32px;
     }
 
-    .o-batches__progress {
-        align-items: center;
-        display: flex;
-        gap: 10px;
-    }
 
     .o-batches__card {
         border: 1px solid var(--color-separator);
@@ -1370,17 +1317,6 @@
         }
     }
 
-    @media (max-width: 1023px) {
-        .o-batches__counts {
-            flex-wrap: wrap;
-        }
-
-        .o-batches__count--progress {
-            flex-basis: 100%;
-            border-bottom: 1px solid var(--color-separator);
-            border-right: 0;
-        }
-    }
 
     /* Below 768 px the list and the detail are two screens. */
     @media (max-width: 767px) {

@@ -221,6 +221,24 @@ export function progressText(batch) {
     return value === null ? '—' : `${value}%`;
 }
 
+/**
+ * The count tiles of the detail (StatTiles): Progress (wide, with the bar),
+ * Total, Processed, Pending and Failed. A count that is not a known
+ * non-negative integer is null, so the tile shows "—", never 0; Failed is
+ * in danger only when it is known and above 0.
+ */
+export function batchTiles(batch) {
+    const failed = count(batch && batch.failed_jobs);
+
+    return [
+        {key: 'progress', label: 'Progress', value: progressText(batch), wide: true},
+        {key: 'total', label: 'Total', value: count(batch && batch.total_jobs)},
+        {key: 'processed', label: 'Processed', value: count(batch && batch.processed_jobs)},
+        {key: 'pending', label: 'Pending', value: count(batch && batch.pending_jobs)},
+        {key: 'failed', label: 'Failed', value: failed, tone: failed !== null && failed > 0 ? 'danger' : null},
+    ];
+}
+
 /** A count of Laravel's batch columns as text: "1,200", or "—". */
 export function countText(value) {
     const known = count(value);
