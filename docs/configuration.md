@@ -60,7 +60,7 @@
 | `samples.count_seconds` | `5` | The time share of one count run of the per-minute samples. |
 | `samples.count_wait_minutes` | `120` | Retention keeps a row whose minute is not counted yet while the counts moved at most this many minutes ago. Do not set it to `0` together with `trim.completed` `0`: then most recent minutes stay unknown. |
 | `samples.retention_hours` | `24` | Hours to keep the per-minute samples. |
-| `health.retention_days` | `7` | Days to keep a closed window of the health events. |
+| `health.retention_days` | `7` | Days to keep a closed window of the health events, never less than `ping.tick_max_age` seconds. |
 
 ## Retention
 

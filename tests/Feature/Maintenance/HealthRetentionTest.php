@@ -7,6 +7,7 @@ namespace Justrau\Orrery\Tests\Feature\Maintenance;
 use Illuminate\Support\Carbon;
 use Justrau\Orrery\Maintenance\Phases\HealthRetentionPhase;
 use Justrau\Orrery\Maintenance\TickBudget;
+use Justrau\Orrery\Monitoring\Ping;
 use Justrau\Orrery\Runtime\Degradation;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Tests\TestCase;
@@ -111,14 +112,39 @@ final class HealthRetentionTest extends TestCase
         self::assertSame(Clock::toDecimal(self::NOW + 5), Clock::toDecimal((float) $this->mirror()->table('orrery_health_events')->value('ended_at')), 'a second terminating flush without an event wrote again');
     }
 
-    private function window(string $process, float $started, ?float $ended, ?float $lastError = null): void
+    /**
+     * Rejects: a retention below `ping.tick_max_age` that deletes a closed
+     * worker window the ping's `observations` check still reads, so the
+     * deleted evidence reads as `ok, dropped: 0`; a floor that keeps every
+     * window (the one older than both bounds goes); and a floor fixed at
+     * 300 s that ignores a configured `ping.tick_max_age`. A max instead of
+     * a min fails here and in the first test (it keeps only 300 s).
+     */
+    public function test_a_retention_below_the_ping_window_keeps_the_windows_the_ping_reads(): void
+    {
+        Carbon::setTestNow(Carbon::createFromTimestamp(self::NOW, 'UTC'));
+        $this->app['config']->set('orrery.health.retention_days', 0);
+        $this->window('recent-drop', self::NOW - 20, self::NOW - 10, null, 5);
+        $this->window('older-than-both', self::NOW - 400, self::NOW - 301, null, 3);
+
+        $this->app->make(HealthRetentionPhase::class)->run(new TickBudget(Clock::monotonic() + 30));
+
+        self::assertSame(['recent-drop'], $this->mirror()->table('orrery_health_events')->orderBy('process')->pluck('process')->all());
+        self::assertSame(['ok' => false, 'reason' => 'dropped', 'dropped' => 5, 'at_least' => false], $this->app->make(Ping::class)->run()['checks']['observations']);
+
+        // The floor follows the configured ping window.
+        $this->app['config']->set('orrery.ping.tick_max_age', 600);
+        self::assertEqualsWithDelta(self::NOW - 600, $this->app->make(HealthRetentionPhase::class)->cutoff(), 0.001);
+    }
+
+    private function window(string $process, float $started, ?float $ended, ?float $lastError = null, int $dropped = 0): void
     {
         $this->mirror()->table('orrery_health_events')->insert([
             'context' => 'worker',
             'process' => $process,
             'started_at' => Clock::toDecimal($started),
             'ended_at' => $ended === null ? null : Clock::toDecimal($ended),
-            'dropped' => 0,
+            'dropped' => $dropped,
             'unmatched_observations' => 0,
             'unverified' => 0,
             'last_error_operation' => $lastError === null ? null : 'test:error',
