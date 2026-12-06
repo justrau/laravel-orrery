@@ -76,6 +76,7 @@ final class SchemaUpgradePathTest extends TestCase
 
         $this->mirror()->table('orrery_settings')->insert(['key' => 'p5b_old_schema', 'value' => '1']);
         self::assertSame(0, Artisan::call('migrate:refresh', ['--database' => $this->testEnvironment()->mirrorConnectionName(), '--path' => $published, '--realpath' => true]), Artisan::output());
+        $this->keepUpgradesInTheMainBatch();
         self::assertSame(PackageSchema::VERSION, PackageSchema::installedVersion($this->mirror()));
         $sibling = $this->testEnvironment()->siblingDatabase() !== null;
         self::assertSame($sibling ? 1 : 0, $this->mirror()->table('orrery_settings')->where('key', 'p5b_old_schema')->count(), 'A server mirror is rebuilt empty; the sibling keeps its file (D12).');
@@ -169,6 +170,7 @@ final class SchemaUpgradePathTest extends TestCase
             $this->mirror()->table('orrery_settings')->insert(['key' => 'd8_2_old_schema', 'value' => '1']);
 
             self::assertSame(0, Artisan::call('migrate:refresh', ['--database' => $this->testEnvironment()->mirrorConnectionName(), '--path' => $package, '--realpath' => true]), Artisan::output());
+            $this->keepUpgradesInTheMainBatch();
 
             self::assertTrue($primary->getSchemaBuilder()->hasTable('app_widgets'), 'The application migration was not rolled back.');
             self::assertSame([7], $primary->table('app_widgets')->pluck('id')->map(static fn (mixed $id): int => (int) $id)->all());
@@ -249,6 +251,19 @@ final class SchemaUpgradePathTest extends TestCase
     /**
      * Rebuilds the dropped package tables, so the teardown's rollback finds them.
      */
+    /**
+     * A refresh with the path of the main migration records it in a new batch and leaves the
+     * upgrade migrations in the harness's batch. The harness's rollback after the test undoes
+     * one batch, so move the upgrade migrations into the main migration's batch.
+     */
+    private function keepUpgradesInTheMainBatch(): void
+    {
+        $migrations = $this->app['db']->connection($this->testEnvironment()->mirrorConnectionName())->table('migrations');
+        $batch = (int) (clone $migrations)->where('migration', '2026_09_23_000000_create_orrery_tables')->value('batch');
+        self::assertGreaterThan(0, $batch, 'The refresh recorded the main migration.');
+        (clone $migrations)->where('migration', 'like', '%_upgrade_orrery_schema_to_v%')->update(['batch' => $batch]);
+    }
+
     private function restore(Builder $schema): void
     {
         $missing = array_values(array_filter(PackageSchema::TABLES, static fn (string $table): bool => ! $schema->hasTable($table)));

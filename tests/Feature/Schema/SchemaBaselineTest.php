@@ -16,6 +16,7 @@ use Justrau\Orrery\Database\Schema\SchemaStatus;
 use Justrau\Orrery\Runtime\Degradation;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Tests\Feature\Jobs\BasicJob;
+use Justrau\Orrery\Tests\Support\BuildsSchemaBaseline;
 use Justrau\Orrery\Tests\Support\DescribesPackageTables;
 use Justrau\Orrery\Tests\Support\FreshSchema;
 use Justrau\Orrery\Tests\TestCase;
@@ -44,16 +45,11 @@ use Justrau\Orrery\Tests\TestCase;
 #[FreshSchema]
 final class SchemaBaselineTest extends TestCase
 {
+    use BuildsSchemaBaseline;
     use DescribesPackageTables;
-
-    /** The placeholder of the table prefix in the fixtures. */
-    private const PREFIX = '{prefix}';
 
     /** The fixture table of the fixture version (the create() seam and its step). */
     private const FIXTURE_TABLE = 'orrery_fixture_notes';
-
-    /** The engine that the fixture of a driver was captured on. */
-    private const ENGINES = ['sqlite' => 'sqlite', 'mysql' => 'mysql', 'pgsql' => 'pgsql', 'mariadb' => 'mariadb'];
 
     /**
      * Rejects: a baseline whose names the placeholder replacement
@@ -171,7 +167,7 @@ final class SchemaBaselineTest extends TestCase
                     self::createFixtureTable($schema);
                 }
             });
-            PackageSchema::useUpgradesForTesting([...PackageSchema::upgrades(), $next => static function (Builder $schema): void {
+            PackageSchema::useUpgradesForTesting(PackageSchema::upgrades() + [$next => static function (Builder $schema): void {
                 if ($schema->hasTable('orrery_settings') && ! $schema->hasTable(self::FIXTURE_TABLE)) {
                     PackageSchema::create($schema, [self::FIXTURE_TABLE]);
                 }
@@ -250,7 +246,7 @@ final class SchemaBaselineTest extends TestCase
         self::assertSame('reserved', $mirror->table('orrery_jobs')->value('status'), 'The completion was not written.');
 
         try {
-            PackageSchema::useUpgradesForTesting([...PackageSchema::upgrades(), $next => static function (Builder $schema): void {
+            PackageSchema::useUpgradesForTesting(PackageSchema::upgrades() + [$next => static function (Builder $schema): void {
                 if ($schema->hasTable('orrery_jobs') && ! $schema->hasColumn('orrery_jobs', 'runtime_ms')) {
                     $schema->table('orrery_jobs', static function (Blueprint $table): void {
                         $table->unsignedInteger('runtime_ms')->nullable();
@@ -294,38 +290,6 @@ final class SchemaBaselineTest extends TestCase
     }
 
     /**
-     * Replaces every package table with the baseline of the connection's engine.
-     */
-    private function buildBaseline(Connection $mirror): void
-    {
-        PackageSchema::drop($mirror->getSchemaBuilder());
-        self::assertSame([], array_values(array_filter(PackageSchema::TABLES, static fn (string $table): bool => $mirror->getSchemaBuilder()->hasTable($table))));
-
-        foreach (self::statements($this->fixture($mirror), $mirror->getTablePrefix()) as $statement) {
-            $mirror->statement($statement);
-        }
-    }
-
-    /**
-     * The fixture text of the connection's engine.
-     */
-    private function fixture(Connection $mirror): string
-    {
-        $path = $this->fixturePath($mirror);
-        self::assertFileExists($path);
-
-        return (string) file_get_contents($path);
-    }
-
-    private function fixturePath(Connection $mirror): string
-    {
-        $driver = $mirror->getDriverName();
-        self::assertArrayHasKey($driver, self::ENGINES, "No baseline fixture for the driver {$driver}.");
-
-        return dirname(__DIR__, 2).'/Fixtures/schema-baseline/'.self::ENGINES[$driver].'.sql';
-    }
-
-    /**
      * The statements of create() and mark() on the connection, with the bindings in the text and
      * the prefix replaced by the placeholder.
      */
@@ -354,29 +318,6 @@ final class SchemaBaselineTest extends TestCase
         }
 
         return implode("\n", $lines)."\n";
-    }
-
-    /**
-     * The statements of a fixture with the prefix in place of the placeholder.
-     *
-     * @return list<string>
-     */
-    private static function statements(string $fixture, string $prefix): array
-    {
-        $statements = [];
-
-        foreach (explode("\n", $fixture) as $line) {
-            if ($line === '' || str_starts_with($line, '--')) {
-                continue;
-            }
-
-            self::assertStringEndsWith(';', $line);
-            $statements[] = str_replace(self::PREFIX, $prefix, substr($line, 0, -1));
-        }
-
-        self::assertNotSame([], $statements);
-
-        return $statements;
     }
 
     /**

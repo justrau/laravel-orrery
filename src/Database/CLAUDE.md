@@ -2,7 +2,7 @@
 
 ## Schema rules
 
-- `Schema\PackageSchema` holds every package table, `VERSION` (10) and `BASELINE` (10, the schema version of v0.1.0). `upgrades()` holds only steps above `BASELINE` (none yet). The marker table `orrery_schema` holds the installed version.
+- `Schema\PackageSchema` holds every package table, `VERSION` (11) and `BASELINE` (10, the schema version of v0.1.0). `upgrades()` holds only steps above `BASELINE`: step 11 gives `orrery_signals.scope_value` the byte-exact collation on MySQL and MariaDB (`signalScopeExact()`; a no-op elsewhere and when the column has it). The marker table `orrery_schema` holds the installed version.
 - **The baseline is frozen.**
   - `tests/Fixtures/schema-baseline/{sqlite,mysql,pgsql,mariadb}.sql` (with a `{prefix}` placeholder) record what `create()` builds at `BASELINE`. The MariaDB fixture differs from the MySQL one only in MariaDB's byte-exact collation.
   - `SchemaBaselineTest` checks that the baseline plus every `*_upgrade_orrery_schema_to_v<N>.php` migration equals a fresh `create()`.
