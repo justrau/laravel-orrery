@@ -21,7 +21,7 @@ A queue (c, q) is paused when an Orrery global pause row exists, or an Orrery co
 ## Terminate
 
 - One-shot: the newest applicable, unexpired signal decides, and it applies when its `issued_at` is later than the worker's start.
-- It uses the mirror server's clock: `terminate()` stores `issued_at` and `expires_at` (now + `TERMINATE_TTL_MINUTES`, 30; a `dateTime` in UTC) from it, and a worker with an applicable row calibrates once (`offset = db_now − local_now`). A failed calibration records `control:clock_uncalibrated`. A worker without an applicable row runs no clock statement.
+- It uses the mirror server's clock: `terminate()` stores `issued_at` and `expires_at` (now + `terminateLifetimeSeconds()`: max(`TERMINATE_TTL_MINUTES` × 60, the longest `retry_after` of the `database` queue connections + 300 s), because a worker reads signals only between jobs; a `dateTime` in UTC) from it, and a worker with an applicable row calibrates once (`offset = db_now − local_now`). A failed calibration records `control:clock_uncalibrated`. A worker without an applicable row runs no clock statement, nor one for rows that expired more than a day ago by its local clock (`STALE_TERMINATE_SECONDS`).
 - In a worker, `pop()` and the `Looping` listener apply signals through `WorkerControl`. A terminate sets the stop latch (`StopLatch`) and `shouldQuit`; it sends SIGTERM only when no `Worker` instance is bound.
 
 ## Signal reads

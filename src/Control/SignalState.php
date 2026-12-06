@@ -18,6 +18,7 @@ use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\DatabaseClock;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Storage\PackageTransaction;
+use Justrau\Orrery\Workers\WorkerLiveness;
 use Throwable;
 
 /**
@@ -73,8 +74,21 @@ class SignalState
 
     public const DEFAULT_STALE_SECONDS = 900;
 
-    /** The lifetime of a terminate signal, in minutes. */
+    /** The least lifetime of a terminate signal, in minutes (terminateLifetimeSeconds()). */
     public const TERMINATE_TTL_MINUTES = 30;
+
+    /**
+     * The margin after the longest retry_after in a terminate's lifetime: a
+     * worker reads the signals only between jobs, and Laravel gives a job
+     * that runs longer than its retry_after to another worker.
+     */
+    public const TERMINATE_RETRY_AFTER_MARGIN_SECONDS = 300;
+
+    /**
+     * How long ago by the local clock a terminate row must have expired
+     * before a worker skips the calibration for it: one day.
+     */
+    public const STALE_TERMINATE_SECONDS = 86400;
 
     /** The degradation operation of a failed clock calibration. */
     public const CLOCK_UNCALIBRATED = 'control:clock_uncalibrated';
@@ -161,10 +175,13 @@ class SignalState
             return null;
         }
 
-        // Rows that expired more than one TTL ago by the local clock (a tick that
+        // Rows that expired more than a day ago by the local clock (a tick that
         // never deleted them) need no calibration: no clock error that large is
         // corrected, and a new worker would otherwise read the clock forever.
-        $stale = Clock::now() - self::TERMINATE_TTL_MINUTES * 60;
+        // A shorter window would drop a live row on a worker whose clock runs
+        // ahead; the tick deletes expired rows within a minute, so this costs
+        // at most one statement per process.
+        $stale = Clock::now() - self::STALE_TERMINATE_SECONDS;
 
         if (array_filter($applicable, static fn (array $row): bool => $row['expires_at'] === null || $row['expires_at'] >= $stale) === []) {
             return null;
@@ -311,7 +328,8 @@ class SignalState
      * Issues a terminate signal. Workers that started before it stop at their
      * next poll. $issuedBy is the actor, cleaned (SafeText). issued_at and
      * expires_at come from the database clock; when that read fails,
-     * the error reaches the caller and no signal is written.
+     * the error reaches the caller and no signal is written. The lifetime is
+     * terminateLifetimeSeconds($ttlMinutes).
      */
     public function terminate(string $scope, string $scopeValue, int $ttlMinutes = self::TERMINATE_TTL_MINUTES, ?string $issuedBy = null): void
     {
@@ -321,12 +339,29 @@ class SignalState
             ['signal' => self::TERMINATE, 'scope' => $scope, 'scope_value' => $scopeValue],
             [
                 'issued_at' => Clock::toDecimal($now),
-                'expires_at' => self::dateTime($now + $ttlMinutes * 60),
+                'expires_at' => self::dateTime($now + self::terminateLifetimeSeconds($ttlMinutes)),
                 'issued_by' => SafeText::clean($issuedBy),
             ],
         );
 
         self::flushCache();
+    }
+
+    /**
+     * The lifetime of a terminate signal, in seconds: at least $ttlMinutes,
+     * and at least the longest retry_after of the configured `database`
+     * queue connections plus TERMINATE_RETRY_AFTER_MARGIN_SECONDS. A worker
+     * reads the signals only between jobs, so the signal must outlive the
+     * longest job that a worker can be running when it is issued; a job that
+     * runs longer than its connection's retry_after is reserved again by
+     * Laravel, which makes that the bound.
+     */
+    public static function terminateLifetimeSeconds(int $ttlMinutes = self::TERMINATE_TTL_MINUTES): int
+    {
+        $leases = Container::getInstance()->make(WorkerLiveness::class)->leases();
+        $longest = $leases === [] ? 0 : max($leases) + self::TERMINATE_RETRY_AFTER_MARGIN_SECONDS;
+
+        return max($ttlMinutes * 60, $longest);
     }
 
     /**

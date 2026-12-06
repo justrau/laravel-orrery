@@ -13,12 +13,16 @@ use Illuminate\Support\Facades\Queue;
 use Justrau\Orrery\Control\SignalState;
 use Justrau\Orrery\Control\StopLatch;
 use Justrau\Orrery\Control\WorkerControl;
+use Justrau\Orrery\Database\Models\Signal;
 use Justrau\Orrery\DatabaseQueue;
 use Justrau\Orrery\Runtime\ProcessContext;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\DatabaseClock;
+use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Tests\Feature\Jobs\BasicJob;
 use Justrau\Orrery\Tests\Feature\Workers\WorkerFixtures;
 use Justrau\Orrery\Tests\Support\Barrier;
+use Justrau\Orrery\Tests\Support\TestClock;
 use Justrau\Orrery\Tests\Support\TestEnvironment;
 use Justrau\Orrery\Tests\Support\WorkerProcess;
 use Justrau\Orrery\Tests\TestCase;
@@ -290,6 +294,61 @@ final class TerminateTest extends TestCase
         self::assertLessThanOrEqual(Clock::now(), $start);
         self::assertSame($start, ProcessContext::current()->controlStartedAt(), 'the control start changed between two reads');
         self::assertNotSame(floor($start), $start, 'the control start has no sub-second part');
+    }
+
+    /**
+     * Rejects: a fixed 30-minute lifetime (a worker in a job of 45 minutes reads the signal only after it expired and keeps running old code), a lifetime from the shortest retry_after instead of the longest, and one that ignores the margin after retry_after.
+     * Still passes: a lifetime that also counts the retry_after of a connection that is not a `database` queue connection (only longer, never shorter).
+     */
+    public function test_a_terminate_lives_as_long_as_the_longest_retry_after(): void
+    {
+        $this->app['config']->set('queue.connections.database.retry_after', 3600);
+        $this->app['config']->set('queue.connections.short', ['driver' => 'database', 'table' => 'jobs', 'queue' => 'default', 'retry_after' => 30]);
+        $mirror = $this->app->make(PackageSession::class)->mirror();
+        $issuedAt = DatabaseClock::now($mirror);
+
+        try {
+            (new SignalState)->terminate('global', '');
+            $expires = Signal::query()->value('expires_at');
+            self::assertInstanceOf(\DateTimeInterface::class, $expires);
+            self::assertEqualsWithDelta($issuedAt + 3600 + 300, $expires->getTimestamp(), 5, 'expires_at is not the longest retry_after plus 300 seconds');
+
+            // 31 minutes later, a worker that started before the signal finishes its long job and reads it.
+            $this->databaseAndHostClock(31 * 60);
+            self::assertNotNull((new SignalState)->terminateIssuedAfter('database', 'default', $issuedAt - 60), 'the terminate expired before the longest job could end');
+
+            // After its lifetime the signal is ignored.
+            $this->databaseAndHostClock(3600 + 300 + 60);
+            SignalState::flushCache();
+            self::assertNull((new SignalState)->terminateIssuedAfter('database', 'default', $issuedAt - 60), 'an expired terminate stopped the worker');
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    /**
+     * Rejects: a lifetime of retry_after + 300 seconds alone, which shortens the 30 minutes for a connection with a short retry_after.
+     * Still passes: a lifetime longer than 30 minutes for the default configuration (only the stored expiry is checked here).
+     */
+    public function test_a_terminate_keeps_at_least_thirty_minutes(): void
+    {
+        $this->app['config']->set('queue.connections.database.retry_after', 90);
+        $issuedAt = DatabaseClock::now($this->app->make(PackageSession::class)->mirror());
+
+        (new SignalState)->terminate('global', '');
+
+        $expires = Signal::query()->value('expires_at');
+        self::assertInstanceOf(\DateTimeInterface::class, $expires);
+        self::assertEqualsWithDelta($issuedAt + SignalState::TERMINATE_TTL_MINUTES * 60, $expires->getTimestamp(), 5, 'a short retry_after shortened the 30-minute lifetime');
+    }
+
+    /**
+     * Moves the database clock $seconds from the real clock, and freezes this host's clock at that database time.
+     */
+    private function databaseAndHostClock(int $seconds): void
+    {
+        TestClock::shift(TestClock::EVERY, $seconds);
+        Carbon::setTestNow(Carbon::createFromTimestamp(DatabaseClock::now($this->app->make(PackageSession::class)->mirror()), date_default_timezone_get()));
     }
 
     private function signal(string $scope, string $value, float $issuedAt, ?Carbon $expiresAt): void
