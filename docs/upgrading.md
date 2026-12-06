@@ -29,7 +29,7 @@ In this order:
    php artisan migrate:reset --path=vendor/justrau/laravel-orrery/database/migrations
    ```
 
-   If you ran the package migration with `--path` on the database of `ORRERY_CONNECTION` (`ORRERY_LOAD_MIGRATIONS=false`, see [Installation](installation.md)), add `--database=<that connection>`: without it the command reads the default connection's migrations table, rolls back nothing and still exits 0.
+   If you ran the package migration with `--path` on the database of `ORRERY_CONNECTION` (`ORRERY_LOAD_MIGRATIONS=false`, see [Installation](installation.md)), and that is not your default connection, add `--database=<that connection>`: without it the command reads the default connection's migrations table, rolls back nothing and still exits 0.
 
    Use `migrate:reset`, not `migrate:rollback`: with a later batch of your application, `migrate:rollback --path=…` drops nothing and still exits 0. On the SQLite sibling the rollback does nothing; step 6 deletes the file.
 3. If you published the optional `jobs` index (`vendor:publish --tag=orrery-jobs-index`), roll it back and delete it: `php artisan migrate:reset --path=database/migrations/<date>_add_orrery_jobs_index.php`, where `<date>` is the time prefix of the published file (an index published before 0.1.0 has `2026_09_23_000100`). It calls package classes.
