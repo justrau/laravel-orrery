@@ -716,8 +716,10 @@ final class PackageSession
 
     /**
      * The writer configuration: the URL is resolved, `write` is merged into
-     * the base (a list of writers gives its first entry), and `read`,
-     * `sticky` and `name` are removed.
+     * the base when a `read` block is set, as Laravel's ConnectionFactory
+     * decides (a list of writers gives its first entry; without `read`,
+     * Laravel ignores `write`), and `read`, `write`, `sticky` and `name` are
+     * removed.
      *
      * @param  array<mixed>  $config
      * @return array<string, mixed>
@@ -728,7 +730,7 @@ final class PackageSession
         $config = (new ConfigurationUrlParser)->parseConfiguration($config);
         $write = $config['write'] ?? null;
 
-        if (is_array($write)) {
+        if (isset($config['read']) && is_array($write)) {
             $write = array_is_list($write) ? ($write[0] ?? []) : $write;
             $config = array_merge($config, is_array($write) ? $write : []);
         }
