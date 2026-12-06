@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Justrau\Orrery\Tests\Controller;
 
+use Illuminate\Database\Schema\Builder;
 use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Database\Schema\SchemaStatus;
 use Justrau\Orrery\Runtime\Degradation;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Storage\PooledRelationUnresolved;
 use Justrau\Orrery\Storage\PostgresSession;
 use Justrau\Orrery\Tests\Controller\Fakes\User;
 use Justrau\Orrery\Tests\ControllerTest;
@@ -224,7 +226,7 @@ final class HealthSchemaTest extends ControllerTest
     /**
      * Rejects: on a pooled Postgres mirror, a missing marker table whose read
      * error (PooledRelationUnresolved: the relation does not resolve, before
-     * any SQL is sent) is rethrown instead of read as "no marker", so
+     * the read is sent) is rethrown instead of read as "no marker", so
      * `schema` is null (unknown) instead of INSTALL_HINT on a database
      * without package tables, or UPGRADE_HINT with package tables but no
      * marker table. Each case opens a new session (as a new process does),
@@ -233,15 +235,7 @@ final class HealthSchemaTest extends ControllerTest
     #[FreshSchema]
     public function test_a_pooled_mirror_without_a_marker_table_gives_the_install_or_upgrade_hint(): void
     {
-        if ($this->testEnvironment()->driver !== 'pgsql') {
-            self::markTestSkipped('This test needs a pooled Postgres mirror, and this run uses '.$this->testEnvironment()->driver.'.');
-        }
-
-        $schema = $this->mirror()->getSchemaBuilder();
-        // Pooled mode supports only the server's default search path (the pooled harness leaves the key out).
-        $key = 'database.connections.'.$this->testEnvironment()->mirrorConnectionName();
-        $this->app['config']->set($key, array_diff_key((array) $this->app['config']->get($key), ['search_path' => true]));
-        $this->app['config']->set('orrery.sessions.pooled', true);
+        $schema = $this->poolTheMirror();
 
         try {
             PackageSchema::drop($schema);
@@ -267,6 +261,50 @@ final class HealthSchemaTest extends ControllerTest
     }
 
     /**
+     * Rejects: on a pooled Postgres mirror, a marker table that exists in a
+     * schema outside the server's default search_path (a `direct` endpoint
+     * with its own role or search_path ran `migrate`) read as "not
+     * installed": its INSTALL_HINT falls back to a migrate:refresh that
+     * drops every package table. The unresolved relation stays an error,
+     * which names the search_path, and `schema` is unknown (null).
+     */
+    #[FreshSchema]
+    public function test_a_pooled_mirror_keeps_the_error_for_a_marker_table_in_another_schema(): void
+    {
+        $schema = $this->poolTheMirror();
+        $direct = $this->mirror();
+        $marker = $direct->getTablePrefix().PackageSchema::MARKER;
+
+        try {
+            PackageSchema::drop($schema);
+            $direct->statement('create schema orrery_hidden');
+            $direct->statement('create table orrery_hidden."'.$marker.'" (id integer primary key, version integer not null)');
+            $direct->statement('insert into orrery_hidden."'.$marker.'" (id, version) values (1, '.PackageSchema::VERSION.')');
+            PackageSession::releaseAll();
+            $sessions = $this->app->make(PackageSession::class);
+            $mirror = $sessions->mirror();
+            self::assertTrue($mirror instanceof PostgresSession && $mirror->isPooled(), 'The control: the mirror session is pooled.');
+
+            try {
+                SchemaStatus::read($sessions);
+                self::fail('A marker table in another schema is not a missing marker table.');
+            } catch (PooledRelationUnresolved $unresolved) {
+                self::assertSame($marker, $unresolved->relation);
+                self::assertStringContainsString('search_path', $unresolved->getMessage());
+            }
+
+            PackageSession::releaseAll();
+            self::assertNull($this->actingAs(new User)->getJson('/orrery/api/health')->assertOk()->json('schema'), 'The status is unknown, not INSTALL_HINT.');
+        } finally {
+            PackageSession::releaseAll();
+            $direct->statement('drop schema if exists orrery_hidden cascade');
+            PackageSchema::drop($schema);
+            PackageSchema::create($schema);
+            PackageSchema::mark($this->mirror());
+        }
+    }
+
+    /**
      * Rejects: a failed read reported as a current or an older schema.
      */
     public function test_a_failed_read_is_null(): void
@@ -274,6 +312,26 @@ final class HealthSchemaTest extends ControllerTest
         Watcher::failOperationsForTesting(['health:schema']);
 
         $this->actingAs(new User)->getJson('/orrery/api/health')->assertOk()->assertJsonPath('schema', null);
+    }
+
+    /**
+     * Makes only the mirror's connection pooled (pgsql runs), with the
+     * server's default search path, which is the only one pooled mode
+     * supports (the pooled harness leaves the key out). It gives the schema
+     * builder of the mirror's own (unpooled) test connection.
+     */
+    private function poolTheMirror(): Builder
+    {
+        if ($this->testEnvironment()->driver !== 'pgsql') {
+            self::markTestSkipped('This test needs a pooled Postgres mirror, and this run uses '.$this->testEnvironment()->driver.'.');
+        }
+
+        $name = $this->testEnvironment()->mirrorConnectionName();
+        $key = 'database.connections.'.$name;
+        $this->app['config']->set($key, array_diff_key((array) $this->app['config']->get($key), ['search_path' => true]));
+        $this->app['config']->set('orrery.sessions.pooled', [$name]);
+
+        return $this->mirror()->getSchemaBuilder();
     }
 
     private function setMarker(?int $version): void
