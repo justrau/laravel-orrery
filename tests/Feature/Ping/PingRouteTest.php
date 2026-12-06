@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Justrau\Orrery\Tests\Feature\Ping;
 
+use ArrayObject;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Event;
 use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Http\Controllers\PingController;
 use Justrau\Orrery\Maintenance\TickBudget;
@@ -14,6 +18,7 @@ use Justrau\Orrery\Monitoring\Phases\LongWaitPhase;
 use Justrau\Orrery\Orrery;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
+use RuntimeException;
 
 /**
  * GET {orrery.path}/ping: the check for an uptime monitor, behind a token
@@ -161,7 +166,7 @@ final class PingRouteTest extends PingTestCase
 
             self::assertSame([], $statements);
             Orrery::auth(static fn (): bool => true);
-            $this->getJson('/orrery/api/health')->assertOk()->assertJsonPath('ping', ['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'host_sqlite']);
+            $this->getJson('/orrery/api/health')->assertOk()->assertJsonPath('ping', ['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'host_sqlite', 'long_waits' => 'off', 'long_waits_invalid' => false]);
         } finally {
             @unlink($file);
         }
@@ -175,7 +180,7 @@ final class PingRouteTest extends PingTestCase
         $this->get('/orrery/ping?token='.str_repeat('a', 31))->assertNotFound();
 
         Orrery::auth(static fn (): bool => true);
-        $this->getJson('/orrery/api/health')->assertOk()->assertJsonPath('ping', ['token' => 'too_short', 'rate_limit' => null, 'rate_limit_off' => null]);
+        $this->getJson('/orrery/api/health')->assertOk()->assertJsonPath('ping', ['token' => 'too_short', 'rate_limit' => null, 'rate_limit_off' => null, 'long_waits' => 'off', 'long_waits_invalid' => false]);
     }
 
     /**
@@ -187,20 +192,20 @@ final class PingRouteTest extends PingTestCase
         Orrery::auth(static fn (): bool => true);
         $health = fn (): mixed => $this->getJson('/orrery/api/health')->assertOk()->json('ping');
 
-        self::assertSame(['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'store_not_persistent'], $health());
+        self::assertSame(['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'store_not_persistent', 'long_waits' => 'off', 'long_waits_invalid' => false], $health());
 
         $this->app['config']->set('cache.stores.nothing', ['driver' => 'null']);
         $this->app['config']->set('cache.limiter', 'nothing');
-        self::assertSame(['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'store_not_persistent'], $health());
+        self::assertSame(['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'store_not_persistent', 'long_waits' => 'off', 'long_waits_invalid' => false], $health());
 
         $this->app['config']->set('cache.limiter', 'no_such_store');
-        self::assertSame(['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'store_missing'], $health());
+        self::assertSame(['token' => 'set', 'rate_limit' => 'off', 'rate_limit_off' => 'store_missing', 'long_waits' => 'off', 'long_waits_invalid' => false], $health());
         // A missing store limits nothing and breaks nothing.
         $this->get('/orrery/ping?token=wrong')->assertForbidden();
 
         $this->app['config']->set('cache.stores.files', ['driver' => 'file', 'path' => sys_get_temp_dir().'/orrery-ping-limiter-'.getmypid()]);
         $this->app['config']->set('cache.limiter', 'files');
-        self::assertSame(['token' => 'set', 'rate_limit' => 'on', 'rate_limit_off' => null], $health());
+        self::assertSame(['token' => 'set', 'rate_limit' => 'on', 'rate_limit_off' => null, 'long_waits' => 'off', 'long_waits_invalid' => false], $health());
     }
 
     /**
@@ -549,7 +554,7 @@ final class PingRouteTest extends PingTestCase
      * empty and null, so the file must pass the other words on to Ping as they are.
      *
      * Rejects: a config line that casts the value with (bool), so "off" and "no" turn the check on; a Ping that
-     * reads only a real boolean, so "on" and "yes" leave it off.
+     * reads only a real boolean, so "on" and "yes" leave it off; a Ping that reads a typo ("ture", "flase") as off.
      */
     public function test_the_long_waits_variable_accepts_on_and_off_words(): void
     {
@@ -557,7 +562,7 @@ final class PingRouteTest extends PingTestCase
         $this->measured();
         $name = 'ORRERY_PING_LONG_WAITS';
         $saved = [getenv($name), $_ENV[$name] ?? null, $_SERVER[$name] ?? null];
-        $cases = ['off' => false, 'no' => false, 'false' => false, '0' => false, '' => false, 'on' => true, 'yes' => true, 'true' => true, '1' => true];
+        $cases = ['off' => false, 'no' => false, 'false' => false, '0' => false, '' => false, 'null' => false, ' Off ' => false, 'on' => true, 'yes' => true, 'true' => true, '1' => true, 'YES' => true, 'ture' => true, 'flase' => true];
 
         try {
             foreach ($cases as $value => $on) {
@@ -584,6 +589,86 @@ final class PingRouteTest extends PingTestCase
                 }
             }
         }
+    }
+
+    /**
+     * Rejects: a health `ping` that does not say whether the long-wait check is on, that does not flag a value the
+     * package did not understand (or flags an on or off word), or that echoes the value back.
+     */
+    public function test_health_flags_an_unknown_long_waits_value(): void
+    {
+        Orrery::auth(static fn (): bool => true);
+        $health = fn (): mixed => $this->getJson('/orrery/api/health')->assertOk()->json('ping');
+
+        foreach (['ture' => ['on', true], 'on' => ['on', false], 'off' => ['off', false]] as $value => [$state, $invalid]) {
+            $this->app['config']->set('orrery.ping.long_waits', $value);
+            $ping = $health();
+
+            self::assertIsArray($ping);
+            self::assertSame($state, $ping['long_waits'] ?? null, $value);
+            self::assertSame($invalid, $ping['long_waits_invalid'] ?? null, $value);
+        }
+
+        $this->app['config']->set('orrery.ping.long_waits', 'secret-looking-value');
+        self::assertStringNotContainsString('secret-looking-value', (string) $this->getJson('/orrery/api/health')->getContent());
+    }
+
+    /**
+     * Rejects: no warning for an unknown value; a warning on each ping or each health read of one process (a flood
+     * in the log); a warning for an on or off word; a warning that carries the value; and a logger that throws into
+     * the ping.
+     */
+    public function test_an_unknown_long_waits_value_is_warned_once_per_process(): void
+    {
+        $this->overLimit();
+        $this->measured();
+        $warnings = new ArrayObject;
+        Event::listen(MessageLogged::class, static function (MessageLogged $event) use ($warnings): void {
+            if ($event->level === 'warning' && str_contains($event->message, 'ORRERY_PING_LONG_WAITS')) {
+                $warnings[] = $event->message;
+            }
+        });
+
+        $this->app['config']->set('orrery.ping.long_waits', 'off');
+        $this->ping()->assertOk();
+        $this->app['config']->set('orrery.ping.long_waits', 'on');
+        $this->ping()->assertStatus(503);
+        self::assertCount(0, $warnings, 'no warning for an on or off word');
+
+        $this->app['config']->set('orrery.ping.long_waits', 'flase');
+        Orrery::auth(static fn (): bool => true);
+        $this->getJson('/orrery/api/health')->assertOk();
+        self::assertCount(0, $warnings, 'the health read never logs');
+
+        $this->ping()->assertStatus(503)->assertJsonPath('checks.long_waits.reason', 'over_limit');
+        Carbon::setTestNow(Carbon::now()->addHour());
+        $this->ping();
+        $this->artisan('orrery:ping');
+
+        self::assertCount(1, $warnings, 'one warning per process');
+        self::assertStringNotContainsString('flase', (string) $warnings[0]);
+    }
+
+    /**
+     * Rejects: a logger failure that reaches the ping, and a warning that is tried again after it failed.
+     */
+    public function test_a_failing_logger_never_breaks_the_ping(): void
+    {
+        $this->overLimit();
+        $this->measured();
+        $calls = new ArrayObject;
+        Event::listen(MessageLogged::class, static function (MessageLogged $event) use ($calls): void {
+            if (str_contains($event->message, 'ORRERY_PING_LONG_WAITS')) {
+                $calls[] = $event->message;
+
+                throw new RuntimeException('the log is down');
+            }
+        });
+        $this->app['config']->set('orrery.ping.long_waits', 'ture');
+
+        $this->ping()->assertStatus(503)->assertJsonPath('checks.long_waits.reason', 'over_limit');
+        $this->ping()->assertStatus(503);
+        self::assertCount(1, $calls);
     }
 
     /**
