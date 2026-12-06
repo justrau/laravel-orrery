@@ -691,6 +691,26 @@ final class WaitTime
     }
 
     /**
+     * Whether a row cannot decide its alert: its backlog is unknown, or its
+     * backlog is known (and not empty, else the wait is 0) but its estimated
+     * wait is unknown (no runtime, or the live workers could not be read)
+     * while its oldest age stays below a threshold that is not 0. A row
+     * that reaches its threshold is known; a queue without a threshold has
+     * nothing to decide. The long-wait incidents count such a row as no
+     * quiet minute, and LongWaitPhase as an incomplete measurement.
+     *
+     * @param  array{oldest_age: ?float, wait: ?int, threshold: int, backlog_unknown: bool}  $row
+     */
+    public static function undecided(array $row): bool
+    {
+        if ($row['backlog_unknown']) {
+            return true;
+        }
+
+        return $row['threshold'] > 0 && $row['wait'] === null && ! self::reachesThreshold($row);
+    }
+
+    /**
      * @param  array{oldest_age: ?float, wait: ?int, threshold: int}  $row
      */
     private static function reachesThreshold(array $row): bool
