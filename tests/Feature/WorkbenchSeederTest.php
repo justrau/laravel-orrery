@@ -174,7 +174,7 @@ final class WorkbenchSeederTest extends TestCase
             // Step 16 runs after the moved clock of steps 13 to 15: at the pinned time, not the real time.
             $this->assertSame(
                 (float) ($boundary - 1),
-                (float) $this->mirrorTable('orrery_jobs')->where('status', 'retrying')->value('updated_at'),
+                (float) $this->mirrorTable('orrery_jobs')->where('status', 'retrying')->where('queue', 'default')->value('updated_at'),
                 'A step after the moved clock ran at the real time instead of the caller\'s pinned clock.',
             );
         } finally {

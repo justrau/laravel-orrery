@@ -27,6 +27,7 @@ import {
     frozenMessage,
     frozenTitle,
     recordLines,
+    runRecordBody,
     runRecordFailure,
     runRecordRows,
     recoveredActions,
@@ -658,7 +659,8 @@ test('runRecordRows shows a run record read-only, with unknowns never zero', () 
         {label: 'Started', value: '2025-12-06 05:46:40 UTC'},
         {label: 'Last ran', value: '2025-12-06 06:46:40 UTC'},
         {label: 'Total', value: '23'},
-        {label: 'Results', value: '20 accepted · 1 refused · 0 uncertain · 2 outside the selection · 0 already done · 0 not confirmed'},
+        {label: 'Claimed', value: '23'},
+        {label: 'Counted pages', value: '20 accepted · 1 refused · 0 uncertain · 2 outside the selection · 0 already done · 0 not confirmed'},
         {label: 'Operations, exact', value: '19 done · 1 published · 0 claimed · 0 aborting · 0 aborted'},
     ]);
     assert.equal(retry.note, null);
@@ -670,13 +672,13 @@ test('runRecordRows shows a run record read-only, with unknowns never zero', () 
     assert.equal(rowValue(forget, 'Confirmed total'), '500');
     assert.equal(rowValue(forget, 'Started by'), 'unknown');
     assert.equal(rowValue(forget, 'Operations, at least'), '≥ 19 done · ≥ 1 published · ≥ 0 claimed · ≥ 0 aborting · ≥ 0 aborted');
-    assert.equal(forget.note, 'Older operations of this run were removed by retention: the ledger counts are at least these.');
+    assert.equal(forget.note, 'Older operations of this run may have been removed by retention: the ledger counts are at least these.');
 
     assert.equal(rowValue(retry, 'Confirmed total'), undefined);
     assert.equal(rowValue(runRecordRows(runRecord({confirmed_total: 0})), 'Confirmed total'), '0');
 });
 
-// Rejects: a missing total, time or action shown as 0, "Retry" or an empty value, and a source of a kind
+// Rejects: a missing total, claim count, time or action shown as 0, "Retry" or an empty value, and a source of a kind
 // sourceSummary() does not know shown as anything but unknown.
 // Still passes: a record whose counters are strings (they show as "—", as recordLines() shows them).
 test('runRecordRows words every source kind and shows missing values as unknown', () => {
@@ -694,18 +696,38 @@ test('runRecordRows words every source kind and shows missing values as unknown'
     assert.equal(rowValue(empty, 'Started'), '—');
     assert.equal(rowValue(empty, 'Last ran'), '—');
     assert.equal(rowValue(empty, 'Total'), '—');
+    assert.equal(rowValue(empty, 'Claimed'), 'unknown');
+    assert.equal(rowValue(runRecordRows(runRecord({claimed: null})), 'Claimed'), 'unknown');
+    assert.equal(rowValue(runRecordRows(runRecord({claimed: 0})), 'Claimed'), '0');
     assert.equal(rowValue(empty, 'Operations'), '— done · — published · — claimed · — aborting · — aborted');
     assert.equal(empty.note, null);
     assert.equal(rowValue(runRecordRows(runRecord({actor: ''})), 'Started by'), 'unknown');
 });
 
-// Rejects: a gone record (404 not_found) offered "Try again", and a timeout or a 503 called gone.
+// Rejects: a gone record (404 not_found) offered "Try again", and a timeout, a 409, a 422 or a 503 called gone.
 // Still passes: a 404 of another code treated as gone (only the run endpoint answers this path).
 test('runRecordFailure tells a gone record from a failed read', () => {
     const failure = (status, data = {}) => runRecordFailure({response: {status, data}});
 
     assert.deepEqual(failure(404, {error: 'not_found'}), {gone: true, text: 'This run\'s record is no longer kept.'});
     assert.deepEqual(failure(503, {error: 'read_timeout'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(failure(409, {error: 'conflict'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(failure(422, {error: 'invalid'}), {gone: false, text: 'The run record could not be read.'});
     assert.deepEqual(runRecordFailure({code: 'timeout'}), {gone: false, text: 'The run record could not be read.'});
     assert.deepEqual(runRecordFailure(null), {gone: false, text: 'The run record could not be read.'});
+});
+
+// Rejects: the record of another run (a body whose ref is not the requested ref) shown as this run's record,
+// and a list, a string or null taken as a record.
+// Still passes: a record whose other fields are malformed (runRecordRows() shows them as unknown).
+test('runRecordBody takes only the record of the requested run', () => {
+    const ref = '0123456789abcdef0123456789abcdef';
+    const record = runRecord();
+
+    assert.equal(runRecordBody(record, ref), record);
+    assert.equal(runRecordBody(runRecord({ref: 'fedcba9876543210fedcba9876543210'}), ref), null);
+    assert.equal(runRecordBody(runRecord({ref: undefined}), ref), null);
+    assert.equal(runRecordBody([record], ref), null);
+    assert.equal(runRecordBody('record', ref), null);
+    assert.equal(runRecordBody(null, ref), null);
 });

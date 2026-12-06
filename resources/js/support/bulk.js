@@ -595,14 +595,27 @@ export function runLabel(record) {
     return `${actionWord(record && record.action)} · ${sourceSummary(record ? record.source : null)}`;
 }
 
-/** The ledger note of a run whose older operations retention may have removed. */
-const RETENTION_NOTE = 'Older operations of this run were removed by retention: the ledger counts are at least these.';
+/** The ledger note of a run whose older operations retention may have removed (`operations_complete: false`). */
+const RETENTION_NOTE = 'Older operations of this run may have been removed by retention: the ledger counts are at least these.';
+
+/**
+ * The body of `GET /api/bulk/{ref}` as a run record, or null for a failed
+ * read: a body that is no object, or the record of another run than $ref.
+ */
+export function runRecordBody(body, ref) {
+    if (!body || typeof body !== 'object') return null;
+
+    return body.ref === ref ? body : null;
+}
 
 /**
  * The read-only view of a run record (`GET /api/bulk/{ref}`) for the Job
  * detail: `{rows: [{label, value}], note}`. The confirmed total is a row
  * only when the record has one; every other missing value is "unknown" or
- * "—", never 0.
+ * "—", never 0. "Claimed" counts the run's claims (added in the claim
+ * transactions); "Counted pages" sums only the pages that answered (a
+ * killed request loses a page, a replay counts it twice), so it is not the
+ * run's result: the ledger states are the authority.
  */
 export function runRecordRows(record) {
     const value = record && typeof record === 'object' ? record : {};
@@ -620,7 +633,13 @@ export function runRecordRows(record) {
 
     if (number(value.confirmed_total) !== null) rows.push({label: 'Confirmed total', value: formatCount(value.confirmed_total)});
 
-    rows.push({label: 'Results', value: lines.counters}, {label: lines.operationsTitle, value: lines.operations});
+    const claimed = number(value.claimed);
+
+    rows.push(
+        {label: 'Claimed', value: claimed === null ? 'unknown' : formatCount(claimed)},
+        {label: 'Counted pages', value: lines.counters},
+        {label: lines.operationsTitle, value: lines.operations},
+    );
 
     return {rows, note: value.operations_complete === false ? RETENTION_NOTE : null};
 }

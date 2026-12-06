@@ -473,8 +473,8 @@ class DatabaseSeeder extends Seeder
 
     /**
      * Fails one FailingJob (#403) on its own queue, then retries it in a bulk run (actor
-     * operator@example.com, source bulk) whose retry stops after its claim, as a killed request
-     * leaves it; the bulk run counts it uncertain. Operations::await() then marks the operation
+     * operator@example.com, source bulk) whose retry throws an error after its claim; the bulk
+     * run counts it uncertain. Operations::await() then marks the operation
      * as the runner does when its next step writes the host SQLite file, so the job stays held
      * by an operation with the run's bulk_ref. Returns the run's ref.
      */
