@@ -548,7 +548,7 @@ final class PingRouteTest extends PingTestCase
      * ORRERY_PING_LONG_WAITS through the shipped config file's env() line. Laravel's env() maps only true, false,
      * empty and null, so the file must pass the other words on to Ping as they are.
      *
-     * Rejects: a config line that casts the value with (bool), so "off", "no" and "0" turn the check on; a Ping that
+     * Rejects: a config line that casts the value with (bool), so "off" and "no" turn the check on; a Ping that
      * reads only a real boolean, so "on" and "yes" leave it off.
      */
     public function test_the_long_waits_variable_accepts_on_and_off_words(): void
