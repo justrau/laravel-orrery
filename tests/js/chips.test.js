@@ -47,8 +47,22 @@ test('queueStateChip gives each queue state its tone, dot and icon; unknown is n
     assert.deepEqual(queueStateChip({key: 'starting', label: 'Starting'}), {tone: 'neutral', label: 'Starting', dot: false, icon: null, plain: false});
 });
 
-// Rejects: an empty pill for a missing state or label.
-test('queueStateChip says Unknown without a state or a label', () => {
+// Rejects: an empty pill for a missing state or label, and the running look on a pill without a label.
+test('queueStateChip says Unknown, neutral, without a state or a label', () => {
     assert.deepEqual(queueStateChip(null), {tone: 'neutral', label: 'Unknown', dot: false, icon: null, plain: false});
-    assert.deepEqual(queueStateChip({key: 'running', label: ''}), {tone: 'success', label: 'Unknown', dot: true, icon: null, plain: true});
+    assert.deepEqual(queueStateChip({key: 'running', label: ''}), {tone: 'neutral', label: 'Unknown', dot: false, icon: null, plain: false});
+    assert.deepEqual(queueStateChip({key: 'running'}), {tone: 'neutral', label: 'Unknown', dot: false, icon: null, plain: false});
+});
+
+// Rejects: a result whose icon is the shared table entry, so a caller's change reaches every later pill.
+test('queueStateChip returns a copy of its icon', () => {
+    queueStateChip({key: 'over', label: 'Over limit'}).icon.name = 'changed';
+    assert.deepEqual(queueStateChip({key: 'over', label: 'Over limit'}).icon, {name: 'warning-small', size: 10});
+});
+
+// Rejects: a lookup that reads an inherited property ("constructor") as a known state.
+test('queueStateChip and jobStatusChip read only their own table entries', () => {
+    assert.deepEqual(queueStateChip({key: 'constructor', label: 'Odd'}), {tone: 'neutral', label: 'Odd', dot: false, icon: null, plain: false});
+    assert.deepEqual(jobStatusChip('constructor'), {label: 'constructor', tone: 'neutral'});
+    assert.deepEqual(jobStatusChip('toString', true), {label: 'toString', tone: 'neutral'});
 });

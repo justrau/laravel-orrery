@@ -7,7 +7,7 @@
  */
 
 /** The tones a chip can have. */
-export const CHIP_TONES = ['neutral', 'accent', 'success', 'warning', 'danger'];
+const CHIP_TONES = ['neutral', 'accent', 'success', 'warning', 'danger'];
 
 /** A known tone, or neutral for every other value. */
 export function chipTone(tone) {
@@ -29,7 +29,7 @@ const JOB_STATUS_CHIPS = {
  * unknown" without one.
  */
 export function jobStatusChip(status, silenced = false) {
-    const chip = JOB_STATUS_CHIPS[status];
+    const chip = Object.hasOwn(JOB_STATUS_CHIPS, status) ? JOB_STATUS_CHIPS[status] : null;
 
     if (!chip) return {label: typeof status === 'string' && status !== '' ? status : 'Status unknown', tone: 'neutral'};
 
@@ -49,11 +49,13 @@ const QUEUE_STATE_OTHER = {tone: 'neutral', dot: false, icon: null, plain: false
  * The chip of a queue card's state pill (`queueState().pill`, {key, label}
  * of screens/overview/overview.js): {tone, label, dot, icon, plain}. Running
  * and Workers quiet are plain text with a dot; Over limit and Paused carry
- * an icon; Unknown, No workers and every other key are neutral.
+ * an icon; Unknown, No workers, every other key and a pill without a label
+ * are neutral ("Unknown" without a label).
  */
 export function queueStateChip(pill) {
-    const look = (pill && QUEUE_STATE_CHIPS[pill.key]) || QUEUE_STATE_OTHER;
-    const label = pill && typeof pill.label === 'string' && pill.label !== '' ? pill.label : 'Unknown';
+    const labelled = pill && typeof pill.label === 'string' && pill.label !== '';
+    const look = labelled && Object.hasOwn(QUEUE_STATE_CHIPS, pill.key) ? QUEUE_STATE_CHIPS[pill.key] : QUEUE_STATE_OTHER;
+    const label = labelled ? pill.label : 'Unknown';
 
     return {tone: look.tone, label, dot: look.dot, icon: look.icon ? {...look.icon} : null, plain: look.plain};
 }
