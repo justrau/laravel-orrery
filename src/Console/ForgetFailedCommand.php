@@ -11,18 +11,21 @@ use Justrau\Orrery\Storage\PackageSession;
 use Symfony\Component\Console\Attribute\AsCommand;
 
 /**
- * orrery:forget: every forget goes through
- * the operation ledger, never a direct delete.
+ * orrery:forget: one forget through the operation ledger, or a guarded walk
+ * of exact deletes without ledger rows (--all).
  *
  * - `orrery:forget <uuid>` forgets the current occurrence of the job's
  *   mirror row (ForgetService::forget(), source `cli`, actor `cli`).
  * - `orrery:forget --all [--connection=] [--queue=]` forgets every record of
- *   the scope (ForgetAllRecords): an exact SQL walk bounded by the largest
- *   id at its start. `--queue` alone matches that queue name on every
- *   connection; `--connection` narrows it. The output gives the deleted,
- *   provider-only and skipped counts, the last by reason. It first prints
- *   the number of records (at most; the run stops at the id bound that the
- *   count read) and the scope and asks for a confirmation (`--force` skips
+ *   the scope (ForgetAllRecords): each delete is its own autocommit
+ *   statement, guarded like a single forget, with no operation row. With
+ *   SQL failed records, an exact walk bounded by the largest id at the
+ *   preview; with the null failer, a walk of the failed mirror rows bounded
+ *   by the largest occurrence id at the preview. `--queue` alone matches
+ *   that queue name on every connection; `--connection` narrows it. The
+ *   output gives the deleted, provider-only and skipped counts, the last by
+ *   reason. It first prints the number of records (at most; the run stops
+ *   at the bound that the count read) and the scope and asks for a confirmation (`--force` skips
  *   it); without `--force` it forgets nothing when the input is not
  *   interactive or STDIN is not a terminal (a pipe could answer). A scope option given with an empty value is refused,
  *   never read as "every connection" or "every queue".
@@ -48,7 +51,7 @@ class ForgetFailedCommand extends Command
                             {--force : When used with --all, forget without asking (needed when STDIN is not a terminal)}';
 
     /** @var string */
-    protected $description = 'Forget a failed queue job in the failed-job table and the Orrery mirror, through the operation ledger.';
+    protected $description = 'Forget a failed queue job, or every failed job of a scope, in the failed-job table and the Orrery mirror.';
 
     public function handle(ForgetService $forget, ForgetAllRecords $all, PackageSession $sessions): int
     {
