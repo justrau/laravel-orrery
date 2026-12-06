@@ -15,7 +15,7 @@ A queue (c, q) is paused when an Orrery global pause row exists, or an Orrery co
 - `continue()` deletes the pause of exactly that scope; for a queue it calls Laravel's `resume(c, q)`. Its `ContinueResult` names every cause that still pauses the target. Each pause and continue locks the settings row `control_version`.
 - `PauseCauses::of()` is the one rule of `/api/workload` and `/api/control`: `pauses` (each `{scope, source, issued_at, issued_by, possible}`), `paused_unknown`, `queue_cause_unknown` (Laravel's global pause masks the queue's own flag), and `native_unknown` with `native_hint` (the cache store is on a host SQLite file).
 - Workers read only the global and connection rows (`SignalState::connectionPaused()`): Laravel's worker skips a natively paused queue before it calls `pop()`.
-- `ControlTarget::resolve()` checks every target: a `database` queue connection, and `connection:queue` within 191 characters, never for a connection whose name holds `:` (the value would be ambiguous). Else 422, or exit 1.
+- `ControlTarget::resolve()` checks every target: a `database` queue connection, names that are valid UTF-8 with no NUL byte (checked before the driver, whose message repeats the name), and `connection:queue` within 191 characters, never for a connection whose name holds `:` (the value would be ambiguous). Else 422, or exit 1.
 - The actor: `pause()` and `terminate()` store `issued_by`, cleaned by `SafeText::clean()`. `ControlController` resolves it with `Orrery::actor($request)` (the `actorUsing()` callback, else the `email`, `name`, or auth key of the user of `orrery.guard`; a throwing resolver gives null). Commands store `cli`.
 
 ## Terminate

@@ -10,7 +10,7 @@ php artisan orrery:continue --connection=database --queue=emails
 php artisan orrery:terminate
 ```
 
-- Without options, a command applies to all workers. `--queue` needs `--connection`. The connection must be a `database` queue connection and `connection:queue` at most 191 characters, else the command exits 1 and the API answers 422. A queue without jobs can be paused.
+- Without options, a command applies to all workers. `--queue` needs `--connection`. The connection must be a `database` queue connection, the connection and queue names valid UTF-8 with no NUL byte, and `connection:queue` at most 191 characters, else the command exits 1 and the API answers 422. A queue whose name is not valid UTF-8 can be paused and continued only with Laravel's `queue:pause` and `queue:continue`. A queue without jobs can be paused.
 - A queue is paused when any of these holds: a global pause, a pause of its connection, or Laravel's own queue pause (`queue:pause`; on Laravel 13 also `queue:pause --all`). No pause overrides another, and a continue lifts exactly its own scope. `orrery:continue` says what still pauses the target.
 - A queue pause is Laravel's `QueueManager::pause()`, the same as `php artisan queue:pause database:emails`; Orrery only adds who paused it, for the display. So `queue:continue` lifts an Orrery queue pause, and `orrery:continue` lifts one from `queue:pause`. A queue pause also sets the flag under each `failover` connection whose first connection is the paused one, because a worker on that connection asks under its own name; a `queue:continue` must then name both. The global and connection pauses are Orrery's own signals.
 - A paused worker finishes its current job and reserves no new job from the paused queues.
