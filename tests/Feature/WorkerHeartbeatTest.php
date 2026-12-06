@@ -48,9 +48,9 @@ class WorkerHeartbeatTest extends ControllerTest
         event(new Looping('database', 'default'));
         $firstSeenAt = $this->mirror()->table('orrery_worker_heartbeats')->value('last_seen_at');
 
-        // 14.5 s later: still inside the 15 s interval.
-        Clock::advanceMonotonicForTesting(14.5);
-        Carbon::setTestNow($start->copy()->addMilliseconds(14_500));
+        // 14.875 s later (a binary fraction): still inside the 15 s interval.
+        Clock::advanceMonotonicForTesting(14.875);
+        Carbon::setTestNow($start->copy()->addMicroseconds(14_875_000));
 
         event(new Looping('database', 'default'));
         event(new Looping('database', 'default'));
@@ -77,9 +77,9 @@ class WorkerHeartbeatTest extends ControllerTest
 
     /**
      * Rejects: a throttle that measures the interval on the wall clock. A
-     * wall clock that steps back an hour (a VM resume and an NTP step) then
-     * holds every heartbeat back for an hour, and the dashboard drops a live
-     * worker.
+     * wall clock that steps back an hour (an NTP step that corrects a fast
+     * clock) then holds every throttled heartbeat and health window back
+     * for an hour.
      */
     public function test_a_wall_clock_step_back_does_not_hold_the_heartbeat_back(): void
     {
