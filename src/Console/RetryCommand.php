@@ -10,6 +10,7 @@ use Justrau\Orrery\Http\Bulk\BulkSource;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Retry\RetryResult;
 use Justrau\Orrery\Retry\RetryService;
+use Justrau\Orrery\Storage\CommittedReadFailed;
 use Justrau\Orrery\Storage\PackageSession;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Throwable;
@@ -126,9 +127,14 @@ class RetryCommand extends Command
 
         try {
             // No preview: it is job data, and an invalid redaction configuration must not stop the command.
-            $freeze = $runs->freeze(BulkRun::RETRY, $this->source(), false);
+            // No limit on the whole count: a command has no PHP time limit.
+            $freeze = $runs->freeze(BulkRun::RETRY, $this->source(), null, false);
         } catch (BulkRefusal $refusal) {
             $this->components->error($refusal->error.': '.$refusal->getMessage());
+
+            return self::FAILURE;
+        } catch (CommittedReadFailed $failed) {
+            $this->components->error('Nothing retried. '.$failed->getMessage());
 
             return self::FAILURE;
         }

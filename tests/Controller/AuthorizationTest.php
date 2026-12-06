@@ -848,7 +848,7 @@ final class AuthorizationTest extends TestCase
                 fn (): array => ['token' => $this->bulkToken, 'after' => null, 'confirmed_total' => null],
                 function (): void {
                     $this->failAgainIfRetried($this->ids['member']);
-                    $this->bulkToken = $this->app->make(BulkRun::class)->freeze('retry', ['kind' => 'batch', 'batch_id' => $this->ids['batch']])['frozen']['token'];
+                    $this->bulkToken = $this->app->make(BulkRun::class)->freeze('retry', ['kind' => 'batch', 'batch_id' => $this->ids['batch']], null)['frozen']['token'];
                 },
                 fn (): int => $this->queuedRetriesOf($this->ids['member']),
                 fn (mixed $before): ?string => $this->problem(

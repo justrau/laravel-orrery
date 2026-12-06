@@ -12,7 +12,9 @@ use Justrau\Orrery\Http\Lists\Scan;
 use Justrau\Orrery\Http\Lists\ScanItem;
 use Justrau\Orrery\Http\Tags;
 use Justrau\Orrery\Lifecycle\JobStore;
+use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\LockedChunks;
 use LogicException;
 use stdClass;
 
@@ -48,6 +50,9 @@ final class BulkMembers
 {
     public const STATUSES = ['failed', 'retrying'];
 
+    /** Before each read of member rows (a test changes rows between two reads here). */
+    public const FETCH = 'bulk_members.fetch';
+
     /** The columns of a scan and of the re-read of a member. */
     public const COLUMNS = [
         'id', 'uuid', 'status', 'occurrence_id', 'connection', 'queue', 'name', 'batch_id', 'failure_key',
@@ -62,11 +67,15 @@ final class BulkMembers
      *                                                     returns the current one at each read (a
      *                                                     bulk page: a member's failed step can
      *                                                     release the session object that it held)
+     * @param  LockedChunks|null  $chunks  the locking reads of the member rows (a freeze on MySQL
+     *                                     and MariaDB: Storage\CommittedReads); each read of a member
+     *                                     chunk goes through it
      */
     public function __construct(
         private readonly Connection|Closure $session,
         private readonly BulkSource $source,
         private readonly int $maxOccurrence,
+        private readonly ?LockedChunks $chunks = null,
     ) {}
 
     private function session(): Connection
@@ -135,6 +144,10 @@ final class BulkMembers
      */
     public function count(int $cap, ?BulkCursor $after, int $budget, array $statuses = self::STATUSES): array
     {
+        // `retrying` before `failed`: an abort (RetryFinalizer) turns a retrying row failed with its keys, and a
+        // range read after that change counts it again (an over-count), never zero times. A failed row that a
+        // retry claims meanwhile is held, and a run never acts on a held row.
+        $statuses = [...array_intersect($statuses, ['retrying']), ...array_diff($statuses, ['retrying'])];
         $count = 0;
         $atLeast = false;
         $limited = false;
@@ -143,21 +156,37 @@ final class BulkMembers
             $position = $after !== null && $after->segment === $segment ? [$after->order, $after->id] : null;
 
             if ($this->residual()) {
-                $scan = $this->scan($segment, $position, $budget, $statuses);
+                // One scan per status, `retrying` first (a scan of both reads them side by side, so the failed
+                // range could pass a row's key before the retrying range reaches it); they share the budget.
                 $matched = 0;
+                $left = $budget;
+                $scanLimited = false;
 
-                while (($item = $scan->next()) !== null) {
-                    if ($this->accepts($item)) {
-                        $matched++;
+                foreach ($statuses as $index => $status) {
+                    if ($index > 0) {
+                        Hooks::reach(CappedCount::NEXT_RANGE);
+                    }
 
-                        if ($matched > $cap) {
-                            break;
+                    $scan = $this->scan($segment, $position, $left, [$status]);
+
+                    while ($matched <= $cap && ($item = $scan->next()) !== null) {
+                        if ($this->accepts($item)) {
+                            $matched++;
                         }
+                    }
+
+                    $left -= $scan->examined;
+                    $scanLimited = $scanLimited || $scan->limited;
+
+                    if ($matched > $cap) {
+                        break;
                     }
                 }
 
-                $part = CappedCount::capped($matched, $cap, $scan->limited);
-                $limited = $limited || $scan->limited;
+                $part = CappedCount::capped($matched, $cap, $scanLimited);
+                $limited = $limited || $scanLimited;
+            } elseif ($this->chunks !== null) {
+                $part = $this->chunkedCount($this->chunks, $this->ranges($segment, $statuses), $position, $cap);
             } else {
                 $ranges = array_map(fn (ListRange $range): ListRange => $this->after($range, $position), $this->ranges($segment, $statuses));
                 $part = CappedCount::of($ranges, $cap);
@@ -168,6 +197,49 @@ final class BulkMembers
         }
 
         return ['count' => $count, 'at_least' => $atLeast, 'limited' => $limited];
+    }
+
+    /**
+     * CappedCount::of() through the locking reads: each range is read newest
+     * first in keyset chunks of at most LockedChunks::$rows rows (the order
+     * column and the id only), each chunk one locking read of its own (read
+     * again alone on a conflict), until the range ends or the sum passes the
+     * cap. PHP holds one chunk. The caps bound the whole count.
+     *
+     * @param  list<ListRange>  $ranges
+     * @param  array{0: string, 1: int}|null  $after
+     * @return array{count: int, at_least: bool}
+     */
+    private function chunkedCount(LockedChunks $chunks, array $ranges, ?array $after, int $cap): array
+    {
+        $total = 0;
+
+        foreach ($ranges as $index => $range) {
+            if ($index > 0) {
+                Hooks::reach(CappedCount::NEXT_RANGE);
+            }
+
+            $position = $after;
+
+            do {
+                $limit = min($chunks->rows, $cap + 1 - $total);
+                // The keyset needs the order column and the key only.
+                $items = $this->fetch($range, $position, $limit, [$range->order, $range->key]);
+                $total += count($items);
+                $last = end($items);
+
+                if ($last !== false) {
+                    // The next chunk starts after the last row of this one.
+                    $position = [(string) $last->o, (int) $last->k];
+                }
+            } while (count($items) === $limit && $total <= $cap);
+
+            if ($total > $cap) {
+                break;
+            }
+        }
+
+        return CappedCount::capped($total, $cap, false);
     }
 
     /**
@@ -297,17 +369,28 @@ final class BulkMembers
      * Reads one chunk of a range, newest first, after a position.
      *
      * @param  array<array-key, mixed>|null  $position  [order value, id], as Scan passes it
+     * @param  list<string>  $columns  the columns of each row (a count: the order column and the key)
      * @return list<ScanItem>
      */
-    private function fetch(ListRange $range, ?array $position, int $limit): array
+    private function fetch(ListRange $range, ?array $position, int $limit, array $columns = self::COLUMNS): array
     {
-        $query = $range->query();
+        $read = function (?string $lock) use ($range, $position, $limit, $columns): array {
+            $query = $range->query();
 
-        if ($position !== null) {
-            $this->keyset($query, $range, [(string) $position[0], (int) $position[1]]);
-        }
+            if ($position !== null) {
+                $this->keyset($query, $range, [(string) $position[0], (int) $position[1]]);
+            }
 
-        $rows = $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get(self::COLUMNS)->all();
+            if ($lock !== null) {
+                $query->lock($lock);
+            }
+
+            return $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get($columns)->all();
+        };
+
+        Hooks::reach(self::FETCH);
+        // A freeze on MySQL and MariaDB: this chunk is one locking read of its own (Storage\LockedChunks).
+        $rows = $this->chunks === null ? $read(null) : $this->chunks->read($read);
         $items = [];
 
         foreach ($rows as $row) {
