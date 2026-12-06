@@ -370,7 +370,8 @@ return [
     ],
 
     // The health events: the tick deletes a closed health
-    // window that ended more than this many days ago.
+    // window that ended more than this many days ago, but never
+    // one of the last 15 minutes or of `ping.tick_max_age`.
     'health' => [
         'retention_days' => 7,
     ],
