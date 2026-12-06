@@ -56,9 +56,9 @@ use Workbench\App\Support\WorkbenchAuth;
  * tag, and the package's retry service retries a failed job. States that need time to pass
  * (an expired reservation, an observed gap, an absent job) move Laravel's clock
  * (Carbon::setTestNow(), which the package's clock follows) into the past, and then act at the
- * real time. The seeder writes a package table itself only for the awaiting operation (step 16):
- * the retry service claims it, and Operations::await() marks it, as the runner would. A finished
- * bulk run (step 16b) goes through the package's bulk run engine (Http\Bulk\BulkRun).
+ * real time. The seeder writes a package table itself only for the awaiting operations (steps 16
+ * and 16c): the retry service claims each, and Operations::await() marks it, as the runner would.
+ * The bulk runs (steps 16b and 16c) go through the package's bulk run engine (Http\Bulk\BulkRun).
  * workbench/fixtures.md lists the resulting counts and marks those fixtures.
  */
 class DatabaseSeeder extends Seeder
@@ -86,6 +86,9 @@ class DatabaseSeeder extends Seeder
     public const BULK_RUN_QUEUE = 'bulk-retry';
 
     public const BULK_RUN_JOBS = 2;
+
+    /** The queue of the bulk run whose only operation awaits an operator (step 16c). */
+    public const BULK_HELD_QUEUE = 'bulk-held';
 
     public function run(): void
     {
@@ -261,6 +264,11 @@ class DatabaseSeeder extends Seeder
         //      to its end through the bulk run engine, and the retried copies worked.
         $ref = $this->bulkRun();
         $this->step('Retried '.self::BULK_RUN_JOBS.' failed jobs in the bulk run '.$ref);
+
+        // 16c. A bulk run whose only retry stopped after its claim and awaits an operator: the
+        //      Job detail of its held job links to the run.
+        $ref = $this->heldBulkRun();
+        $this->step('Held a failed job by an awaiting operation of the bulk run '.$ref);
 
         // 17. One tick: the per-minute counts (the frontier M at this minute, so the dashboard
         //     counts the seeded jobs from the mirror rows), the queue state of this minute, and
@@ -458,6 +466,52 @@ class DatabaseSeeder extends Seeder
             $this->work('database', self::BULK_RUN_QUEUE);
         } finally {
             Cache::forget(FailingJob::SUCCEED_FLAG);
+        }
+
+        return (string) $frozen['ref'];
+    }
+
+    /**
+     * Fails one FailingJob (#403) on its own queue, then retries it in a bulk run (actor
+     * operator@example.com, source bulk) whose retry stops after its claim, as a killed request
+     * leaves it; the bulk run counts it uncertain. Operations::await() then marks the operation
+     * as the runner does when its next step writes the host SQLite file, so the job stays held
+     * by an operation with the run's bulk_ref. Returns the run's ref.
+     */
+    private function heldBulkRun(): string
+    {
+        FailingJob::dispatch(403)->onQueue(self::BULK_HELD_QUEUE);
+        $this->work('database', self::BULK_HELD_QUEUE);
+
+        $runs = app(BulkRun::class);
+        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => self::BULK_HELD_QUEUE])['frozen'];
+
+        if ($frozen['total'] !== ['count' => 1, 'at_least' => false]) {
+            throw new RuntimeException('The held bulk run froze '.json_encode($frozen['total']).'.');
+        }
+
+        Hooks::$callback = static function (string $point): void {
+            if ($point === RetryService::AFTER_CLAIM) {
+                throw new RuntimeException('The Workbench seeder stops the bulk retry after its claim.');
+            }
+        };
+
+        try {
+            $page = $runs->run($frozen['token'], null, null, self::AWAITING_ACTOR);
+        } finally {
+            Hooks::$callback = null;
+        }
+
+        if (! $page['done'] || $page['totals']['uncertain'] !== 1) {
+            throw new RuntimeException('The held bulk run did not stop after its claim: '.json_encode($page['totals']));
+        }
+
+        $mirror = Container::getInstance()->make(PackageSession::class)->mirror();
+        $uuid = $this->failedFailingJob(403);
+        $operation = $mirror->table(JobStore::TABLE)->where('uuid', $uuid)->value('operation_id');
+
+        if (! is_string($operation) || ! app(Operations::class)->await($mirror, $operation, Operations::SQLITE_HOST_FILE, DatabaseClock::now($mirror))) {
+            throw new RuntimeException("The bulk retry of {$uuid} left no operation to mark as awaiting.");
         }
 
         return (string) $frozen['ref'];

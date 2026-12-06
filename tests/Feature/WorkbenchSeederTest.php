@@ -223,17 +223,17 @@ final class WorkbenchSeederTest extends TestCase
     {
         $uuids = DB::table('failed_jobs')->pluck('uuid')->all();
 
-        // 59 FailingJob, 2 batch members, 210 FlakyApiJob, 3 CampaignJob, 1 TimedOutJob,
+        // 60 FailingJob, 2 batch members, 210 FlakyApiJob, 3 CampaignJob, 1 TimedOutJob,
         // 2 SecretsJob and 1 LongValuesJob: the retried FailingJob completed in cycle 2, and its
-        // publication deleted its failed_jobs record. The FailingJob
-        // that the awaiting operation holds keeps its record, and its row is `retrying`.
-        $this->assertCount(278, $uuids);
+        // publication deleted its failed_jobs record. The two FailingJob that awaiting
+        // operations hold (steps 16 and 16c) keep their records, and their rows are `retrying`.
+        $this->assertCount(279, $uuids);
         $this->assertSame(
             277,
             $this->mirrorTable('orrery_jobs')->whereIn('uuid', $uuids)->where('status', 'failed')->count(),
         );
         $this->assertSame(
-            1,
+            2,
             $this->mirrorTable('orrery_jobs')->whereIn('uuid', $uuids)->where('status', 'retrying')->count(),
         );
     }

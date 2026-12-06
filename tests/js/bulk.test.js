@@ -27,6 +27,8 @@ import {
     frozenMessage,
     frozenTitle,
     recordLines,
+    runRecordFailure,
+    runRecordRows,
     recoveredActions,
     recoveredHeadline,
     refusedLines,
@@ -615,4 +617,95 @@ test('recoveredActions offers a restart only for a read record', () => {
     assert.deepEqual(recoveredActions({key: 'k', stored, record: {action: 'retry', source: {kind: 'list'}}}), {restart: true, readAgain: false});
     assert.deepEqual(recoveredActions({key: 'k', stored, record: null}), {restart: false, readAgain: true});
     assert.deepEqual(recoveredActions(null), {restart: false, readAgain: false});
+});
+
+/** A run record as `GET /api/bulk/{ref}` sends it. */
+function runRecord(overrides = {}) {
+    return {
+        ref: '0123456789abcdef0123456789abcdef',
+        action: 'retry',
+        source: {kind: 'batch', batch_id: 'b-1'},
+        max_occurrence: 40,
+        total: {count: 23, at_least: false},
+        confirmed_total: null,
+        claimed: 23,
+        counters: {accepted: 20, refused: 1, uncertain: 0, not_member: 2, already_done: 0, not_confirmed: 0},
+        actor: 'ops@example.com',
+        created_at: 1765000000,
+        last_run_at: 1765003600.5,
+        operations: {claimed: 0, published: 1, done: 19, aborting: 0, aborted: 0},
+        operations_complete: true,
+        ...overrides,
+    };
+}
+
+function rowValue(view, label) {
+    const row = view.rows.find(entry => entry.label === label);
+
+    return row ? row.value : undefined;
+}
+
+// Rejects: a run of unknown size shown as an exact total, a null actor shown as an empty value or a zero, a null
+// confirmed total shown as 0, a forget run called a retry, and the ledger counts shown as exact after retention.
+// Still passes: a source text that another wording of sourceSummary() changes (it reuses that describer).
+test('runRecordRows shows a run record read-only, with unknowns never zero', () => {
+    const retry = runRecordRows(runRecord());
+
+    assert.deepEqual(retry.rows, [
+        {label: 'Action', value: 'Retry'},
+        {label: 'Source', value: 'the failed members of batch “b-1”'},
+        {label: 'Started by', value: 'ops@example.com'},
+        {label: 'Started', value: '2025-12-06 05:46:40 UTC'},
+        {label: 'Last ran', value: '2025-12-06 06:46:40 UTC'},
+        {label: 'Total', value: '23'},
+        {label: 'Results', value: '20 accepted · 1 refused · 0 uncertain · 2 outside the selection · 0 already done · 0 not confirmed'},
+        {label: 'Operations, exact', value: '19 done · 1 published · 0 claimed · 0 aborting · 0 aborted'},
+    ]);
+    assert.equal(retry.note, null);
+
+    const forget = runRecordRows(runRecord({action: 'forget', total: {count: 10000, at_least: true}, confirmed_total: 500, actor: null, operations_complete: false}));
+
+    assert.equal(rowValue(forget, 'Action'), 'Forget');
+    assert.equal(rowValue(forget, 'Total'), 'at least 10,000');
+    assert.equal(rowValue(forget, 'Confirmed total'), '500');
+    assert.equal(rowValue(forget, 'Started by'), 'unknown');
+    assert.equal(rowValue(forget, 'Operations, at least'), '≥ 19 done · ≥ 1 published · ≥ 0 claimed · ≥ 0 aborting · ≥ 0 aborted');
+    assert.equal(forget.note, 'Older operations of this run were removed by retention: the ledger counts are at least these.');
+
+    assert.equal(rowValue(retry, 'Confirmed total'), undefined);
+    assert.equal(rowValue(runRecordRows(runRecord({confirmed_total: 0})), 'Confirmed total'), '0');
+});
+
+// Rejects: a missing total, time or action shown as 0, "Retry" or an empty value, and a source of a kind
+// sourceSummary() does not know shown as anything but unknown.
+// Still passes: a record whose counters are strings (they show as "—", as recordLines() shows them).
+test('runRecordRows words every source kind and shows missing values as unknown', () => {
+    const source = value => rowValue(runRecordRows(runRecord({source: value})), 'Source');
+
+    assert.equal(source({kind: 'groups', queue: 'db:emails', keys: ['a', 'b'], from: null, to: null}), '2 failure groups on “db:emails”');
+    assert.equal(source({kind: 'list', connection: 'db', queue: 'emails', class: null, tag: null}), 'the failed jobs on “db:emails”');
+    assert.equal(source({kind: 'batch', batch_id: 'b-9'}), 'the failed members of batch “b-9”');
+    assert.equal(source(null), 'an unknown selection');
+
+    const empty = runRecordRows({});
+
+    assert.equal(rowValue(empty, 'Action'), 'unknown');
+    assert.equal(rowValue(empty, 'Started by'), 'unknown');
+    assert.equal(rowValue(empty, 'Started'), '—');
+    assert.equal(rowValue(empty, 'Last ran'), '—');
+    assert.equal(rowValue(empty, 'Total'), '—');
+    assert.equal(rowValue(empty, 'Operations'), '— done · — published · — claimed · — aborting · — aborted');
+    assert.equal(empty.note, null);
+    assert.equal(rowValue(runRecordRows(runRecord({actor: ''})), 'Started by'), 'unknown');
+});
+
+// Rejects: a gone record (404 not_found) offered "Try again", and a timeout or a 503 called gone.
+// Still passes: a 404 of another code treated as gone (only the run endpoint answers this path).
+test('runRecordFailure tells a gone record from a failed read', () => {
+    const failure = (status, data = {}) => runRecordFailure({response: {status, data}});
+
+    assert.deepEqual(failure(404, {error: 'not_found'}), {gone: true, text: 'This run\'s record is no longer kept.'});
+    assert.deepEqual(failure(503, {error: 'read_timeout'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(runRecordFailure({code: 'timeout'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(runRecordFailure(null), {gone: false, text: 'The run record could not be read.'});
 });

@@ -4,6 +4,7 @@
     import Notice from '../../components/ui/Notice.vue';
     import {BACKGROUND_HANDLES} from '../../shell/poll.js';
     import {requestLiveRefresh, setToolbar} from '../../shell/store.js';
+    import {runRecordFailure, runRecordRows} from '../../support/bulk.js';
     import {formatDayClock, formatLocal, nowSeconds} from '../../support/time.js';
     import {
         actionsFor,
@@ -56,6 +57,11 @@
 
     /** A write's answer is read inline: these statuses and failures never raise the global alert (a 403 does). */
     const WRITE_HANDLES = [404, 409, 422, 500, 502, 503, 504, 'timeout', 'network', 'aborted'];
+
+    /** The closed bulk run panel of the operation (read-only). */
+    function closedBulkRun() {
+        return {open: false, ref: null, state: 'idle', view: null, failure: null};
+    }
 
     function emptyHistory() {
         return {page: null, cycle: null, cursors: [], loading: false, error: false};
@@ -115,6 +121,7 @@
                 busy: false,
                 outcome: null,
                 copied: null,
+                bulkRun: closedBulkRun(),
             };
         },
 
@@ -266,6 +273,11 @@
                 },
             },
 
+            /** Another run (or none) holds the job: the open run panel closes. */
+            'operation.bulkRef'(ref) {
+                if (this.bulkRun.ref !== null && this.bulkRun.ref !== ref) this.closeBulkRun();
+            },
+
             detail(detail) {
                 setToolbar({title: detail ? detail.name : 'Job', subtitle: toolbarSubtitle(this.now)});
             },
@@ -286,24 +298,71 @@
             clearInterval(this.clock);
             window.removeEventListener('resize', this.onResize);
             // Answers that arrive after unmount change nothing.
-            ['detail', 'history', 'entry', 'write'].forEach(kind => this.startRequest(kind));
+            ['detail', 'history', 'entry', 'write', 'bulkRun'].forEach(kind => this.startRequest(kind));
             this.cycleGeneration = (this.cycleGeneration || 0) + 1;
         },
 
         methods: {
             reset() {
-                ['detail', 'history', 'entry', 'write'].forEach(kind => this.startRequest(kind));
+                ['detail', 'history', 'entry', 'write', 'bulkRun'].forEach(kind => this.startRequest(kind));
                 this.cycleGeneration = (this.cycleGeneration || 0) + 1;
                 Object.assign(this, {
                     detail: null, lastKnown: null, loading: true, failure: null, stale: false, gone: false, redaction: null,
                     selectedCycle: null, dataTab: 'command', exceptionExpanded: false, history: emptyHistory(),
-                    cycleHistory: {}, entry: null, outcome: null, busy: false,
+                    cycleHistory: {}, entry: null, outcome: null, busy: false, bulkRun: closedBulkRun(),
                 });
                 this.sheet.open = false;
             },
 
             api(path) {
                 return Orrery.basePath + path;
+            },
+
+            /** Opens or closes the read-only panel of the operation's bulk run; each opening reads the record again. */
+            toggleBulkRun() {
+                if (this.bulkRun.open) {
+                    this.closeBulkRun();
+
+                    return;
+                }
+
+                this.loadBulkRun();
+            },
+
+            closeBulkRun() {
+                this.startRequest('bulkRun');
+                this.bulkRun = closedBulkRun();
+            },
+
+            /** `GET /api/bulk/{ref}`: a 404 says the record is gone; another failure offers Try again. 401 and 403 follow the shell. */
+            loadBulkRun() {
+                const ref = this.operation.bulkRef;
+
+                if (!ref) return Promise.resolve();
+
+                const sequence = this.startRequest('bulkRun');
+
+                this.bulkRun = {open: true, ref, state: 'loading', view: null, failure: null};
+
+                return this.$http.get(this.api(`/api/bulk/${encodeURIComponent(ref)}`), {handles: BACKGROUND_HANDLES})
+                    .then(response => {
+                        if (!this.isCurrentRequest('bulkRun', sequence)) return;
+
+                        const record = response.data;
+
+                        if (!record || typeof record !== 'object' || Array.isArray(record)) {
+                            this.bulkRun = {...this.bulkRun, state: 'failed', failure: runRecordFailure(null)};
+
+                            return;
+                        }
+
+                        this.bulkRun = {...this.bulkRun, state: 'ready', view: runRecordRows(record)};
+                    })
+                    .catch(error => {
+                        if (!this.isCurrentRequest('bulkRun', sequence)) return;
+
+                        this.bulkRun = {...this.bulkRun, state: 'failed', failure: runRecordFailure(error)};
+                    });
             },
 
             /** The 10 s poll: a background read of the detail. */
@@ -791,7 +850,23 @@
                             <dl class="o-jd__op-facts">
                                 <div v-for="fact in operation.facts" :key="fact.label" class="o-jd__op-fact"><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
                             </dl>
-                            <div v-if="operation.bulkRef" class="o-jd__text o-jd__muted">Part of a bulk run ({{ operation.bulkRef }}).</div>
+                            <div v-if="operation.bulkRef" class="o-jd__bulk-ref">
+                                <span class="o-jd__muted">Part of bulk run <span class="o-jd__op-id">{{ operation.bulkRef }}</span></span>
+                                <button type="button" class="o-jd__link-button" aria-controls="o-jd-bulk-run" :aria-expanded="bulkRun.open ? 'true' : 'false'" @click="toggleBulkRun">{{ bulkRun.open ? 'Hide run' : 'Show run' }}</button>
+                            </div>
+                            <div v-if="operation.bulkRef" id="o-jd-bulk-run" class="o-jd__bulk-run" :class="{'o-jd__bulk-run--loading': bulkRun.state === 'loading'}" :hidden="!bulkRun.open" aria-live="polite">
+                                <div v-if="bulkRun.state === 'loading'" class="o-jd__muted o-jd__caption">Reading the run record…</div>
+                                <template v-else-if="bulkRun.state === 'failed'">
+                                    <div class="o-jd__muted o-jd__caption">{{ bulkRun.failure.text }}</div>
+                                    <button v-if="!bulkRun.failure.gone" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button>
+                                </template>
+                                <template v-else-if="bulkRun.state === 'ready'">
+                                    <dl class="o-jd__op-facts">
+                                        <div v-for="row in bulkRun.view.rows" :key="row.label" class="o-jd__op-fact"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+                                    </dl>
+                                    <div v-if="bulkRun.view.note" class="o-jd__muted o-jd__caption">{{ bulkRun.view.note }}</div>
+                                </template>
+                            </div>
                             <div class="o-jd__op-actions">
                                 <o-button v-if="actions.resolve" operate variant="primary" size="lg" :disabled="busy" @click="openSheet('resolve')">Resolve…</o-button>
                                 <span class="o-jd__muted">Retry and Forget are hidden while an operation holds this job.</span>
@@ -1059,7 +1134,23 @@
                     <dl class="o-jd__op-facts">
                         <div v-for="fact in operation.facts" :key="fact.label" class="o-jd__op-fact"><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
                     </dl>
-                    <div v-if="operation.bulkRef" class="o-jd__muted o-jd__caption">Part of a bulk run ({{ operation.bulkRef }}).</div>
+                    <div v-if="operation.bulkRef" class="o-jd__bulk-ref">
+                        <span class="o-jd__muted o-jd__caption">Part of bulk run <span class="o-jd__op-id">{{ operation.bulkRef }}</span></span>
+                        <button type="button" class="o-jd__link-button" aria-controls="o-jd-bulk-run" :aria-expanded="bulkRun.open ? 'true' : 'false'" @click="toggleBulkRun">{{ bulkRun.open ? 'Hide run' : 'Show run' }}</button>
+                    </div>
+                    <div v-if="operation.bulkRef" id="o-jd-bulk-run" class="o-jd__bulk-run" :class="{'o-jd__bulk-run--loading': bulkRun.state === 'loading'}" :hidden="!bulkRun.open" aria-live="polite">
+                        <div v-if="bulkRun.state === 'loading'" class="o-jd__muted o-jd__caption">Reading the run record…</div>
+                        <template v-else-if="bulkRun.state === 'failed'">
+                            <div class="o-jd__muted o-jd__caption">{{ bulkRun.failure.text }}</div>
+                            <button v-if="!bulkRun.failure.gone" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button>
+                        </template>
+                        <template v-else-if="bulkRun.state === 'ready'">
+                            <dl class="o-jd__op-facts">
+                                <div v-for="row in bulkRun.view.rows" :key="row.label" class="o-jd__op-fact"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+                            </dl>
+                            <div v-if="bulkRun.view.note" class="o-jd__muted o-jd__caption">{{ bulkRun.view.note }}</div>
+                        </template>
+                    </div>
                     <div class="o-jd__op-actions">
                         <o-button v-if="actions.resolve" operate variant="primary" size="lg" :disabled="busy" @click="openSheet('resolve')">Resolve…</o-button>
                         <span class="o-jd__muted o-jd__caption">Retry and Forget are hidden while an operation holds this job.</span>
@@ -1434,6 +1525,12 @@
     .o-jd__op-fact dt { color: var(--color-text-secondary); flex-shrink: 0; }
     .o-jd__op-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; text-align: right; }
     .o-jd__op-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+    .o-jd__bulk-ref { align-items: baseline; display: flex; flex-wrap: wrap; gap: 4px 8px; overflow-wrap: anywhere; }
+    .o-jd__bulk-run { align-items: flex-start; display: flex; flex-direction: column; gap: 6px; }
+    .o-jd__bulk-run[hidden] { display: none; }
+    .o-jd__bulk-run > .o-jd__op-facts { align-self: stretch; }
+    /* The space of the record's rows while it loads, so the panel below does not jump. */
+    .o-jd__bulk-run--loading { min-height: 176px; }
 
     /* Active rows */
     .o-jd__active {

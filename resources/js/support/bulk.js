@@ -595,6 +595,45 @@ export function runLabel(record) {
     return `${actionWord(record && record.action)} · ${sourceSummary(record ? record.source : null)}`;
 }
 
+/** The ledger note of a run whose older operations retention may have removed. */
+const RETENTION_NOTE = 'Older operations of this run were removed by retention: the ledger counts are at least these.';
+
+/**
+ * The read-only view of a run record (`GET /api/bulk/{ref}`) for the Job
+ * detail: `{rows: [{label, value}], note}`. The confirmed total is a row
+ * only when the record has one; every other missing value is "unknown" or
+ * "—", never 0.
+ */
+export function runRecordRows(record) {
+    const value = record && typeof record === 'object' ? record : {};
+    const lines = recordLines(value);
+    const action = value.action === 'retry' || value.action === 'forget' ? actionWord(value.action) : 'unknown';
+    const actor = typeof value.actor === 'string' && value.actor !== '' ? value.actor : 'unknown';
+    const rows = [
+        {label: 'Action', value: action},
+        {label: 'Source', value: sourceSummary(value.source)},
+        {label: 'Started by', value: actor},
+        {label: 'Started', value: formatLocal(value.created_at)},
+        {label: 'Last ran', value: formatLocal(value.last_run_at)},
+        {label: 'Total', value: countText(value.total)},
+    ];
+
+    if (number(value.confirmed_total) !== null) rows.push({label: 'Confirmed total', value: formatCount(value.confirmed_total)});
+
+    rows.push({label: 'Results', value: lines.counters}, {label: lines.operationsTitle, value: lines.operations});
+
+    return {rows, note: value.operations_complete === false ? RETENTION_NOTE : null};
+}
+
+/** A failed read of a run record: gone (404, nothing to try again) or a failure. */
+export function runRecordFailure(error) {
+    const status = error && error.response ? error.response.status : null;
+
+    if (status === 404) return {gone: true, text: 'This run\'s record is no longer kept.'};
+
+    return {gone: false, text: 'The run record could not be read.'};
+}
+
 /**
  * Why a source cannot start a bulk run ({code, text}; `code` null for a
  * malformed source), or null. The freeze is never sent then.
