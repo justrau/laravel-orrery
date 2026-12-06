@@ -46,6 +46,9 @@ final class DatabaseClock
     /** @var (Closure(Connection): float)|null the offset of a connection's clock in seconds (tests only) */
     public static ?Closure $offsetForTesting = null;
 
+    /**
+     * @phpstan-impure
+     */
     public static function now(Connection $connection): float
     {
         [$clock, $bindings] = self::expression($connection);
