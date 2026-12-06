@@ -33,6 +33,7 @@
         TAG_PER_PAGE,
         monitoredTagsRead,
         tagPageRead,
+        firstPageAgain,
     } from './tags.js';
     import {tagLocation} from './tag-links.js';
 
@@ -239,6 +240,14 @@
                     if (!this.isCurrentRequest('view', sequence)) return;
 
                     const data = response.data;
+                    const first = firstPageAgain(page, data);
+
+                    if (first !== null) {
+                        // The rows after the cursor left the list: the first page again, never "none kept".
+                        await this.loadView(first, {background});
+
+                        return;
+                    }
 
                     this.view.page = pageAfter(page, data, null).page;
                     this.view.response = data;
