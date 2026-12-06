@@ -13,7 +13,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 /**
  * The control targets: the controller and the pause,
  * continue and terminate commands accept only a `database` queue
- * connection, and a scope value that fits orrery_signals.scope_value.
+ * connection, names that are valid UTF-8 without a NUL byte, and a scope
+ * value that fits orrery_signals.scope_value.
  */
 final class ControlTargetTest extends ControllerTest
 {
@@ -116,5 +117,84 @@ final class ControlTargetTest extends ControllerTest
         self::assertStringContainsString('is reserved', (string) preg_replace('/\s+/', ' ', Artisan::output()));
         self::assertSame(0, $this->mirror()->table('orrery_signals')->count(), 'a refused target wrote a signal');
         self::assertFalse(Queue::isPaused('database', $probe), 'a refused target paused the probe queue');
+    }
+
+    private const CONNECTION_REFUSAL = 'The queue connection name is not valid UTF-8 text or holds a NUL byte.';
+
+    private const QUEUE_REFUSAL = 'The queue name is not valid UTF-8 text or holds a NUL byte.';
+
+    /**
+     * @return array<string, array{0: array<string, string>, 1: string, 2: string, 3: bool}>
+     */
+    public static function unreadableNames(): array
+    {
+        return [
+            'queue not UTF-8' => [['scope' => 'queue', 'connection' => 'database', 'queue' => "\xFF"], 'queue', self::QUEUE_REFUSAL, true],
+            'queue with NUL' => [['scope' => 'queue', 'connection' => 'database', 'queue' => "a\0b"], 'queue', self::QUEUE_REFUSAL, true],
+            'connection not UTF-8' => [['scope' => 'connection', 'connection' => "data\xFFbase"], 'connection', self::CONNECTION_REFUSAL, true],
+            'connection with NUL' => [['scope' => 'connection', 'connection' => "data\0base"], 'connection', self::CONNECTION_REFUSAL, true],
+            'unconfigured connection not UTF-8' => [['scope' => 'queue', 'connection' => "x\xFF", 'queue' => 'emails'], 'connection', self::CONNECTION_REFUSAL, false],
+        ];
+    }
+
+    /**
+     * Rejects: checking only the length (an "\xFF" name is one byte), or
+     * only one of the two names, or only invalid UTF-8 and not a NUL byte.
+     * Query values with an empty body skip the JSON decoding that would
+     * refuse such bytes, so the target itself must refuse them. The
+     * unconfigured connection pins the order: the driver refusal repeats the
+     * name, so a check after it would answer with an unencodable message.
+     *
+     * @param  array<string, string>  $target
+     */
+    #[DataProvider('unreadableNames')]
+    public function test_control_rejects_a_name_that_is_not_utf8_or_holds_a_nul(array $target, string $field, string $message, bool $configured): void
+    {
+        if ($configured) {
+            $this->app['config']->set("queue.connections.{$target['connection']}", ['driver' => 'database', 'connection' => null, 'table' => 'jobs', 'queue' => 'default']);
+        }
+
+        foreach (['pause', 'continue', 'terminate'] as $action) {
+            $this->call('POST', '/orrery/api/control?'.http_build_query(['action' => $action] + $target), [], [], [], ['HTTP_ACCEPT' => 'application/json', 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest'])
+                ->assertStatus(422)
+                ->assertJsonValidationErrors([$field => $message]);
+
+            $options = ['--connection' => $target['connection']] + (isset($target['queue']) ? ['--queue' => $target['queue']] : []);
+            self::assertSame(1, Artisan::call("orrery:{$action}", $options), "orrery:{$action} accepted an unreadable name");
+            self::assertStringContainsString($message, (string) preg_replace('/\s+/', ' ', Artisan::output()));
+        }
+
+        self::assertSame(0, $this->mirror()->table('orrery_signals')->count(), 'a refused target wrote a signal');
+        self::assertFalse(Queue::isPaused($target['connection'], $target['queue'] ?? 'default'), 'a refused target set Laravel\'s queue pause');
+    }
+
+    /**
+     * Rejects: an index answer encoded without JSON_INVALID_UTF8_SUBSTITUTE,
+     * which turns one queue pause stored by an older version into a raw 500
+     * for every viewer. The row is a queue pause, so the read of Laravel's
+     * flag (`effective`) runs on the name too.
+     * Still passes: a wrong `effective` for such a name (only its presence
+     * is asserted).
+     */
+    public function test_a_stored_target_that_is_not_utf8_still_reads(): void
+    {
+        if ($this->mirror()->getDriverName() !== 'sqlite') {
+            self::markTestSkipped('Only SQLite stores a queue name with invalid UTF-8.');
+        }
+
+        $this->mirror()->table('orrery_signals')->insert([
+            'signal' => 'pause',
+            'scope' => 'queue',
+            'scope_value' => "database:\xFF",
+            'issued_at' => '1000.000000',
+            'expires_at' => null,
+            'issued_by' => null,
+        ]);
+
+        $response = $this->getJson('/orrery/api/control')->assertOk();
+
+        self::assertSame("database:\u{FFFD}", $response->json('0.scope_value'));
+        self::assertSame('queue', $response->json('0.scope'));
+        self::assertArrayHasKey('effective', $response->json('0'));
     }
 }

@@ -17,12 +17,17 @@ use Justrau\Orrery\Events\LongWaitRecovered;
 use Justrau\Orrery\Listeners\SendNotification;
 use Justrau\Orrery\Listeners\SendRecoveredNotification;
 use Justrau\Orrery\Maintenance\TickBudget;
+use Justrau\Orrery\Maintenance\TickOutcome;
 use Justrau\Orrery\Monitoring\LongWaitIncidents;
+use Justrau\Orrery\Monitoring\LongWaitMeasured;
 use Justrau\Orrery\Monitoring\Phases\LongWaitPhase;
+use Justrau\Orrery\Monitoring\Ping;
 use Justrau\Orrery\Notifications\LongWaitRecovered as LongWaitRecoveredMessage;
 use Justrau\Orrery\Runtime\Degradation;
+use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Tests\Support\Fixtures\Metrics\SeedsSamples;
 use Justrau\Orrery\Tests\Support\Fixtures\Notifications\ChannelNotification;
 use Justrau\Orrery\Tests\Support\Fixtures\Notifications\RecoveredChannelNotification;
 use Justrau\Orrery\Tests\Support\Fixtures\Notifications\ScriptedChannel;
@@ -38,6 +43,8 @@ use RuntimeException;
  */
 final class LongWaitIncidentTest extends TestCase
 {
+    use SeedsSamples;
+
     /** A tick time on a whole second. */
     private const START = 1_790_000_000;
 
@@ -225,6 +232,110 @@ final class LongWaitIncidentTest extends TestCase
     }
 
     /**
+     * Rejects: an advance() that counts a known backlog with an unknown
+     * estimated wait (and a young oldest job) as a known quiet minute, so
+     * the incident ends while the queue may still be over its limit.
+     */
+    public function test_a_known_backlog_with_an_unknown_wait_starts_the_quiet_count_again(): void
+    {
+        $incidents = $this->app->make(LongWaitIncidents::class);
+        $incidents->advance([$this->row(over: true)], self::START);
+        $incidents->advance([$this->row(over: false)], self::START + 60);
+
+        foreach ([120, 180, 240, 300] as $offset) {
+            self::assertSame([], $incidents->advance([$this->row(over: false, waitUnknown: true)], self::START + $offset));
+        }
+
+        self::assertSame(0, $this->incident('database', 'default')['quiet'] ?? null);
+    }
+
+    /**
+     * The same through the phase: the live workers cannot be read, so the
+     * queue's wait is unknown while its oldest job is young.
+     *
+     * Rejects: a phase that ends the incident and dispatches LongWaitRecovered
+     * after three such minutes, a ping that reads the open incident as ok,
+     * and a phase that fails the run (MeasurementIncomplete) for a known
+     * backlog: a queue without a recent runtime is common and is not a failed
+     * measurement. The last part proves that the same minutes end the
+     * incident once the workers are known again.
+     */
+    public function test_an_unknown_wait_keeps_the_incident_open_without_failing_the_run(): void
+    {
+        $this->app['config']->set('orrery.ping.long_waits', true);
+        $this->useChannels([]);
+        Carbon::setTestNow(Carbon::createFromTimestamp(self::START, 'UTC'));
+        $this->seedCompletion('queue', 'database:default', 1000.0);
+        $this->waitingJob('default', self::START - 100);
+        $this->tickAt(self::START);
+        self::assertNotNull($this->incident('database', 'default'));
+
+        Watcher::failOperationsForTesting(['tick:live_workers', 'wait_time:workers']);
+
+        try {
+            foreach ([60, 120, 180, 240] as $offset) {
+                $this->drain('default');
+                $this->waitingJob('default', self::START + $offset - 5);
+                $this->tickAt(self::START + $offset);
+            }
+        } finally {
+            Watcher::failOperationsForTesting([]);
+        }
+
+        self::assertSame([], $this->recovered->getArrayCopy());
+        self::assertSame(0, $this->incident('database', 'default')['quiet'] ?? null);
+        self::assertTrue($this->app->make(LongWaitMeasured::class)->read()['complete'] ?? null);
+        self::assertSame(['ok' => false, 'reason' => 'over_limit', 'queues' => [['connection' => 'database', 'queue' => 'default']]], $this->pingLongWaits());
+
+        foreach ([300, 360, 420] as $offset) {
+            $this->drain('default');
+            $this->waitingJob('default', self::START + $offset - 5);
+            $this->tickAt(self::START + $offset);
+        }
+
+        self::assertCount(1, $this->recovered, 'a known wait of 1 s is quiet');
+        self::assertSame(0, $this->recovered[0]->seconds, 'an undecided minute is not a minute over the threshold');
+        self::assertSame(['ok' => true], $this->pingLongWaits());
+    }
+
+    /**
+     * Rejects: an unknown wait that hides a known alert (the oldest job is
+     * over the threshold), or that makes such a run incomplete.
+     */
+    public function test_an_unknown_wait_with_an_old_job_still_alerts(): void
+    {
+        $this->channel('orrery-good');
+        $this->useChannels(['orrery-good']);
+        $this->waitingJob('default', self::START - 100);
+        Watcher::failOperationsForTesting(['tick:live_workers', 'wait_time:workers']);
+
+        try {
+            $this->tickAt(self::START);
+        } finally {
+            Watcher::failOperationsForTesting([]);
+        }
+
+        self::assertSame(['orrery-good:start'], $this->sent->getArrayCopy());
+        self::assertTrue($this->app->make(LongWaitMeasured::class)->read()['complete'] ?? null);
+    }
+
+    /**
+     * Rejects: an unknown wait on a queue whose check was turned off
+     * (threshold 0) that keeps its open incident for ever: there is nothing
+     * to decide, so the minutes are quiet.
+     */
+    public function test_an_unknown_wait_without_a_threshold_ends_the_incident(): void
+    {
+        $incidents = $this->app->make(LongWaitIncidents::class);
+        $incidents->advance([$this->row(over: true)], self::START);
+        $off = ['threshold' => 0] + $this->row(over: false, waitUnknown: true);
+
+        self::assertSame([], $incidents->advance([$off], self::START + 60));
+        self::assertSame([], $incidents->advance([$off], self::START + 120));
+        self::assertCount(1, $incidents->advance([$off], self::START + 180));
+    }
+
+    /**
      * Rejects: a stale incident (not seen for longer than the measured
      * window) that stays open for ever, or a new long wait that continues it
      * with its old start and channels.
@@ -404,19 +515,35 @@ final class LongWaitIncidentTest extends TestCase
     }
 
     /**
-     * A measured row of database:default (threshold 60).
+     * A measured row of database:default (threshold 60). $waitUnknown: a
+     * known backlog whose estimated wait is unknown (no runtime, or the live
+     * workers could not be read).
      *
      * @return array{connection: string, queue: string, oldest_age: ?float, wait: ?int, threshold: int, backlog_unknown: bool}
      */
-    private function row(bool $over, bool $unknown = false): array
+    private function row(bool $over, bool $unknown = false, bool $waitUnknown = false): array
     {
-        return ['connection' => 'database', 'queue' => 'default', 'oldest_age' => $unknown ? null : ($over ? 90.0 : 5.0), 'wait' => $unknown ? null : 0, 'threshold' => 60, 'backlog_unknown' => $unknown];
+        return ['connection' => 'database', 'queue' => 'default', 'oldest_age' => $unknown ? null : ($over ? 90.0 : 5.0), 'wait' => $unknown || $waitUnknown ? null : 0, 'threshold' => 60, 'backlog_unknown' => $unknown];
     }
 
     private function tickAt(int $at): void
     {
         Carbon::setTestNow(Carbon::createFromTimestamp($at, 'UTC'));
         $this->app->make(LongWaitPhase::class)->run(new TickBudget(Clock::monotonic() + LongWaitPhase::SHARE_SECONDS));
+    }
+
+    /**
+     * The long_waits check of the monitoring ping, with a tick that just finished.
+     *
+     * @return array<string, mixed>
+     */
+    private function pingLongWaits(): array
+    {
+        $now = Clock::now();
+        $this->mirror()->table('orrery_settings')->updateOrInsert(['key' => 'observer_tick_at'], ['value' => Clock::toDecimal($now - 10)]);
+        $this->mirror()->table('orrery_settings')->updateOrInsert(['key' => TickOutcome::KEY], ['value' => (string) json_encode(['started_at' => $now - 15, 'finished_at' => $now - 10, 'failed' => [], 'skip_streaks' => (object) []], JSON_PRESERVE_ZERO_FRACTION)]);
+
+        return (array) ($this->app->make(Ping::class)->run()['checks']['long_waits'] ?? []);
     }
 
     private function waitingJob(string $queue, int $availableAt): void

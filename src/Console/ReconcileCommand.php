@@ -23,7 +23,8 @@ use Symfony\Component\Console\Attribute\AsCommand;
  * application's tables and writes only the mirror. A database error of the
  * mirror reaches the console kernel, so the command exits non-zero. A
  * failed read of the application's tables stops that sweep at its batch,
- * names what was not checked, and gives exit 1.
+ * names what was not checked, and gives exit 1. A --connection given with an
+ * empty value is refused (exit 1), never read as absent.
  */
 #[AsCommand(name: 'orrery:reconcile')]
 class ReconcileCommand extends Command
@@ -48,9 +49,17 @@ class ReconcileCommand extends Command
     public function handle(Reconciliation $reconciliation, PackageSession $sessions): int
     {
         $only = $this->option('connection');
+
+        if ($only === '') {
+            // An unset shell variable would widen the scope: an empty value is refused, never read as absent.
+            $this->components->error('--connection is empty: give a name, or leave the option out.');
+
+            return self::FAILURE;
+        }
+
         $connections = $reconciliation->connections();
 
-        if (is_string($only) && $only !== '') {
+        if (is_string($only)) {
             if (! in_array($only, $connections, true)) {
                 $this->components->error("The queue connection [{$only}] is not a database queue connection.");
 

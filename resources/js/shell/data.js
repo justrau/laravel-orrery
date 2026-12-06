@@ -22,6 +22,7 @@ export const STALE_TICK_SECONDS = 180;
  * window of a process that died never ends ("end unknown"), so an old open
  * window without recent errors does not keep the footer red.
  */
+// HealthRetentionPhase::RECENT_SECONDS keeps the windows of this span; change both together.
 export const RECENT_DEGRADATION_SECONDS = 900;
 
 /**
