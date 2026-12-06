@@ -14,6 +14,7 @@ use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\ConnectionName;
 use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Storage\PooledRelationUnresolved;
 use Justrau\Orrery\Storage\SiblingFileUnavailable;
 use RuntimeException;
 use stdClass;
@@ -1243,12 +1244,23 @@ final class PackageSchema
 
     /**
      * The installed version of a session: null when the marker table or its
-     * row is missing.
+     * row is missing. On a pooled Postgres session a marker table that does
+     * not resolve fails before the read is sent (PooledRelationUnresolved).
+     * It is missing only when no schema of the database holds it; a marker
+     * table in another schema (a `direct` endpoint with its own role or
+     * search_path) keeps the error, so the install hint never sends the
+     * operator to a migrate:refresh that drops the tables.
      */
     public static function installedVersion(Connection $session): ?int
     {
         try {
             $version = $session->table(self::MARKER)->where('id', 1)->value('version');
+        } catch (PooledRelationUnresolved $unresolved) {
+            if ($unresolved->relation === $session->getTablePrefix().self::MARKER && ! self::markerInAnySchema($session, $unresolved->relation)) {
+                return null;
+            }
+
+            throw $unresolved;
         } catch (Throwable $error) {
             if (self::isMissingTable($error)) {
                 return null;
@@ -1258,6 +1270,19 @@ final class PackageSchema
         }
 
         return is_numeric($version) ? (int) $version : null;
+    }
+
+    /**
+     * Whether a table or partitioned table of the marker's name exists in
+     * any schema of the session's database (Postgres).
+     */
+    private static function markerInAnySchema(Connection $session, string $relation): bool
+    {
+        return (bool) $session->scalar(
+            'select exists (select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace '
+            ."where c.relname = ? and c.relkind in ('r', 'p'))",
+            [$relation],
+        );
     }
 
     /**

@@ -25,12 +25,13 @@ use Justrau\Orrery\Storage\PackageSession;
  * - a row that reaches its threshold opens an incident, or sets `quiet` to
  *   0 and `last_seen` to now. A stored incident whose `last_seen` is older
  *   than STALE_SECONDS is replaced by a new one;
- * - a known row (not `backlog_unknown`) below its threshold adds one quiet
- *   tick, at most one per minute (several servers or a manual tick cannot
- *   shorten the hysteresis); at QUIET_TICKS the incident ends (the phase
- *   closes it and dispatches LongWaitRecovered);
- * - an unknown row and a missing row set `quiet` to 0: the quiet minutes
- *   must be consecutive known minutes;
+ * - a known row below its threshold adds one quiet tick, at most one per
+ *   minute (several servers or a manual tick cannot shorten the
+ *   hysteresis); at QUIET_TICKS the incident ends (the phase closes it and
+ *   dispatches LongWaitRecovered);
+ * - an unknown row (WaitTime::undecided(): `backlog_unknown`, or a known
+ *   backlog with an unknown wait below the threshold) and a missing row
+ *   set `quiet` to 0: the quiet minutes must be consecutive known minutes;
  * - an incident without a row is deleted, with no event, when its
  *   connection is no longer a database-driver queue connection or its
  *   `last_seen` is older than STALE_SECONDS (the queue left the
@@ -115,7 +116,7 @@ final class LongWaitIncidents
                 continue;
             }
 
-            if ($row['backlog_unknown']) {
+            if (WaitTime::undecided($row)) {
                 $this->resetQuiet($key, $record, (string) $value);
 
                 continue;

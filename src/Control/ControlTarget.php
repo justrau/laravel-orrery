@@ -17,6 +17,7 @@ use Justrau\Orrery\Monitoring\NativePause;
  *   allowed: a pause can come before the first job.
  * - The scope value must fit orrery_signals.scope_value (MAX_VALUE
  *   characters).
+ * - A connection or queue name must be valid UTF-8 without a NUL byte.
  * - The queue name NativePause::PROBE_QUEUE is reserved.
  * - A queue of a connection whose name holds ":" is refused: the stored
  *   `connection:queue` value would be ambiguous.
@@ -58,6 +59,19 @@ final class ControlTarget
             throw new InvalidArgumentException('The queue scope requires a connection and a queue.');
         }
 
+        // Before the driver lookup, whose message repeats the name: these
+        // messages never do, so the 422 answer stays valid JSON. A name that
+        // is not UTF-8 cannot be sent as JSON text (GET /api/control, the
+        // workload) and is refused by MySQL and Postgres; a NUL byte cannot
+        // be stored in Postgres text or passed on the command line.
+        if (! self::readable($connection)) {
+            throw new InvalidArgumentException('The queue connection name is not valid UTF-8 text or holds a NUL byte.', self::REFUSED_CONNECTION);
+        }
+
+        if ($scope === 'queue' && ! self::readable((string) $queue)) {
+            throw new InvalidArgumentException('The queue name is not valid UTF-8 text or holds a NUL byte.');
+        }
+
         // Laravel reports this name as paused only through its global pause
         // (NativePause): a pause of it would fake that pause everywhere.
         if ($scope === 'queue' && $queue === NativePause::PROBE_QUEUE) {
@@ -82,6 +96,11 @@ final class ControlTarget
         }
 
         return new self($scope, $value);
+    }
+
+    private static function readable(string $name): bool
+    {
+        return mb_check_encoding($name, 'UTF-8') && ! str_contains($name, "\0");
     }
 
     /**

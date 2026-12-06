@@ -29,6 +29,8 @@ In this order:
    php artisan migrate:reset --path=vendor/justrau/laravel-orrery/database/migrations
    ```
 
+   If you ran the package migration with `--path` on the database of `ORRERY_CONNECTION` (`ORRERY_LOAD_MIGRATIONS=false`, see [Installation](installation.md)), and that is not your default connection, add `--database=<that connection>`: without it the command reads the default connection's migrations table, rolls back nothing and still exits 0.
+
    Use `migrate:reset`, not `migrate:rollback`: with a later batch of your application, `migrate:rollback --path=…` drops nothing and still exits 0. On the SQLite sibling the rollback does nothing; step 6 deletes the file.
 3. If you published the optional `jobs` index (`vendor:publish --tag=orrery-jobs-index`), roll it back and delete it: `php artisan migrate:reset --path=database/migrations/<date>_add_orrery_jobs_index.php`, where `<date>` is the time prefix of the published file (an index published before 0.1.0 has `2026_09_23_000100`). It calls package classes.
 4. Delete the published package migration `database/migrations/2026_09_23_000000_create_orrery_tables.php`. It calls package classes, so a kept copy breaks `migrate:fresh`, `RefreshDatabase` suites and the first `migrate` of a new environment. The fence migrations (`*_create_orrery_fences_on_<connection>.php`) use only Laravel classes and can stay. Their rollback drops nothing: to remove an `orrery_fences` table of another database, drop it by hand. On the default SQLite setup that table is in your application's own database file.

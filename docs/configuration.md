@@ -26,7 +26,7 @@
 | `ping.token` | `null` (`ORRERY_PING_TOKEN`) | The token of the monitoring ping `GET /orrery/ping`, at least 32 characters. `null` or a shorter token turns the route off (404). See [Monitoring](operations.md#monitoring) and [Security](security.md#the-monitoring-ping). |
 | `ping.tick_max_age` | `300` (`ORRERY_PING_TICK_MAX_AGE`) | The ping fails `late` when the last tick started longer ago, in seconds. It is also the window of the `observations` check. |
 | `ping.middleware` | `null` | The middleware of the ping route. `null`: the `orrery` group without its session, cookie and CSRF middleware. A list replaces it (see [Security](security.md#the-monitoring-ping)). |
-| `ping.long_waits` | `false` (`ORRERY_PING_LONG_WAITS`) | `true` adds the `long_waits` check: a queue over its long-wait limit that no pause holds fails the ping. |
+| `ping.long_waits` | `false` (`ORRERY_PING_LONG_WAITS`) | `true` adds the `long_waits` check: a queue over its long-wait limit that no pause holds fails the ping. The variable also takes `on`, `yes` or `1` (on); any other value, such as `off`, `no`, `0` or an empty value, is off. A `config/orrery.php` published by 0.4.0 has `(bool) env('ORRERY_PING_LONG_WAITS', false)`, which turns `off` and `no` on: remove `(bool)` from that line. |
 | `control.stale_signals_seconds` | `900` | How long a worker keeps its last signals when it cannot read new ones. After that it ignores them. |
 | `control.signal_cache_seconds` | `1` (`ORRERY_SIGNAL_CACHE_SECONDS`) | How long a worker keeps the signals that it read. |
 | `retry.fence_retention_days` | `30` | Days to keep a fence row after its operation ended and its deadline passed. |
@@ -60,7 +60,7 @@
 | `samples.count_seconds` | `5` | The time share of one count run of the per-minute samples. |
 | `samples.count_wait_minutes` | `120` | Retention keeps a row whose minute is not counted yet while the counts moved at most this many minutes ago. Do not set it to `0` together with `trim.completed` `0`: then most recent minutes stay unknown. |
 | `samples.retention_hours` | `24` | Hours to keep the per-minute samples. |
-| `health.retention_days` | `7` | Days to keep a closed window of the health events. |
+| `health.retention_days` | `7` | Days to keep a closed window of the health events, never less than the longer of `ping.tick_max_age` seconds and 15 minutes (the dashboard footer's recent degradation). |
 
 ## Retention
 

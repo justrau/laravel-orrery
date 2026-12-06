@@ -72,6 +72,37 @@ final class ReconcileCommandTest extends ReconciliationTestCase
     }
 
     /**
+     * Rejects: `--connection=` with an empty value (an unset shell variable) read as absent, so the
+     * command sweeps every connection, skips the check of the removed connections silently and exits 0.
+     * Still passes: a refusal after a sweep that changed no row (the hook count proves no sweep ran).
+     */
+    public function test_an_empty_connection_option_is_refused(): void
+    {
+        $this->pushed();
+        $reached = [];
+        Hooks::$callback = static function (string $point) use (&$reached): void {
+            $reached[] = $point;
+        };
+
+        $status = Artisan::call('orrery:reconcile', ['--connection' => '']);
+        $output = Artisan::output();
+
+        self::assertSame(1, $status, $output);
+        self::assertStringContainsString('--connection is empty', $output);
+        self::assertStringNotContainsString('Reconciled', $output);
+        self::assertSame([], $reached, 'the command swept the rows before it refused the empty option');
+
+        // A named connection still narrows the sweep, and an unknown one is refused.
+        $status = Artisan::call('orrery:reconcile', ['--connection' => 'database']);
+        $output = Artisan::output();
+        self::assertSame(0, $status, $output);
+        self::assertStringContainsString('Reconciled the waiting and reserved jobs of [database].', $output);
+        self::assertStringNotContainsString('removed queue connections', $output);
+        self::assertSame(1, Artisan::call('orrery:reconcile', ['--connection' => 'missing']));
+        self::assertStringContainsString('is not a database queue connection', Artisan::output());
+    }
+
+    /**
      * Rejects: a command that exits 1 when every read succeeded.
      */
     public function test_a_clean_run_exits_zero(): void

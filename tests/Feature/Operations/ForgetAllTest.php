@@ -9,12 +9,15 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Queue\Failed\DatabaseUuidFailedJobProvider as LaravelUuidProvider;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Justrau\Orrery\Failed\FailedRecords;
 use Justrau\Orrery\Retry\ForgetAllRecords;
 use Justrau\Orrery\Retry\Operations;
 use Justrau\Orrery\Runtime\Hooks;
+use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\PooledSessionRefused;
+use Justrau\Orrery\Tests\Feature\Jobs\FailingJob;
 use Justrau\Orrery\Tests\Support\FreshSchema;
 use Justrau\Orrery\Tests\Support\RecordsFailedRecordDeletes;
 use Justrau\Orrery\Tests\Support\TestEnvironment;
@@ -185,6 +188,63 @@ final class ForgetAllTest extends TestCase
 
         self::assertNotNull($this->row($held));
         self::assertSame($records, DB::table('failed_jobs')->count(), 'The null failer never touches a failed-job table.');
+    }
+
+    /**
+     * Rejects: a null-failer walk bounded only by (failed_at, id): a failure that a worker with a slow clock
+     * writes after the preview has a failed_at below the bound, and the run deletes it (the mirror row is the only
+     * copy of its payload) although the confirmed count left it out. Would still pass: a failure whose occurrence
+     * id was allocated before the preview but committed after it (the residual window in known-limits.md).
+     */
+    public function test_null_failer_forget_all_keeps_a_later_failure_with_a_slower_clock(): void
+    {
+        [$shown, $shownOccurrence] = $this->failedOccurrence();
+        $this->useNullFailerFor($shown);
+        $preview = $this->forgetAll()->preview();
+        self::assertSame(1, $preview['count']);
+        self::assertIsArray($preview['bound']);
+        self::assertIsString($preview['bound']['at']);
+
+        // A later failure under the null failer, logged by a worker whose clock is 10 seconds behind.
+        $before = (int) $this->mirror()->table('orrery_jobs')->max('id');
+        Queue::push(new FailingJob);
+        $this->work(1);
+        $late = $this->mirror()->table('orrery_jobs')->where('id', '>', $before)->sole();
+        self::assertSame(['failed', null], [$late->status, $late->provider_id]);
+        self::assertGreaterThan($shownOccurrence, (int) $late->occurrence_id);
+        $this->mirror()->table('orrery_jobs')->where('uuid', $late->uuid)->update(['failed_at' => Clock::toDecimal((float) $preview['bound']['at'] - 10)]);
+
+        $report = $this->forgetAll()->run(null, null, $preview['bound']);
+
+        self::assertSame([ForgetAllRecords::DONE, $preview['count'], []], [$report['result'], $report['deleted'], $report['skipped']]);
+        self::assertNull($this->row($shown));
+        self::assertNotNull($this->row((string) $late->uuid), 'A failure written after the preview stays, whatever its clock said.');
+    }
+
+    /**
+     * Rejects: an occurrence bound that leaves out its own boundary (`<` for `<=`), and one taken from the last
+     * row by (failed_at, id) instead of the largest occurrence id: here the newest occurrence has the older clock,
+     * and the row at the failed_at bound has the older occurrence. Would still pass: a bound read from every scope.
+     */
+    public function test_null_failer_forget_all_deletes_the_rows_at_both_bounds(): void
+    {
+        [$older, $olderOccurrence] = $this->failedOccurrence();
+        [$newer, $newerOccurrence] = $this->failedOccurrence();
+        self::assertGreaterThan($olderOccurrence, $newerOccurrence);
+        $this->useNullFailerFor($older, $newer);
+        // The older occurrence came from a worker whose clock is 10 seconds ahead.
+        $this->mirror()->table('orrery_jobs')->where('uuid', $older)->update(['failed_at' => Clock::toDecimal((float) $this->row($newer)?->failed_at + 10)]);
+
+        $preview = $this->forgetAll()->preview();
+        self::assertSame(2, $preview['count']);
+        self::assertIsArray($preview['bound']);
+        self::assertSame((int) $this->row($older)?->id, $preview['bound']['id'], 'The row at the failed_at bound.');
+
+        $report = $this->forgetAll()->run(null, null, $preview['bound']);
+
+        self::assertSame([2, []], [$report['deleted'], $report['skipped']]);
+        self::assertNull($this->row($older));
+        self::assertNull($this->row($newer));
     }
 
     /**

@@ -44,8 +44,9 @@ use Throwable;
  *   `truncated` to true; else `truncated` is false (both null when the read
  *   failed). Every open window overlaps every later range, and retention
  *   deletes an open window only when its start and its last error are both
- *   older than `health.retention_days`, so only this limit bounds the
- *   response. A window overlaps when it started at or before
+ *   older than the retention cutoff (`health.retention_days`, never less
+ *   than 15 minutes or `ping.tick_max_age`), so only this limit bounds
+ *   the response. A window overlaps when it started at or before
  *   `to` and it is open or ended at or after `from`. An open window has
  *   `ended_at` null and the label "end unknown". A window is listed for any
  *   count, also for `unverified` without a database error. `unverified`
