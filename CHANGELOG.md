@@ -14,10 +14,6 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **On Packagist.** Install with `composer require justrau/laravel-orrery:^0.4`; the `composer config repositories.orrery vcs …` step is no longer needed. An application that added the GitHub repository can remove it with `composer config --unset repositories.orrery`.
 
-### Fixed
-
-- **The access docs name every action of `operateOrrery`.** Since 0.2.0 the ability also allows the actions that change your queue tables: delete a waiting job, clear the waiting jobs of a queue, run a delayed job now and cancel a batch. The published provider stub, the docblock of `Orrery::canOperate()` and [Access](docs/installation.md#access) listed only the older actions. They now list every write. Your published `app/Providers/OrreryServiceProvider.php` keeps its old comment: check who has `operateOrrery`.
-
 ## [0.4.0] - 2026-11-12
 
 ### Added
