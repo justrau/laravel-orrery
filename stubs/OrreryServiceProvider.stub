@@ -26,9 +26,12 @@ class OrreryServiceProvider extends OrreryApplicationServiceProvider
 
     /**
      * viewOrrery opens the dashboard and its read routes. operateOrrery also
-     * allows the actions that change state: pause, continue and terminate,
-     * retry a job or a batch, retry or forget the jobs of failure groups,
-     * and add or remove a monitored tag. The local environment always has
+     * allows every action that changes state: pause, continue and terminate,
+     * retry or forget failed jobs (one job, or in a bulk run: a batch, failure
+     * groups, or every failed job that matches a filter), resolve an
+     * operation, add or remove a monitored tag, and the actions on your queue
+     * tables: delete a waiting job, clear the waiting jobs of a queue, run a
+     * delayed job now and cancel a batch. The local environment always has
      * both abilities.
      */
     protected function gate(): void
