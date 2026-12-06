@@ -47,7 +47,7 @@ Where the code and a spec disagree, read the code and report the difference.
 - `orrery:retry {uuid?} {--all}` with scope options: one retry, or a bulk run in-process with a confirmation (`--force` skips it). Exit codes: 1 error, 130 SIGINT, 3 any uncertain, 2 any refused or not_member, else 0.
 - `orrery:forget [id] [--all]`: one forget, or the walk of `ForgetAllRecords` up to the bound of its preview, after a confirmation (`--force` skips it).
 - `orrery:retry --all` and `orrery:forget --all` ask only when the input is interactive and STDIN is a terminal (`Console\Terminal`, bound in tests); else they act on nothing without `--force`.
-- `orrery:retry`, `orrery:forget` and `orrery:clear` refuse a scope option given with an empty value (exit 1): it never reads as absent.
+- `orrery:retry`, `orrery:forget`, `orrery:clear` and `orrery:reconcile` refuse a scope option given with an empty value (exit 1): it never reads as absent.
 - `orrery:clear [connection] [--queue=]`: `Actions\WaitingJobs::clear()`, shared with `POST /api/queues/clear`. Only waiting jobs of the byte-exact queue, in batches of one transaction each on the queue connection (no fence row), with their mirror rows on every alias of the jobs table. A batch whose bulk-row probe fails is kept, and the command exits 1. A queue connection inside a transaction is refused; a later batch that fails ends the clear with the counts so far (exit 1). `orrery:clear-metrics`: clears the per-minute counts.
 - `orrery:reconcile`, `orrery:resolve {id?} {--all}`: operator paths of reconciliation and of operations that wait for an operator.
 - `orrery:pause`, `orrery:continue`, `orrery:terminate` (`--connection=`, `--queue=`, actor `cli`), `orrery:deployed {--label=} {--window=600}`.
