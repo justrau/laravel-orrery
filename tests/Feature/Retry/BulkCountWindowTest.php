@@ -8,6 +8,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Testing\TestResponse;
 use Justrau\Orrery\Failures\GroupKey;
+use Justrau\Orrery\Http\Bulk\BulkRun;
 use Justrau\Orrery\Orrery;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\CommittedReads;
@@ -67,9 +68,7 @@ final class BulkCountWindowTest extends RetryTestCase
      * Rejects: a freeze whose count misses a failure that commits during the count (the global MAX read first,
      * then the count): the run retries that failure too, so the run acts on one more member than the total and the
      * preview showed. The retry of a list with a queue counts on the index ranges (CappedCount).
-     * Would still pass: a freeze that waits for the writers only after its count (the hook never runs before the
-     * count, and the late commit leaves the count one short) fails here too; a wait that never ends fails by its
-     * deadline. It would still pass a run that acts on the members in another order.
+     * Would still pass: a run that acts on the members in another order.
      */
     public function test_a_bulk_retry_acts_on_exactly_the_counted_members(): void
     {
@@ -80,13 +79,55 @@ final class BulkCountWindowTest extends RetryTestCase
 
         $frozen = $this->frozen('retry', ['kind' => 'list', 'connection' => 'database', 'queue' => 'race']);
         $preview = array_column((array) $frozen->json('preview'), 'id');
-        $pages = $this->runAll($frozen, null);
+        $pages = $this->runAll((string) $frozen->json('frozen.token'), null);
         $acted = $this->acted($pages);
 
         self::assertSame($frozen->json('frozen.total.count'), count($acted), 'the run acts on as many members as the freeze counted');
         self::assertSame(['count' => 4, 'at_least' => false], $frozen->json('frozen.total'), 'the failure that committed during the count is counted');
         self::assertSame($this->sorted([...$counted, $late]), $this->sorted($acted), 'the run acts on exactly the counted members');
         self::assertSame($this->sorted($acted), $this->sorted($preview), 'the preview showed every member the run acts on');
+        $this->assertEngineReads();
+    }
+
+    /**
+     * Rejects: the freeze of `orrery:retry --all` (no preview) whose count misses a failure that commits during
+     * the count: with no preview read, only the count (CappedCount on the index ranges) can meet the late failure,
+     * so a count without the locking read on MySQL and MariaDB, or without the wait on Postgres, leaves it out and
+     * the run retries it anyway. The late failure sits between older and newer members.
+     * Would still pass: a count that meets the late failure but answers "at least" (the total is exact here).
+     */
+    public function test_the_command_freeze_without_a_preview_counts_the_late_failure(): void
+    {
+        $at = Clock::now() - 3600;
+        $older = $this->seedFailures(3, ['queue' => 'race'], $at);
+        $newer = $this->seedFailures(30, ['queue' => 'race'], $at + 3);
+        $late = $this->seedPending(['queue' => 'race']);
+        $this->beginFailure($late, $at + 2.5);
+        $runs = $this->app->make(BulkRun::class);
+
+        try {
+            $frozen = $this->recorded(static fn (): array => $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], false));
+        } finally {
+            $this->commitFailure();
+        }
+
+        $acted = [];
+        $after = null;
+
+        for ($page = 0; $page < 10; $page++) {
+            $result = $runs->run($frozen['frozen']['token'], $after, null, 'cli', 'cli');
+            $acted = [...$acted, ...array_column(array_filter($result['results'], static fn (array $item): bool => $item['outcome'] === BulkRun::ACCEPTED), 'id')];
+            $after = $result['next_after'];
+
+            if ($result['done']) {
+                break;
+            }
+        }
+
+        self::assertSame($frozen['frozen']['total']['count'], count($acted), 'the run acts on as many members as the freeze counted');
+        self::assertSame(['count' => 34, 'at_least' => false], $frozen['frozen']['total'], 'the failure that committed during the count is counted');
+        self::assertSame([], $frozen['preview']);
+        self::assertSame($this->sorted([...$older, $late, ...$newer]), $this->sorted($acted));
         $this->assertEngineReads();
     }
 
@@ -105,7 +146,7 @@ final class BulkCountWindowTest extends RetryTestCase
 
         $frozen = $this->frozen('forget', ['kind' => 'list', 'class' => self::CLASS_NAME]);
         $total = (int) $frozen->json('frozen.total.count');
-        $pages = $this->runAll($frozen, $total);
+        $pages = $this->runAll((string) $frozen->json('frozen.token'), $total);
         $outcomes = array_count_values(array_merge(...array_map(static fn (array $page): array => array_column($page['results'], 'outcome'), $pages)));
 
         self::assertSame(['accepted' => $total], $outcomes, 'no counted member ends not_confirmed');
@@ -123,9 +164,29 @@ final class BulkCountWindowTest extends RetryTestCase
      */
     private function frozen(string $action, array $source): TestResponse
     {
+        try {
+            $frozen = $this->recorded(fn (): TestResponse => $this->actingAs(new User)->postJson('/orrery/api/bulk/freeze', ['action' => $action, 'source' => $source]));
+        } finally {
+            $this->commitFailure();
+        }
+
+        return $frozen->assertOk();
+    }
+
+    /**
+     * Runs $work and records the statements that reach QueryExecuted (TestCase
+     * bridges the package statements; in-memory SQLite runs them on the
+     * connection).
+     *
+     * @template T
+     *
+     * @param  \Closure(): T  $work
+     * @return T
+     */
+    private function recorded(\Closure $work): mixed
+    {
         $this->statements = [];
         $recording = true;
-        // The package statements reach QueryExecuted (TestCase bridges them; in-memory SQLite runs them on the connection).
         $this->app['events']->listen(QueryExecuted::class, function (QueryExecuted $query) use (&$recording): void {
             if ($recording) {
                 $this->statements[] = strtolower($query->sql);
@@ -133,13 +194,10 @@ final class BulkCountWindowTest extends RetryTestCase
         });
 
         try {
-            $frozen = $this->actingAs(new User)->postJson('/orrery/api/bulk/freeze', ['action' => $action, 'source' => $source]);
+            return $work();
         } finally {
             $recording = false;
-            $this->commitFailure();
         }
-
-        return $frozen->assertOk();
     }
 
     /**
@@ -165,13 +223,13 @@ final class BulkCountWindowTest extends RetryTestCase
     /**
      * @return list<array<string, mixed>>
      */
-    private function runAll(TestResponse $frozen, ?int $confirmed): array
+    private function runAll(string $token, ?int $confirmed): array
     {
         $pages = [];
         $after = null;
 
         do {
-            $page = $this->actingAs(new User)->postJson('/orrery/api/bulk/run', ['token' => $frozen->json('frozen.token'), 'after' => $after, 'confirmed_total' => $confirmed])->assertOk()->json();
+            $page = $this->actingAs(new User)->postJson('/orrery/api/bulk/run', ['token' => $token, 'after' => $after, 'confirmed_total' => $confirmed])->assertOk()->json();
             self::assertIsArray($page);
             $pages[] = $page;
             $after = $page['next_after'];
