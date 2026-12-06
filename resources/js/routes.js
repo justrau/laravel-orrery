@@ -7,7 +7,7 @@ import batchesScreen from './screens/batches/BatchesScreen.vue';
 import jobsList from './screens/jobs/index.vue';
 import jobDetail from './screens/jobs/JobDetail.vue';
 import jobClasses from './screens/classes/index.vue';
-import {REDIRECTS, routeRedirect} from './support/redirects.js';
+import {REDIRECTS, routeQueue, routeRedirect} from './support/redirects.js';
 import tagsScreen from './screens/tags/index.vue';
 import {batchesFirstRequests} from './screens/batches/batches.js';
 import {classesFirstRequests} from './screens/classes/classes.js';
@@ -27,7 +27,7 @@ import {tagsFirstRequests} from './screens/tags/tags.js';
  */
 const LOADS = {
     overview: (to, {now}) => overviewRequests(now),
-    queues: (to, {now, live}) => queuesFirstRequests(live.workload, to.params, readBacklogChoice().range, now),
+    queues: (to, {now, live}) => queuesFirstRequests(live.workload, routeQueue(to), readBacklogChoice().range, now),
     jobs: to => jobsFirstRequests(to.query),
     detail: to => detailFirstRequests(to.params),
     tags: to => tagsFirstRequests(to.params, to.query),
@@ -74,8 +74,10 @@ export function createRoutes({environment = null} = {}) {
 
         {path: '/overview', name: 'overview', component: overview, meta: {title: 'Overview', load: LOADS.overview}},
 
-        {path: '/queues', name: 'queues', component: queues, meta: {title: 'Queues', load: LOADS.queues}, props: {connection: null, queue: null}},
-        {path: '/queues/:connection/:queue(.+)', name: 'queue', component: queues, meta: {title: 'Queues', load: LOADS.queues}, props: true},
+        // A queue page: /queues/:connection/:queue, or /queues?connection=&queue= for a name that path
+        // segments cannot carry ('.', '..', an empty segment; support/redirects.js queuePath()).
+        {path: '/queues', name: 'queues', component: queues, meta: {title: 'Queues', load: LOADS.queues}, props: routeQueue},
+        {path: '/queues/:connection/:queue(.+)', name: 'queue', component: queues, meta: {title: 'Queues', load: LOADS.queues}, props: routeQueue},
 
         {path: '/workers', name: 'workers', component: workers, meta: {title: 'Workers'}},
 

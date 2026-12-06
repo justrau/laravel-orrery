@@ -6,7 +6,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 
-import {REDIRECTS, matchPath, metricsClass, queuePath, redirectTarget, routeRedirect} from '../../resources/js/support/redirects.js';
+import {REDIRECTS, matchPath, metricsClass, queuePath, queuePathCarries, redirectTarget, routeQueue, routeRedirect} from '../../resources/js/support/redirects.js';
 
 const UUID = '0b6f1c9e-3b8a-4d2f-9a51-7c2e4b1d9f00';
 
@@ -180,4 +180,72 @@ test('queuePath keeps the slashes of a queue name as path segments', () => {
     assert.equal(queuePath('database', 'a?b#c'), '/queues/database/a%3Fb%23c');
     assert.equal(queuePath('my db', 'default'), '/queues/my%20db/default');
     assert.equal(queuePath('db/x', 'default'), '/queues/db%2Fx/default');
+});
+
+/** The queue that a URL opens after the browser parsed it: the route the router gives it (path or query form). */
+function queueOfUrl(url) {
+    const query = Object.fromEntries(url.searchParams);
+    const parts = url.pathname.split('/');
+
+    if (url.pathname === '/queues') return routeQueue({name: 'queues', params: {}, query});
+
+    // /queues/:connection/:queue(.+), decoded per param as the router decodes it.
+    return routeQueue({name: 'queue', params: {connection: decodeURIComponent(parts[2]), queue: parts.slice(3).map(decodeURIComponent).join('/')}, query});
+}
+
+// Rejects: a queue name with a "." or ".." segment (or an empty one) linked as path segments: the browser removes
+// dot segments, so after a reload, Back/Forward or a shared link "x/../default" opens the queue "default" with its
+// Pause and Clear controls, ".." opens the list and "a/./b" opens "a/b". Also rejects a query form that a reload
+// does not read back as the same queue, and the same for a connection of "." or "..".
+// Still passes: a name with a segment that the parser rewrites in a way not listed here.
+test('queuePath gives a queue name with a dot segment a form that survives the URL parser', () => {
+    const names = ['x/../default', '..', '.', 'a/./b', 'a/..', './a', 'a//b', '/a', 'a/'];
+
+    for (const name of names) {
+        const path = queuePath('database', name);
+        const url = new URL(path, 'https://h.test/');
+
+        assert.equal(url.pathname + url.search, path, name);
+        assert.deepEqual(queueOfUrl(url), {connection: 'database', queue: name}, name);
+        assert.equal(queuePathCarries('database', name), false, name);
+    }
+
+    for (const connection of ['.', '..']) {
+        const url = new URL(queuePath(connection, 'default'), 'https://h.test/');
+
+        assert.deepEqual(queueOfUrl(url), {connection, queue: 'default'}, connection);
+    }
+
+    assert.equal(queuePath('database', 'x/../default'), '/queues?connection=database&queue=x%2F..%2Fdefault');
+});
+
+// Rejects: an ordinary queue name moved to the query form (today's links, bookmarks and the sidebar's active
+// state change), and a name with dots inside a segment ("v1.2", "...") treated as a dot segment.
+test('queuePath keeps the path of an ordinary queue name exactly', () => {
+    const names = ['default', 'emails/high/eu', 'v1.2', '...', '.hidden', 'a..b', 'a?b#c'];
+
+    for (const name of names) {
+        const path = queuePath('database', name);
+        const url = new URL(path, 'https://h.test/');
+
+        assert.equal(queuePathCarries('database', name), true, name);
+        assert.ok(path.startsWith('/queues/database/'), name);
+        assert.equal(url.pathname, path, name);
+        assert.deepEqual(queueOfUrl(url), {connection: 'database', queue: name}, name);
+    }
+});
+
+// Rejects: a route that selects a queue from a query with one value missing, blank or not a string (`queue[]=x`),
+// and a query form that is read on the queue route (the path wins there).
+test('routeQueue reads the queue of the path route or of the query form', () => {
+    const none = {connection: null, queue: null};
+
+    assert.deepEqual(routeQueue({name: 'queue', params: {connection: 'db', queue: 'a/b'}, query: {}}), {connection: 'db', queue: 'a/b'});
+    assert.deepEqual(routeQueue({name: 'queues', params: {}, query: {connection: 'db', queue: '..'}}), {connection: 'db', queue: '..'});
+    assert.deepEqual(routeQueue({name: 'queues', params: {}, query: {}}), none);
+    assert.deepEqual(routeQueue({name: 'queues', params: {}, query: {connection: 'db'}}), none);
+    assert.deepEqual(routeQueue({name: 'queues', params: {}, query: {connection: '', queue: 'a'}}), none);
+    assert.deepEqual(routeQueue({name: 'queues', params: {}, query: {connection: 'db', queue: ['a']}}), none);
+    assert.deepEqual(routeQueue({name: 'overview', params: {}, query: {connection: 'db', queue: 'a'}}), none);
+    assert.deepEqual(routeQueue(null), none);
 });

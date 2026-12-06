@@ -21,7 +21,7 @@ registerHooks({
     },
 });
 
-const {createRouterMatcher} = await import('vue-router');
+const {createMemoryHistory, createRouter, createRouterMatcher} = await import('vue-router');
 const {createRoutes} = await import('../../resources/js/routes.js');
 const {jobLink} = await import('../../resources/js/screens/jobs/jobs.js');
 const {queuePath} = await import('../../resources/js/support/redirects.js');
@@ -155,6 +155,27 @@ test('a queue name with a slash gets a path of real segments that the queue rout
     assert.equal(resolved.params.connection, 'database');
     assert.equal(resolved.params.queue, 'emails/high/eu');
     assert.equal(resolve('/queues/database/').name, 'not-found', 'a queue page needs a queue name: only the catch-all matches');
+});
+
+// Rejects: a queue page whose route props or Queues screen do not read the query form back (a name with a dot
+// segment would open the list, or another queue after the browser removed the dot segments), and an ordinary
+// name whose path or props changed.
+test('every queue name reaches the Queues screen as the same queue after the URL parser', () => {
+    const router = createRouter({history: createMemoryHistory(), routes: createRoutes({environment: 'production'})});
+    const names = ['default', 'emails/high/eu', 'v1.2', 'x/../default', '..', '.', 'a/./b', 'a//b'];
+
+    for (const name of names) {
+        const url = new URL(queuePath('database', name), 'https://h.test/');
+        const route = router.resolve(url.pathname + url.search);
+        const record = route.matched[route.matched.length - 1];
+
+        assert.ok(['queue', 'queues'].includes(route.name), name);
+        assert.deepEqual(record.props.default(route), {connection: 'database', queue: name}, name);
+    }
+
+    const list = router.resolve('/queues');
+
+    assert.deepEqual(list.matched[list.matched.length - 1].props.default(list), {connection: null, queue: null});
 });
 
 // Rejects (nit): an unknown path that matches no route (the content area stays empty), and a catch-all that shadows a

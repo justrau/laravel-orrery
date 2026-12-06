@@ -29,16 +29,63 @@ function jobDetail(id, query) {
     return isUuid(id) ? withQuery('/jobs/' + id, query) : {notFound: true, id};
 }
 
+/** Whether a URL path keeps a segment as it is: not empty, '.' or '..' (the URL parser removes or merges those). */
+function segmentSurvives(segment) {
+    return segment !== '' && segment !== '.' && segment !== '..';
+}
+
+/**
+ * Whether path segments carry a queue page: the connection is one segment
+ * and each "/"-separated part of the queue name is one, and none of them is
+ * empty, '.' or '..'. A browser removes dot segments (also on a reload,
+ * Back/Forward or a shared link), so "x/../default" would open the queue
+ * "default"; an empty segment would not read back as the same name.
+ */
+export function queuePathCarries(connection, queue) {
+    return segmentSurvives(String(connection)) && String(queue).split('/').every(segmentSurvives);
+}
+
 /**
  * The SPA path of a queue page: the connection as one encoded segment, the
  * queue name with its "/" kept as path separators, each part encoded. A
  * "/" encoded as %2F is answered with 404 by Apache's default
  * (AllowEncodedSlashes Off) on a reload; the queue route reads the rest of
  * the path back as the name (routes.js). A connection name has no "/" in
- * practice; one that has it stays a single %2F segment.
+ * practice; one that has it stays a single %2F segment. A queue that path
+ * segments cannot carry (queuePathCarries()) lives at
+ * /queues?connection=&queue= instead (routeQueue()).
  */
 export function queuePath(connection, queue) {
+    if (!queuePathCarries(connection, queue)) {
+        return `/queues?connection=${encodeURIComponent(connection)}&queue=${encodeURIComponent(queue)}`;
+    }
+
     return `/queues/${encodeURIComponent(connection)}/${String(queue).split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/**
+ * The queue that a route selects, as `{connection, queue}` (both null for
+ * none): the params of the route `queue` (/queues/:connection/:queue), or
+ * the `connection` and `queue` query values of the route `queues` (the
+ * form of queuePath() for a name that path segments cannot carry).
+ */
+export function routeQueue(route) {
+    const none = {connection: null, queue: null};
+
+    if (!route) return none;
+
+    if (route.name === 'queue') {
+        const params = route.params || {};
+
+        return {connection: String(params.connection), queue: String(params.queue)};
+    }
+
+    const query = route.query || {};
+
+    if (route.name !== 'queues' || typeof query.connection !== 'string' || typeof query.queue !== 'string') return none;
+    if (query.connection === '' || query.queue === '') return none;
+
+    return {connection: query.connection, queue: query.queue};
 }
 
 function tagPath(tag) {
