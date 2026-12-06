@@ -65,9 +65,10 @@ final class PackageSchema
     /**
      * The schema version of this release. Version 10 is the baseline of
      * v0.1.0 (BASELINE); every version above it has a forward step in
-     * upgrades() and an upgrade migration.
+     * upgrades() and an upgrade migration. Version 11: orrery_signals.scope_value
+     * compares byte for byte on MySQL and MariaDB (signalScopeExact()).
      */
-    public const VERSION = 10;
+    public const VERSION = 11;
 
     /**
      * The schema version of the tag v0.1.0. It
@@ -228,7 +229,42 @@ final class PackageSchema
      */
     public static function upgrades(): array
     {
-        return self::bound()->upgradesForTesting ?? [];
+        return self::bound()->upgradesForTesting ?? [
+            11 => self::signalScopeExact(...),
+        ];
+    }
+
+    /**
+     * Step 11: orrery_signals.scope_value gets the byte-exact collation of
+     * byteExactCollation() on MySQL and MariaDB, with its type, length,
+     * default and the unique key signal_scope kept. The baseline column had
+     * the table's case-insensitive PAD SPACE collation, so a pause, continue
+     * or terminate of `database:Emails` matched the `database:emails` row,
+     * while the workers compare scope values with `===`. The old unique key
+     * already kept rows apart that differ under the new collation's finer
+     * comparison, so the change cannot fail on a duplicate, and every row
+     * keeps its value. Postgres and SQLite compare bytes already: there, and
+     * when the column has the collation already (a second run, or a fresh
+     * create()), the step changes nothing.
+     */
+    private static function signalScopeExact(Builder $schema): void
+    {
+        $connection = $schema->getConnection();
+        $exact = self::byteExactCollation($connection);
+
+        if ($exact === null || ! $schema->hasTable('orrery_signals')) {
+            return;
+        }
+
+        foreach ($schema->getColumns('orrery_signals') as $column) {
+            if ($column['name'] === 'scope_value' && $column['collation'] === $exact) {
+                return;
+            }
+        }
+
+        $schema->table('orrery_signals', static function (Blueprint $table) use ($exact): void {
+            $table->string('scope_value', 191)->default('')->charset('utf8mb4')->collation($exact)->change();
+        });
     }
 
     /**
@@ -425,9 +461,10 @@ final class PackageSchema
             }
         };
 
-        // orrery_jobs.connection, orrery_jobs.queue and orrery_settings.key compare byte for
-        // byte: retention partitions and cursors key on them, and the
-        // retention overrides compare names exactly. SQLite and Postgres compare bytes by
+        // orrery_jobs.connection, orrery_jobs.queue, orrery_settings.key and
+        // orrery_signals.scope_value compare byte for byte: retention partitions and cursors
+        // key on them, the retention overrides compare names exactly, and the workers
+        // compare signal scopes with `===`. SQLite and Postgres compare bytes by
         // default; MySQL and MariaDB need a binary NO PAD collation (a PAD SPACE one, as
         // utf8mb4_bin, still ignores trailing spaces).
         $exact = self::byteExactCollation($connection);
@@ -666,14 +703,15 @@ final class PackageSchema
             $table->unique(['process', 'started_at'], $name('orrery_health_events', 'window'));
         });
 
-        $create('orrery_signals', static function (Blueprint $table) use ($name): void {
+        $create('orrery_signals', static function (Blueprint $table) use ($name, $exactly): void {
             $table->bigIncrements('id');
             // pause or terminate
             $table->string('signal', 20);
             // global, connection or queue
             $table->string('scope', 20);
-            // '' for global, '<connection>' for connection, '<connection>:<queue>' for queue
-            $table->string('scope_value', 191)->default('');
+            // '' for global, '<connection>' for connection, '<connection>:<queue>' for queue;
+            // byte for byte, as the workers compare it (schema step 11).
+            $exactly($table->string('scope_value', 191)->default(''));
             $table->decimal('issued_at', 16, 6);
             // Keeps its dateTime type (an exception to the time rule).
             $table->dateTime('expires_at')->nullable();
