@@ -210,14 +210,23 @@ final class BulkCountWindowTest extends RetryTestCase
 
     /**
      * Rejects, on MySQL and MariaDB: a deadline that starts with the count, not with a chunk's first conflict.
-     * The late failure is the oldest row, alone in the last chunk, reached after 13 s (0.5 s per chunk); its writer
+     * The clock moves 6 s at the first chunk read, so every conflict of the count comes more than the 5 s
+     * deadline after its start (on MariaDB the first chunk can already meet the open failure); its writer
      * commits at the first conflict, so a per-chunk deadline reads the chunk again and counts it, and a
      * whole-count deadline answers 503.
      * Would still pass: a per-chunk deadline that never fails (the read_failed tests below reject that).
      */
     public function test_a_late_conflict_after_the_deadline_of_the_count_is_read_again(): void
     {
-        $this->slowChunks(0.5);
+        $this->app->make(CommittedReads::class)->useChunkRowsForTesting(2);
+        $this->onHook(static function (string $point): void {
+            static $started = false;
+
+            if ($point === LockedChunks::CHUNK && ! $started) {
+                $started = true;
+                Clock::advanceMonotonicForTesting(CommittedReads::DEADLINE_SECONDS + 1);
+            }
+        });
         $at = Clock::now() - 3600;
         $this->seedFailures(50, ['queue' => 'race'], $at);
         $late = $this->seedPending(['queue' => 'race']);
