@@ -612,7 +612,7 @@ export function runRecordBody(body, ref) {
  * The read-only view of a run record (`GET /api/bulk/{ref}`) for the Job
  * detail: `{rows: [{label, value}], note}`. The confirmed total is a row
  * only when the record has one; every other missing value is "unknown" or
- * "—", never 0. "Claimed" counts the run's claims (added in the claim
+ * "—", never 0. "Members claimed" counts the run's claims (added in the claim
  * transactions); "Counted pages" sums only the pages that answered (a
  * killed request loses a page, a replay counts it twice), so it is not the
  * run's result: the ledger states are the authority.

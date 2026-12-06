@@ -784,6 +784,24 @@ test('runPanelFailed drops the view only for a gone record', () => {
     assert.deepEqual([failed.state, failed.readAt, failed.failure.gone], ['failed', 1765003600, false]);
     assert.equal(failed.view, loading.view);
     assert.equal(runPanelFailed(loading, {code: 'timeout'}).view, loading.view);
+
+    // A body that is not this run's record (null from runRecordBody) keeps the rows, now stale.
+    const malformed = runPanelFailed(loading, null);
+
+    assert.deepEqual([malformed.state, malformed.readAt, malformed.view === loading.view], ['failed', 1765003600, true]);
+    assert.equal(runPanelCaption(malformed, 1765003700).retry, true);
+});
+
+// Rejects: a panel that keeps the time of its first read after a later read replaced the rows, so a following
+// failure would date the new rows with the old time.
+test('runPanelRead dates the rows by the newest read', () => {
+    const reread = runPanelRead(runPanelOpened(runPanelClosed(readPanel()), REF_A), runRecord(), 1765003900);
+
+    assert.equal(reread.readAt, 1765003900);
+
+    const stale = runPanelFailed(runPanelOpened(runPanelClosed(reread), REF_A), {response: {status: 503, data: {}}});
+
+    assert.equal(runPanelCaption(stale, 1765004000).text, 'Could not be read again; these are the values of 06:51:40.');
 });
 
 // Rejects: a panel that keeps the open state or the view of the old run when another run (or none) holds the job.
