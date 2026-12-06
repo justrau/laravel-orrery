@@ -49,6 +49,8 @@ final class ForgetAllCountWindowTest extends TestCase
     {
         parent::setUp();
         $this->setUpForgets();
+        // Two rows per locking read on MySQL and MariaDB: the open record or failure is in the second chunk.
+        $this->app->make(CommittedReads::class)->useLimitsForTesting(null, 2);
     }
 
     protected function tearDown(): void
@@ -64,7 +66,10 @@ final class ForgetAllCountWindowTest extends TestCase
     /**
      * Rejects: a preview that counts the failed table up to its MAX(id) while a record with a smaller id is still
      * uncommitted: the walk deletes that record (provider-only, by its exact id and uuid) although the count left
-     * it out. Would still pass: a walk that skipped records the count did not see by some other means (the count
+     * it out. On MySQL and MariaDB the count reads chunks of two records, and the open record is the first of
+     * the second chunk: a next chunk that starts at (not after) the last record of the one before counts it twice,
+     * and a chunk that is left out after its conflict misses the open record and the newest one.
+     * Would still pass: a walk that skipped records the count did not see by some other means (the count
      * and the deletes would then agree without the preview waiting); the assertion that it waited rejects that.
      */
     public function test_forget_all_of_a_failed_table_deletes_only_counted_records(): void
@@ -88,7 +93,9 @@ final class ForgetAllCountWindowTest extends TestCase
     /**
      * Rejects: a null-failer preview that counts the failed mirror rows while a failure with an occurrence id below
      * the bound is still uncommitted: the walk deletes that row (the only copy of its payload) although the count
-     * left it out. Would still pass: an occurrence bound read after the count (the late row is then inside it and
+     * left it out. On MySQL and MariaDB the count reads chunks of two rows by (failed_at, id); the open failure
+     * is the second row of the first chunk, and the third row is a chunk of its own.
+     * Would still pass: an occurrence bound read after the count (the late row is then inside it and
      * counted only because the commit came first); the assertion that the preview waited rejects that.
      */
     public function test_null_failer_forget_all_deletes_only_counted_rows(): void
@@ -110,6 +117,31 @@ final class ForgetAllCountWindowTest extends TestCase
         }
 
         $this->assertEngineReads();
+    }
+
+    /**
+     * Rejects: `orrery:forget --all` that lets the failed count reach Laravel's renderer, or exits 0 (or deletes),
+     * while a record below the bound stays uncommitted past the deadline.
+     * Would still pass: a command that prints another one-line error and exits 1 (the text is checked loosely).
+     */
+    public function test_forget_all_exits_1_when_records_stay_locked(): void
+    {
+        if (! $this->races()) {
+            self::markTestSkipped('SQLite has one writer: nothing below the bound stays uncommitted.');
+        }
+
+        $this->app->make(CommittedReads::class)->useLimitsForTesting(0.3);
+        $counted = $this->providerOnly();
+        $this->primary()->beginTransaction();
+        $this->open = $this->primary();
+        $this->providerOnly($this->primary());
+        $this->providerOnly($this->packageSession());
+
+        $this->artisan('orrery:forget', ['--all' => true, '--force' => true])
+            ->expectsOutputToContain('stayed locked')
+            ->assertExitCode(1);
+
+        self::assertNotNull($this->record($counted[0], $counted[1]), 'nothing is forgotten');
     }
 
     /**
@@ -145,6 +177,10 @@ final class ForgetAllCountWindowTest extends TestCase
         if ($this->races()) {
             self::assertTrue($this->waited, 'the preview waited for the open failure');
 
+            if (in_array($this->testEnvironment()->driver, ['mysql', 'mariadb'], true)) {
+                $this->assertLockingReads();
+            }
+
             return;
         }
 
@@ -154,6 +190,29 @@ final class ForgetAllCountWindowTest extends TestCase
         foreach (['pg_locks', 'for share', 'lock in share mode', 'set transaction'] as $fragment) {
             self::assertStringNotContainsString($fragment, $sql);
         }
+    }
+
+    /**
+     * MySQL and MariaDB: the count reads in chunks (at least two here), each
+     * with the engine's NOWAIT shared lock in a READ COMMITTED transaction of
+     * its own (the isolation statement comes right before it).
+     */
+    private function assertLockingReads(): void
+    {
+        $clause = $this->testEnvironment()->driver === 'mariadb' ? 'lock in share mode nowait' : 'for share nowait';
+        $reads = 0;
+
+        foreach ($this->statements as $index => $sql) {
+            if (! str_contains($sql, 'nowait')) {
+                continue;
+            }
+
+            self::assertStringEndsWith($clause, $sql);
+            self::assertSame('set transaction isolation level read committed', $this->statements[$index - 1] ?? null, 'each chunk has its own READ COMMITTED transaction');
+            $reads++;
+        }
+
+        self::assertGreaterThanOrEqual(2, $reads, 'the count reads in chunks of two rows');
     }
 
     private function races(): bool

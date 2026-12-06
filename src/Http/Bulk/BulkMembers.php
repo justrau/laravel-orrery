@@ -13,6 +13,7 @@ use Justrau\Orrery\Http\Lists\ScanItem;
 use Justrau\Orrery\Http\Tags;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\LockedChunks;
 use LogicException;
 use stdClass;
 
@@ -62,14 +63,15 @@ final class BulkMembers
      *                                                     returns the current one at each read (a
      *                                                     bulk page: a member's failed step can
      *                                                     release the session object that it held)
-     * @param  string|null  $lock  the locking clause of every read of the member rows (a freeze on
-     *                             MySQL and MariaDB: Storage\CommittedReads)
+     * @param  LockedChunks|null  $chunks  the locking reads of the member rows (a freeze on MySQL
+     *                                     and MariaDB: Storage\CommittedReads); each read of a member
+     *                                     chunk goes through it
      */
     public function __construct(
         private readonly Connection|Closure $session,
         private readonly BulkSource $source,
         private readonly int $maxOccurrence,
-        private readonly ?string $lock = null,
+        private readonly ?LockedChunks $chunks = null,
     ) {}
 
     private function session(): Connection
@@ -161,9 +163,11 @@ final class BulkMembers
 
                 $part = CappedCount::capped($matched, $cap, $scan->limited);
                 $limited = $limited || $scan->limited;
+            } elseif ($this->chunks !== null) {
+                $part = $this->chunkedCount($this->chunks, $this->ranges($segment, $statuses), $position, $cap);
             } else {
                 $ranges = array_map(fn (ListRange $range): ListRange => $this->after($range, $position), $this->ranges($segment, $statuses));
-                $part = CappedCount::of($ranges, $cap, $this->lock);
+                $part = CappedCount::of($ranges, $cap);
             }
 
             $count += $part['count'];
@@ -171,6 +175,43 @@ final class BulkMembers
         }
 
         return ['count' => $count, 'at_least' => $atLeast, 'limited' => $limited];
+    }
+
+    /**
+     * CappedCount::of() through the locking reads: each range is read newest
+     * first in keyset chunks of at most LockedChunks::$rows rows, each chunk
+     * one locking read of its own (read again alone on a conflict), until
+     * the range ends or the sum passes the cap. PHP holds one chunk.
+     *
+     * @param  list<ListRange>  $ranges
+     * @param  array{0: string, 1: int}|null  $after
+     * @return array{count: int, at_least: bool}
+     */
+    private function chunkedCount(LockedChunks $chunks, array $ranges, ?array $after, int $cap): array
+    {
+        $total = 0;
+
+        foreach ($ranges as $range) {
+            $position = $after;
+
+            do {
+                $limit = min($chunks->rows, $cap + 1 - $total);
+                $items = $this->fetch($range, $position, $limit);
+                $total += count($items);
+                $last = end($items);
+
+                if ($last !== false) {
+                    // The next chunk starts after the last row of this one.
+                    $position = [(string) $last->o, (int) $last->k];
+                }
+            } while (count($items) === $limit && $total <= $cap);
+
+            if ($total > $cap) {
+                break;
+            }
+        }
+
+        return CappedCount::capped($total, $cap, false);
     }
 
     /**
@@ -304,17 +345,22 @@ final class BulkMembers
      */
     private function fetch(ListRange $range, ?array $position, int $limit): array
     {
-        $query = $range->query();
+        $read = function (?string $lock) use ($range, $position, $limit): array {
+            $query = $range->query();
 
-        if ($position !== null) {
-            $this->keyset($query, $range, [(string) $position[0], (int) $position[1]]);
-        }
+            if ($position !== null) {
+                $this->keyset($query, $range, [(string) $position[0], (int) $position[1]]);
+            }
 
-        if ($this->lock !== null) {
-            $query->lock($this->lock);
-        }
+            if ($lock !== null) {
+                $query->lock($lock);
+            }
 
-        $rows = $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get(self::COLUMNS)->all();
+            return $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get(self::COLUMNS)->all();
+        };
+
+        // A freeze on MySQL and MariaDB: this chunk is one locking read of its own (Storage\LockedChunks).
+        $rows = $this->chunks === null ? $read(null) : $this->chunks->read($read);
         $items = [];
 
         foreach ($rows as $row) {

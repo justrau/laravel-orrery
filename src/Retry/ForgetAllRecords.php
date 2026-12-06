@@ -2,6 +2,7 @@
 
 namespace Justrau\Orrery\Retry;
 
+use Closure;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
@@ -14,6 +15,7 @@ use Justrau\Orrery\Observation\PayloadIdentity;
 use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\CommittedReads;
+use Justrau\Orrery\Storage\LockedChunks;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Storage\PackageTransaction;
 use LogicException;
@@ -155,27 +157,72 @@ final class ForgetAllRecords
                 ? [$this->sessions->forAction($records->connection()), $records->table()]
                 : [$this->sessions->mirror(), History::TABLE];
 
-            $count = $this->committed->run($session, $allocating, function (?string $lock) use ($records, $session, $connection, $queue, $bound): int {
+            $scope = function () use ($records, $session, $connection, $queue, $bound): Builder {
                 if ($records instanceof SqlFailedRecords) {
                     $query = $session->table($records->table())->where('id', '<=', $bound['id']);
                     self::prefilter($query, $connection, $queue);
-                } else {
-                    // The key bound only: the occurrence bound can only leave rows
-                    // out, so the count stays an upper bound and needs no table
-                    // read per row (the scope's indexes hold the key, not the occurrence).
-                    $query = $this->failedRows($connection, $queue);
-                    self::withinKey($query, $bound);
+
+                    return $query;
                 }
 
-                if ($lock !== null) {
-                    $query->lock($lock);
-                }
+                // The key bound only: the occurrence bound can only leave rows
+                // out, so the count stays an upper bound and needs no table
+                // read per row (the scope's indexes hold the key, not the occurrence).
+                $query = $this->failedRows($connection, $queue);
+                self::withinKey($query, $bound);
 
-                return $query->count();
-            });
+                return $query;
+            };
+
+            $count = $this->committed->run($session, $allocating, static fn (?LockedChunks $chunks): int => $chunks === null
+                ? $scope()->count()
+                : self::lockedCount($chunks, $scope, ! $records instanceof SqlFailedRecords));
 
             return ['result' => self::DONE, 'code' => null, 'message' => null, 'count' => $count, 'bound' => $bound];
         });
+    }
+
+    /**
+     * The count of $scope through the locking reads (MySQL and MariaDB): in
+     * keyset chunks of at most LockedChunks::$rows rows in index order (by id
+     * for a failed table, by (failed_at, id) for the mirror rows), each chunk
+     * one locking read of its own (read again alone on a conflict). PHP
+     * holds one chunk of keys.
+     *
+     * @param  Closure(): Builder  $scope
+     */
+    private static function lockedCount(LockedChunks $chunks, Closure $scope, bool $byKey): int
+    {
+        $count = 0;
+        $cursor = null;
+
+        do {
+            $rows = $chunks->read(static function (string $lock) use ($chunks, $scope, $cursor, $byKey): array {
+                $query = $scope();
+
+                if ($cursor !== null && $byKey) {
+                    $query->where(static function (Builder $query) use ($cursor): void {
+                        $query->where('failed_at', '>', $cursor->failed_at)->orWhere(static function (Builder $query) use ($cursor): void {
+                            $query->where('failed_at', '=', $cursor->failed_at)->where('id', '>', $cursor->id);
+                        });
+                    });
+                } elseif ($cursor !== null) {
+                    $query->where('id', '>', $cursor->id);
+                }
+
+                if ($byKey) {
+                    $query->orderBy('failed_at');
+                }
+
+                return $query->orderBy('id')->limit($chunks->rows)->lock($lock)->get($byKey ? ['failed_at', 'id'] : ['id'])->all();
+            });
+
+            $count += count($rows);
+            // The next chunk starts after the last key of this one.
+            $cursor = end($rows) ?: $cursor;
+        } while (count($rows) === $chunks->rows);
+
+        return $count;
     }
 
     /**

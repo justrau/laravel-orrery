@@ -10,20 +10,14 @@ namespace Justrau\Orrery\Http\Lists;
  * a sequential scan until the LIMIT, past cap + 1 rows. A count above the
  * cap answers `{count: cap, at_least: true}`. Merged ranges are counted one
  * by one and summed, and the sum is capped again.
- *
- * With a locking clause (Storage\CommittedReads on MySQL and MariaDB), the
- * inner read takes it and runs alone, and PHP counts its cap + 1 rows: the
- * locking clause stays on a plain SELECT of the index range, never inside a
- * derived table.
  */
 final class CappedCount
 {
     /**
      * @param  list<ListRange>  $ranges
-     * @param  string|null  $lock  a locking clause of the inner read
      * @return array{count: int, at_least: bool}
      */
-    public static function of(array $ranges, int $cap, ?string $lock = null): array
+    public static function of(array $ranges, int $cap): array
     {
         $total = 0;
 
@@ -37,9 +31,7 @@ final class CappedCount
             $range->bound($inner, null, true);
 
             $range->orderBy($inner, 'asc')->limit($cap + 1);
-            $count = $lock === null
-                ? (int) $inner->newQuery()->fromSub($inner, 'capped_rows')->count()
-                : count($inner->lock($lock)->get()->all());
+            $count = (int) $inner->newQuery()->fromSub($inner, 'capped_rows')->count();
             $total += $count;
 
             if ($total > $cap) {

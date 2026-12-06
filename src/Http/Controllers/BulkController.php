@@ -11,6 +11,7 @@ use Justrau\Orrery\Http\Projection\RedactionConfigInvalid;
 use Justrau\Orrery\Orrery;
 use Justrau\Orrery\Retry\Operations;
 use Justrau\Orrery\Runtime\Watcher;
+use Justrau\Orrery\Storage\CommittedReadFailed;
 use Throwable;
 
 /**
@@ -36,7 +37,10 @@ use Throwable;
  * `not_found`; 500 `redaction_config_invalid` for a freeze while the
  * redaction configuration is invalid (its preview is job data; a run never
  * reads job text); 503 `read_timeout` or `read_failed` for a failed read,
- * reported through the watcher without a job value.
+ * reported through the watcher without a job value. A freeze also answers
+ * 503 `read_failed` when its count could not see every member below its
+ * bound (Storage\CommittedReadFailed: rows of the selection stayed locked
+ * for 5 s), with that message.
  */
 class BulkController extends Controller
 {
@@ -94,7 +98,10 @@ class BulkController extends Controller
                 return new JsonResponse(['error' => 'read_timeout', 'message' => 'A read took too long. Narrow the selection.'], 503, [], self::JSON);
             }
 
-            return new JsonResponse(['error' => 'read_failed', 'message' => "Orrery's storage could not be read. Try again."], 503, [], self::JSON);
+            // CommittedReadFailed: rows of the selection stayed locked; its message has no job value.
+            $message = $error instanceof CommittedReadFailed ? $error->getMessage() : "Orrery's storage could not be read. Try again.";
+
+            return new JsonResponse(['error' => 'read_failed', 'message' => $message], 503, [], self::JSON);
         }
     }
 

@@ -157,6 +157,85 @@ final class BulkCountWindowTest extends RetryTestCase
     }
 
     /**
+     * Rejects, on MySQL and MariaDB: a chunked count whose next chunk starts at (not after) the last row of the
+     * one before (counted twice), or that ends its range after a chunk read again on a conflict (the late failure
+     * sits in the second chunk of two rows, so its conflict is that chunk's), or that reads the range in one
+     * chunk. On every engine: a count that misses the late failure.
+     * Would still pass: chunks that take their locks in one transaction (the statements test checks that each
+     * chunk has its own READ COMMITTED transaction).
+     */
+    public function test_a_count_of_several_chunks_counts_each_member_once_and_the_late_failure(): void
+    {
+        $this->app->make(CommittedReads::class)->useLimitsForTesting(null, 2);
+        $at = Clock::now() - 3600;
+        // Newest first: newer (3), the late failure, older (2): chunks [n3, n2], [n1, late], [o2, o1].
+        $older = $this->seedFailures(2, ['queue' => 'race'], $at);
+        $newer = $this->seedFailures(3, ['queue' => 'race'], $at + 3);
+        $late = $this->seedPending(['queue' => 'race']);
+        $this->beginFailure($late, $at + 2.5);
+        $runs = $this->app->make(BulkRun::class);
+
+        try {
+            $frozen = $this->recorded(static fn (): array => $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], false));
+        } finally {
+            $this->commitFailure();
+        }
+
+        self::assertSame(['count' => 6, 'at_least' => false], $frozen['frozen']['total']);
+        self::assertCount(6, [...$older, $late, ...$newer]);
+        $this->assertEngineReads();
+
+        if ($this->locks()) {
+            self::assertGreaterThanOrEqual(4, count($this->lockingReads()), 'the count reads the range in chunks of two rows');
+        }
+    }
+
+    /**
+     * Rejects: a freeze that acts (or answers 200) while a failure below its bound stays uncommitted past the
+     * deadline, or that gives a raw 500 instead of 503 `read_failed` with the reason.
+     * Would still pass: a deadline longer than the seam's (the seam shortens it to 0.3 s).
+     */
+    public function test_a_freeze_whose_rows_stay_locked_answers_read_failed(): void
+    {
+        if (! $this->races()) {
+            self::markTestSkipped('SQLite has one writer: nothing below the bound stays uncommitted.');
+        }
+
+        $this->app->make(CommittedReads::class)->useLimitsForTesting(0.3);
+        $at = Clock::now() - 3600;
+        $this->seedFailures(2, ['queue' => 'race'], $at);
+        $late = $this->seedPending(['queue' => 'race']);
+        $this->beginFailure($late, $at + 0.5, false);
+
+        $this->actingAs(new User)->postJson('/orrery/api/bulk/freeze', ['action' => 'retry', 'source' => ['kind' => 'list', 'connection' => 'database', 'queue' => 'race']])
+            ->assertStatus(503)
+            ->assertJsonPath('error', 'read_failed')
+            ->assertJsonPath('message', 'The count could not be taken: rows of the selection stayed locked for 5 seconds. Try again.');
+    }
+
+    /**
+     * Rejects: `orrery:retry --all` that lets the failed count reach Laravel's renderer, or exits 0, while a
+     * failure below the bound stays uncommitted past the deadline.
+     * Would still pass: a command that prints another one-line error and exits 1 (the text is checked loosely).
+     */
+    public function test_the_retry_command_exits_1_when_rows_stay_locked(): void
+    {
+        if (! $this->races()) {
+            self::markTestSkipped('SQLite has one writer: nothing below the bound stays uncommitted.');
+        }
+
+        $this->app->make(CommittedReads::class)->useLimitsForTesting(0.3);
+        $at = Clock::now() - 3600;
+        $this->seedFailures(2, ['queue' => 'race'], $at);
+        $late = $this->seedPending(['queue' => 'race']);
+        $this->beginFailure($late, $at + 0.5, false);
+
+        $this->artisan('orrery:retry', ['--all' => true, '--connection' => 'database', '--queue' => 'race', '--force' => true])
+            ->expectsOutputToContain('stayed locked')
+            ->assertExitCode(1);
+    }
+
+    /**
      * The freeze, recording the package statements and committing the open
      * failure after it when the freeze did not wait for it.
      *
@@ -209,6 +288,10 @@ final class BulkCountWindowTest extends RetryTestCase
         if ($this->races()) {
             self::assertTrue($this->waited, 'the freeze waited for the open failure');
 
+            if ($this->locks()) {
+                $this->assertLockingReads();
+            }
+
             return;
         }
 
@@ -218,6 +301,45 @@ final class BulkCountWindowTest extends RetryTestCase
         foreach (['pg_locks', 'for share', 'lock in share mode', 'set transaction'] as $fragment) {
             self::assertStringNotContainsString($fragment, $sql);
         }
+    }
+
+    /**
+     * MySQL and MariaDB: every member read of the freeze (a select of
+     * orrery_jobs after the MAX(occurrence_id) read, other than the preview's
+     * projection by ids) carries the engine's
+     * NOWAIT shared lock, and each one runs in a READ COMMITTED transaction
+     * of its own (the isolation statement comes right before it).
+     */
+    private function assertLockingReads(): void
+    {
+        $clause = $this->testEnvironment()->driver === 'mariadb' ? 'lock in share mode nowait' : 'for share nowait';
+        $reads = 0;
+
+        foreach ($this->statements as $index => $sql) {
+            // Not the bound read, nor the preview's projection of members already read (by their ids).
+            if (! str_starts_with($sql, 'select') || ! str_contains($sql, 'orrery_jobs') || str_contains($sql, 'max(') || str_contains($sql, '`id` in (')) {
+                continue;
+            }
+
+            self::assertStringEndsWith($clause, $sql, 'a member read carries the NOWAIT shared lock');
+            self::assertSame('set transaction isolation level read committed', $this->statements[$index - 1] ?? null, 'each member read has its own READ COMMITTED transaction');
+            $reads++;
+        }
+
+        self::assertGreaterThan(0, $reads);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function lockingReads(): array
+    {
+        return array_values(array_filter($this->statements, static fn (string $sql): bool => str_contains($sql, 'nowait')));
+    }
+
+    private function locks(): bool
+    {
+        return in_array($this->testEnvironment()->driver, ['mysql', 'mariadb'], true);
     }
 
     /**
@@ -280,9 +402,10 @@ final class BulkCountWindowTest extends RetryTestCase
      * A failure of $uuid as JobStore writes it: the row turns failed, then
      * the history insert allocates the occurrence id, then the row takes it.
      * On a server engine it stays in an open transaction of the test's
-     * mirror connection until the freeze waits for it.
+     * mirror connection until the freeze waits for it (with $commit; else
+     * until tearDown rolls it back).
      */
-    private function beginFailure(string $uuid, float $at): void
+    private function beginFailure(string $uuid, float $at, bool $commit = true): void
     {
         $writer = $this->mirror();
         $time = Clock::toDecimal($at);
@@ -305,7 +428,7 @@ final class BulkCountWindowTest extends RetryTestCase
         $writer->table('orrery_jobs')->where('uuid', $uuid)->update(['occurrence_id' => $occurrence]);
         self::assertLessThan(10_000, $occurrence, 'the late occurrence id is below the bound of the seeded failures');
 
-        if ($race) {
+        if ($race && $commit) {
             $this->onHook(function (string $point): void {
                 if ($point === self::WAITING && $this->open !== null) {
                     $this->waited = true;

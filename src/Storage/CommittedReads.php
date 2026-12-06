@@ -5,7 +5,6 @@ namespace Justrau\Orrery\Storage;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
-use Illuminate\Database\QueryException;
 use Justrau\Orrery\Runtime\Hooks;
 use stdClass;
 
@@ -19,9 +18,9 @@ use stdClass;
  * when it commits. A failure can hold an id below the bound, uncommitted,
  * while the count runs; without this class the count misses it and the run
  * that follows acts on it. Ids allocated after the bound was read are
- * above it (sequences and auto-increment only grow), so only the writers
- * that are open at the bound read matter. The worker side is unchanged:
- * every wait here is on the operator side, and no worker waits for it.
+ * above it (sequences and auto-increment grow with time), so only the
+ * writers that are open at the bound read matter. The worker side sends no
+ * new statement and takes no new lock.
  *
  * - **Postgres**: after the bound read, the virtual transactions that hold a
  *   granted RowExclusiveLock on the allocating table (pg_locks, this
@@ -31,20 +30,25 @@ use stdClass;
  *   the lock (2 to 20 ms apart), then reads. It takes no lock: a worker
  *   never queues behind it, and it holds nothing that the tick could wait
  *   for. Writers that start later are not waited for.
- * - **MySQL and MariaDB (InnoDB)**: the reads take the locking clause
- *   (`FOR SHARE NOWAIT`; MariaDB `LOCK IN SHARE MODE NOWAIT`) in one READ
- *   COMMITTED transaction. A failure updates its job row to `failed` before
- *   its history insert allocates the occurrence id, and a failed-record
- *   insert holds its new record: an index entry in the read range that a
- *   writer still holds refuses the shared lock, and NOWAIT fails the read
- *   at once (MySQL 3572, MariaDB 1205). The transaction rolls back, and the
- *   read runs again after 2 to 20 ms. READ COMMITTED takes record locks
- *   only, never gap locks, so no worker insert waits; a read that never
- *   waits is never part of a deadlock with the tick or a worker.
+ * - **MySQL and MariaDB (InnoDB)**: the reads go through LockedChunks: keyset
+ *   chunks of at most LockedChunks::ROWS rows, each with the NOWAIT shared
+ *   lock (`FOR SHARE NOWAIT`; MariaDB `LOCK IN SHARE MODE NOWAIT`) in a READ
+ *   COMMITTED transaction of its own. A failure updates its job row to
+ *   `failed` before its history insert allocates the occurrence id, and a
+ *   failed-record insert holds its new record, from before the bound read
+ *   until the commit: the chunk that covers that row either meets the lock
+ *   (NOWAIT fails it at once, and that chunk is read again after 2 to
+ *   20 ms) or reads the committed row. READ COMMITTED takes record locks
+ *   only, never gap locks, so no worker insert waits. A worker update of a
+ *   row that a chunk is reading (a `retrying` row that a worker reserves,
+ *   the failed-record binding of a failure) waits for the rest of that one
+ *   read, milliseconds. A read that never waits is never part of a
+ *   deadlock with the tick or a worker.
  * - **SQLite**: the read as it is. One writer holds the database, so an
  *   uncommitted id is above every committed one.
  *
- * When the writers are not done within DEADLINE_SECONDS, the read fails
+ * When the writers or other row locks of the selection (a retention batch,
+ * another run's claims, a clear) stay for DEADLINE_SECONDS, the read fails
  * with CommittedReadFailed: the caller acts on nothing.
  */
 final class CommittedReads
@@ -58,21 +62,30 @@ final class CommittedReads
     /** The pauses between two tries, in milliseconds (the last one repeats). */
     private const PAUSES_MS = [2, 5, 10, 20];
 
-    /** The errors of a NOWAIT read that met a lock: MySQL ER_LOCK_NOWAIT, MariaDB ER_LOCK_WAIT_TIMEOUT. */
-    private const LOCK_CONFLICTS = [3572, 1205];
+    /** A test seam: a shorter deadline (on this instance, a container singleton). */
+    private ?float $deadlineSecondsForTesting = null;
+
+    /** A test seam: fewer rows per locking read. */
+    private ?int $chunkRowsForTesting = null;
 
     public function __construct(private readonly PackageTransaction $transactions) {}
+
+    public function useLimitsForTesting(?float $deadlineSeconds = null, ?int $chunkRows = null): void
+    {
+        $this->deadlineSecondsForTesting = $deadlineSeconds;
+        $this->chunkRowsForTesting = $chunkRows;
+    }
 
     /**
      * Runs $read so that it sees every row of an id at or below a bound that
      * was read before this call. $allocating is the table whose inserts
      * allocate the ids (Postgres waits for its writers). $read gets the
-     * locking clause to add to each read of the bounded rows (MySQL and
-     * MariaDB), else null.
+     * LockedChunks through which it reads the bounded rows (MySQL and
+     * MariaDB), else null: it then reads them plainly.
      *
      * @template T
      *
-     * @param  Closure(?string): T  $read
+     * @param  Closure(?LockedChunks): T  $read
      * @return T
      *
      * @throws CommittedReadFailed
@@ -81,7 +94,13 @@ final class CommittedReads
     {
         return match ($session->getDriverName()) {
             'pgsql' => $this->afterWriters($session, $allocating, $read),
-            'mysql', 'mariadb' => $this->locking($session, $read),
+            'mysql', 'mariadb' => $read(new LockedChunks(
+                $session,
+                $this->transactions,
+                $session instanceof MySqlConnection && $session->isMaria() ? 'lock in share mode nowait' : 'for share nowait',
+                $this->deadline(),
+                $this->chunkRowsForTesting ?? LockedChunks::ROWS,
+            )),
             default => $read(null),
         };
     }
@@ -89,7 +108,7 @@ final class CommittedReads
     /**
      * @template T
      *
-     * @param  Closure(?string): T  $read
+     * @param  Closure(?LockedChunks): T  $read
      * @return T
      */
     private function afterWriters(Connection $session, string $table, Closure $read): mixed
@@ -100,7 +119,7 @@ final class CommittedReads
             throw new CommittedReadFailed("The table [{$table}] does not resolve, so the count cannot wait for its writers.");
         }
 
-        $deadline = hrtime(true) + self::DEADLINE_SECONDS * 1_000_000_000;
+        $deadline = $this->deadline();
         $writers = self::writers($session, (int) $relation);
 
         for ($try = 0; $writers !== []; $try++) {
@@ -161,42 +180,10 @@ final class CommittedReads
         return '"'.str_replace('"', '""', $name).'"';
     }
 
-    /**
-     * @template T
-     *
-     * @param  Closure(?string): T  $read
-     * @return T
-     */
-    private function locking(Connection $session, Closure $read): mixed
+    /** hrtime(true) at the end of the wait. */
+    private function deadline(): int
     {
-        $clause = $session instanceof MySqlConnection && $session->isMaria() ? 'lock in share mode nowait' : 'for share nowait';
-        $deadline = hrtime(true) + self::DEADLINE_SECONDS * 1_000_000_000;
-
-        for ($try = 0; ; $try++) {
-            try {
-                if ($this->transactions->active($session)) {
-                    // Inside the caller's transaction: its isolation; a NOWAIT error ends the statement only.
-                    return $read($clause);
-                }
-
-                // Record locks only, no gap locks; for the next transaction only.
-                $session->statement('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
-
-                return $this->transactions->run($session, static fn (): mixed => $read($clause));
-            } catch (QueryException $error) {
-                if (! in_array((int) ($error->errorInfo[1] ?? 0), self::LOCK_CONFLICTS, true)) {
-                    throw $error;
-                }
-
-                Hooks::reach(self::WAITING);
-
-                if (hrtime(true) >= $deadline) {
-                    throw CommittedReadFailed::timedOut();
-                }
-
-                usleep(self::pause($try) * 1000);
-            }
-        }
+        return hrtime(true) + (int) (($this->deadlineSecondsForTesting ?? self::DEADLINE_SECONDS) * 1_000_000_000);
     }
 
     private static function pause(int $try): int

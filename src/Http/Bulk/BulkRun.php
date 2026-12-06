@@ -24,6 +24,7 @@ use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\CommittedReads;
 use Justrau\Orrery\Storage\DatabaseClock;
+use Justrau\Orrery\Storage\LockedChunks;
 use Justrau\Orrery\Storage\PackageSession;
 use stdClass;
 use Throwable;
@@ -36,8 +37,9 @@ use Throwable;
  * (D-5), then, through Storage\CommittedReads (so a failure with an
  * occurrence id at or below the bound that was still being written when the
  * bound was read is counted and shown, never only acted on; MySQL and
- * MariaDB read the members with a NOWAIT shared lock in one READ COMMITTED
- * transaction), the total and the held count of the members with the
+ * MariaDB read the members in keyset chunks, each with a NOWAIT shared lock
+ * in a READ COMMITTED transaction of its own), the total and the held count
+ * of the members with the
  * source's caps (`dashboard.group_count_cap` per key, summed;
  * `dashboard.list_count_cap` for a list; `dashboard.count_cap` for a batch),
  * and a preview of the first PREVIEW members (JobProjection::summary()). A
@@ -188,21 +190,21 @@ final class BulkRun
 
             // The count window: the member reads see every failure whose occurrence id (a history id) is at or
             // below the bound, also one that was still being written when the bound was read.
-            return $this->committed->run($session, History::TABLE, fn (?string $lock): array => $this->frozen($session, $action, $source, $forgetMax, $preview, $maxOccurrence, $lock));
+            return $this->committed->run($session, History::TABLE, fn (?LockedChunks $chunks): array => $this->frozen($session, $action, $source, $forgetMax, $preview, $maxOccurrence, $chunks));
         });
     }
 
     /**
-     * The reads of a freeze after its bound, with the locking clause of
-     * CommittedReads (MySQL and MariaDB) or none.
+     * The reads of a freeze after its bound, through the locking chunks of
+     * CommittedReads (MySQL and MariaDB) or plainly.
      *
      * @return array{frozen: array<string, mixed>, held: array{count: int, at_least: bool}, preview: list<array<string, mixed>>}
      *
      * @throws BulkRefusal
      */
-    private function frozen(Connection $session, string $action, BulkSource $source, ?int $forgetMax, bool $preview, int $maxOccurrence, ?string $lock): array
+    private function frozen(Connection $session, string $action, BulkSource $source, ?int $forgetMax, bool $preview, int $maxOccurrence, ?LockedChunks $chunks): array
     {
-        $members = new BulkMembers($session, $source, $maxOccurrence, $lock);
+        $members = new BulkMembers($session, $source, $maxOccurrence, $chunks);
         $sourceCap = $this->sourceCap($source);
         $cap = $forgetMax === null ? $sourceCap : min($sourceCap, $forgetMax);
         $budget = $this->budget();
