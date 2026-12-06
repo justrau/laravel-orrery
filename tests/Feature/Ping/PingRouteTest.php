@@ -545,6 +545,48 @@ final class PingRouteTest extends PingTestCase
     }
 
     /**
+     * ORRERY_PING_LONG_WAITS through the shipped config file's env() line. Laravel's env() maps only true, false,
+     * empty and null, so the file must pass the other words on to Ping as they are.
+     *
+     * Rejects: a config line that casts the value with (bool), so "off", "no" and "0" turn the check on; a Ping that
+     * reads only a real boolean, so "on" and "yes" leave it off.
+     */
+    public function test_the_long_waits_variable_accepts_on_and_off_words(): void
+    {
+        $this->overLimit();
+        $this->measured();
+        $name = 'ORRERY_PING_LONG_WAITS';
+        $saved = [getenv($name), $_ENV[$name] ?? null, $_SERVER[$name] ?? null];
+        $cases = ['off' => false, 'no' => false, 'false' => false, '0' => false, '' => false, 'on' => true, 'yes' => true, 'true' => true, '1' => true];
+
+        try {
+            foreach ($cases as $value => $on) {
+                $value = (string) $value;
+                putenv("{$name}={$value}");
+                $_ENV[$name] = $value;
+                $_SERVER[$name] = $value;
+                /** @var array{ping: array{long_waits: mixed}} $shipped */
+                $shipped = require dirname(__DIR__, 3).'/config/orrery.php';
+                $this->app['config']->set('orrery.ping.long_waits', $shipped['ping']['long_waits']);
+
+                $checks = $this->ping()->json('checks');
+
+                self::assertIsArray($checks);
+                self::assertSame($on, array_key_exists('long_waits', $checks), "{$name}={$value}");
+            }
+        } finally {
+            putenv($saved[0] === false ? $name : "{$name}={$saved[0]}");
+            foreach (['_ENV', '_SERVER'] as $i => $global) {
+                if ($saved[$i + 1] === null) {
+                    unset($GLOBALS[$global][$name]);
+                } else {
+                    $GLOBALS[$global][$name] = $saved[$i + 1];
+                }
+            }
+        }
+    }
+
+    /**
      * Rejects: a body that carries the token, a job value or a configuration secret.
      */
     public function test_the_body_carries_no_secret(): void
