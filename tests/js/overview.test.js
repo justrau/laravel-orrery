@@ -904,10 +904,10 @@ test('overviewTiles sums the ready jobs, at least when a backlog is unknown', ()
     const rows = [{length: 4, oldest_age: 30}, {length: 0, oldest_age: null}, {length: '6', oldest_age: '75.5'}];
 
     const known = tileOf(overviewTiles({workload: rows}), 'ready');
-    assert.deepEqual([known.value, known.atLeast, known.unknown], [10, false, false]);
+    assert.deepEqual([known.value, known.atLeast, known.unknown], ['10', false, false]);
 
     const some = tileOf(overviewTiles({workload: [...rows, {length: null, oldest_age: null, backlog_unknown: true}]}), 'ready');
-    assert.deepEqual([some.value, some.atLeast, some.unknown], [10, true, false]);
+    assert.deepEqual([some.value, some.atLeast, some.unknown], ['10', true, false]);
 
     const none = tileOf(overviewTiles({workload: [{length: null, backlog_unknown: true}]}), 'ready');
     assert.equal(none.unknown, true);
@@ -916,7 +916,7 @@ test('overviewTiles sums the ready jobs, at least when a backlog is unknown', ()
     assert.equal(zeroKnown.unknown, true);
 
     const empty = tileOf(overviewTiles({workload: []}), 'ready');
-    assert.deepEqual([empty.value, empty.unknown], [0, false]);
+    assert.deepEqual([empty.value, empty.unknown], ['0', false]);
 });
 
 // Rejects: the sum of the ages, the first row's age, and an unknown age left out without "at least".
@@ -975,7 +975,7 @@ test('overviewTiles leaves definitely paused queues out of the longest wait', ()
 
     const tile = tileOf(overviewTiles({workload: [paused, running]}), 'wait');
     assert.deepEqual([tile.value, tile.atLeast], ['20s', false]);
-    assert.equal(tileOf(overviewTiles({workload: [paused, running]}), 'ready').value, 7);
+    assert.equal(tileOf(overviewTiles({workload: [paused, running]}), 'ready').value, '7');
 
     const unknown = {length: 5, oldest_age: 900, pauses: [], paused_unknown: true};
     assert.equal(tileOf(overviewTiles({workload: [unknown, running]}), 'wait').value, '15m');
@@ -984,4 +984,29 @@ test('overviewTiles leaves definitely paused queues out of the longest wait', ()
     assert.equal(tileOf(overviewTiles({workload: [possible, running]}), 'wait').value, '10m');
 
     assert.equal(tileOf(overviewTiles({workload: [paused]}), 'wait').value, '0s');
+});
+
+// Rejects: "123,456" ready jobs (it overflows a tile) and a lower bound rounded up ("124k").
+test('overviewTiles shows the ready jobs compact, a lower bound rounded down', () => {
+    const exact = tileOf(overviewTiles({workload: [{length: 123456}, {length: 600}]}), 'ready');
+    assert.deepEqual([exact.value, exact.atLeast], ['124k', false]);
+
+    const lower = tileOf(overviewTiles({workload: [{length: 123456}, {length: 600}, {length: null, backlog_unknown: true}]}), 'ready');
+    assert.equal(tileText(lower), '≥ 124k');
+
+    const floor = tileOf(overviewTiles({workload: [{length: 123999}, {length: null, backlog_unknown: true}]}), 'ready');
+    assert.equal(tileText(floor), '≥ 123k');
+});
+
+// Rejects: seconds kept from 10 minutes on ("24m 35s" overflows at 768 px), and seconds dropped below 10 minutes.
+test('overviewTiles drops the seconds of a wait from 10 minutes on', () => {
+    const wait = age => tileOf(overviewTiles({workload: [{length: 1, oldest_age: age}]}), 'wait').value;
+
+    assert.equal(wait(581), '9m 41s');
+    assert.equal(wait(599.9), '9m 59s');
+    assert.equal(wait(600), '10m');
+    assert.equal(wait(605), '10m');
+    assert.equal(wait(1475), '24m');
+    assert.equal(wait(7535), '2h 5m');
+    assert.equal(wait(0), '0s');
 });

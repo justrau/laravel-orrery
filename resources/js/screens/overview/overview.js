@@ -551,15 +551,27 @@ function workloadTotals(workload) {
     return {ready, wait};
 }
 
+/** From this wait on, the wait tile drops the seconds. */
+const WAIT_SECONDS_SHOWN_BELOW = 600;
+
+/**
+ * A wait for a tile, on one line: "9m 41s" below 10 minutes, then whole
+ * minutes ("24m", "2h 5m"), so "≥ 24m" fits a tile at 768 px.
+ */
+function waitText(seconds) {
+    return formatDurationShort(seconds < WAIT_SECONDS_SHOWN_BELOW ? seconds : Math.floor(seconds / 60) * 60);
+}
+
 /**
  * The headline tiles of the Overview (StatTiles): { tiles, stale }.
  *
  * - Completed and Failed, last hour: the totals of the Overview's
  *   throughput read (60 minutes), "at least" when a minute is unknown,
- *   compact ("123k", a lower bound rounded down), so a large total fits.
+ *   compact ("123k", a lower bound rounded down), so a large total fits;
+ *   so is Jobs ready.
  *   The failed value is coloured only when it is known to be above 0.
  * - Jobs ready: the sum of the workload rows' `length`; Longest wait: the
- *   largest `oldest_age` (workloadTotals()), as "16m 41s".
+ *   largest `oldest_age` (workloadTotals()), as waitText().
  * - Workers: the shell's live worker rows.
  *
  * A part that has not answered, or whose first read failed, is unknown
@@ -576,12 +588,11 @@ export function overviewTiles({workload = null, workers = null, throughput = nul
 
     failed.tone = !failed.unknown && failed.value > 0 ? 'danger' : null;
 
-    [completed, failed].forEach(tile => {
+    [completed, failed, ready].forEach(tile => {
         if (!tile.unknown) tile.value = formatCompactCount(tile.value, {down: tile.atLeast});
     });
 
-    // The compact form ("16m 41s") fits a tile down to 640 px; the long one wraps.
-    if (!wait.unknown) wait.value = formatDurationShort(wait.value);
+    if (!wait.unknown) wait.value = waitText(wait.value);
 
     return {
         tiles: [completed, failed, ready, wait, totalTile('workers', 'Workers', count)],
