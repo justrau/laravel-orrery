@@ -28,6 +28,18 @@ final class WriterConfigTest extends TestCase
     }
 
     /**
+     * Rejects: a guard that checks that the `read` key exists instead of
+     * `isset()`: a config like `'read' => env('DB_READ_HOST') ? [...] : null`
+     * gives Laravel a single connection on the top-level host.
+     */
+    public function test_a_null_read_block_keeps_the_top_level_host(): void
+    {
+        $writer = PackageSession::writerConfigOf(['driver' => 'mysql', 'host' => 'a', 'read' => null, 'write' => ['host' => 'b']]);
+
+        self::assertSame('a', $writer['host']);
+    }
+
+    /**
      * Rejects: merging `write` without a `read` block, so the package reaches
      * another server than the application.
      */
