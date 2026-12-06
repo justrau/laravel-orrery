@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Justrau\Orrery\Tests\Controller;
 
 use Justrau\Orrery\Database\Schema\PackageSchema;
+use Justrau\Orrery\Database\Schema\SchemaStatus;
 use Justrau\Orrery\Runtime\Degradation;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Storage\PostgresSession;
 use Justrau\Orrery\Tests\Controller\Fakes\User;
 use Justrau\Orrery\Tests\ControllerTest;
 use Justrau\Orrery\Tests\Support\FreshSchema;
@@ -216,6 +218,51 @@ final class HealthSchemaTest extends ControllerTest
                 $this->restoreMirror();
                 $this->app->forgetInstance(Watcher::class);
             }
+        }
+    }
+
+    /**
+     * Rejects: on a pooled Postgres mirror, a missing marker table whose read
+     * error (PooledRelationUnresolved: the relation does not resolve, before
+     * any SQL is sent) is rethrown instead of read as "no marker", so
+     * `schema` is null (unknown) instead of INSTALL_HINT on a database
+     * without package tables, or UPGRADE_HINT with package tables but no
+     * marker table. Each case opens a new session (as a new process does),
+     * so no relation map from before the drop names the marker table.
+     */
+    #[FreshSchema]
+    public function test_a_pooled_mirror_without_a_marker_table_gives_the_install_or_upgrade_hint(): void
+    {
+        if ($this->testEnvironment()->driver !== 'pgsql') {
+            self::markTestSkipped('This test needs a pooled Postgres mirror, and this run uses '.$this->testEnvironment()->driver.'.');
+        }
+
+        $schema = $this->mirror()->getSchemaBuilder();
+        // Pooled mode supports only the server's default search path (the pooled harness leaves the key out).
+        $key = 'database.connections.'.$this->testEnvironment()->mirrorConnectionName();
+        $this->app['config']->set($key, array_diff_key((array) $this->app['config']->get($key), ['search_path' => true]));
+        $this->app['config']->set('orrery.sessions.pooled', true);
+
+        try {
+            PackageSchema::drop($schema);
+            PackageSession::releaseAll();
+            $sessions = $this->app->make(PackageSession::class);
+            $mirror = $sessions->mirror();
+            self::assertTrue($mirror instanceof PostgresSession && $mirror->isPooled(), 'The control: the mirror session is pooled.');
+
+            $install = ['installed' => null, 'expected' => PackageSchema::VERSION, 'hint' => PackageSchema::INSTALL_HINT];
+            self::assertSame($install, SchemaStatus::read($sessions));
+            PackageSession::releaseAll();
+            self::assertSame($install, $this->schema());
+
+            PackageSchema::create($schema, ['orrery_jobs']);
+            PackageSession::releaseAll();
+            self::assertSame(['installed' => null, 'expected' => PackageSchema::VERSION, 'hint' => PackageSchema::UPGRADE_HINT], $this->schema(), 'Package tables without a marker table predate the marker.');
+        } finally {
+            PackageSession::releaseAll();
+            PackageSchema::drop($schema);
+            PackageSchema::create($schema);
+            PackageSchema::mark($this->mirror());
         }
     }
 

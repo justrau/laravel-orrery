@@ -14,6 +14,7 @@ use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\ConnectionName;
 use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Storage\PooledRelationUnresolved;
 use Justrau\Orrery\Storage\SiblingFileUnavailable;
 use RuntimeException;
 use stdClass;
@@ -1243,12 +1244,16 @@ final class PackageSchema
 
     /**
      * The installed version of a session: null when the marker table or its
-     * row is missing.
+     * row is missing. On a pooled Postgres session a missing marker table
+     * fails before any SQL is sent (PooledRelationUnresolved), so no
+     * transaction is aborted.
      */
     public static function installedVersion(Connection $session): ?int
     {
         try {
             $version = $session->table(self::MARKER)->where('id', 1)->value('version');
+        } catch (PooledRelationUnresolved) {
+            return null;
         } catch (Throwable $error) {
             if (self::isMissingTable($error)) {
                 return null;
