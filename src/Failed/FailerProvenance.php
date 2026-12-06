@@ -38,6 +38,21 @@ final class FailerProvenance
 
         $expected = new CapturingUuidFailedJobProvider($app->make('db'), $failed['database'] ?? null, $failed['table']);
 
-        return (array) $failer === (array) $expected;
+        return self::sameProperties((array) $failer, (array) $expected);
+    }
+
+    /**
+     * Whether two (array) casts hold the same properties with identical values
+     * (objects by identity). The plain array parameters keep PHPStan 2.4
+     * from judging the comparison by its inferred shape of the casts: it
+     * lists each inherited property twice and then wrongly reports the
+     * comparison as always false.
+     *
+     * @param  array<array-key, mixed>  $actual
+     * @param  array<array-key, mixed>  $expected
+     */
+    private static function sameProperties(array $actual, array $expected): bool
+    {
+        return $actual === $expected;
     }
 }
