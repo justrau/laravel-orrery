@@ -79,10 +79,18 @@ class SignalState
 
     /**
      * The margin after the longest retry_after in a terminate's lifetime: a
-     * worker reads the signals only between jobs, and Laravel gives a job
-     * that runs longer than its retry_after to another worker.
+     * worker reads the signals only between jobs, and with Laravel's
+     * documented setup (--timeout below retry_after) a job ends within its
+     * connection's retry_after.
      */
     public const TERMINATE_RETRY_AFTER_MARGIN_SECONDS = 300;
+
+    /**
+     * The longest lifetime of a terminate signal, in seconds: 7 days. A huge
+     * retry_after (PHP_INT_MAX) would otherwise give a lifetime that is no
+     * integer and an expiry that no dateTime column holds.
+     */
+    public const TERMINATE_MAX_LIFETIME_SECONDS = 604800;
 
     /**
      * How long ago by the local clock a terminate row must have expired
@@ -350,18 +358,24 @@ class SignalState
     /**
      * The lifetime of a terminate signal, in seconds: at least $ttlMinutes,
      * and at least the longest retry_after of the configured `database`
-     * queue connections plus TERMINATE_RETRY_AFTER_MARGIN_SECONDS. A worker
-     * reads the signals only between jobs, so the signal must outlive the
-     * longest job that a worker can be running when it is issued; a job that
-     * runs longer than its connection's retry_after is reserved again by
-     * Laravel, which makes that the bound.
+     * queue connections plus TERMINATE_RETRY_AFTER_MARGIN_SECONDS, at most
+     * TERMINATE_MAX_LIFETIME_SECONDS. A worker reads the signals only between
+     * jobs, so the signal outlives every job that ends within its
+     * connection's retry_after (Laravel's documented setup keeps --timeout
+     * below retry_after). A job that runs past retry_after can still miss
+     * it: Laravel gives the job to another worker, but the first run ends
+     * only at the job's $timeout or the worker's --timeout.
      */
     public static function terminateLifetimeSeconds(int $ttlMinutes = self::TERMINATE_TTL_MINUTES): int
     {
         $leases = Container::getInstance()->make(WorkerLiveness::class)->leases();
-        $longest = $leases === [] ? 0 : max($leases) + self::TERMINATE_RETRY_AFTER_MARGIN_SECONDS;
+        $longest = $leases === [] ? 0 : max($leases);
+        // Compared before the addition: a retry_after near PHP_INT_MAX would overflow to a float.
+        $fromLeases = $longest > self::TERMINATE_MAX_LIFETIME_SECONDS - self::TERMINATE_RETRY_AFTER_MARGIN_SECONDS
+            ? self::TERMINATE_MAX_LIFETIME_SECONDS
+            : $longest + self::TERMINATE_RETRY_AFTER_MARGIN_SECONDS;
 
-        return max($ttlMinutes * 60, $longest);
+        return min(self::TERMINATE_MAX_LIFETIME_SECONDS, max($ttlMinutes * 60, $fromLeases));
     }
 
     /**

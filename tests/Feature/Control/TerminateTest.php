@@ -297,13 +297,14 @@ final class TerminateTest extends TestCase
     }
 
     /**
-     * Rejects: a fixed 30-minute lifetime (a worker in a job of 45 minutes reads the signal only after it expired and keeps running old code), a lifetime from the shortest retry_after instead of the longest, and one that ignores the margin after retry_after.
+     * Rejects: a fixed 30-minute lifetime (a worker in a job of 45 minutes reads the signal only after it expired and keeps running old code), a lifetime from the shortest retry_after instead of the longest, one taken only from the default connection, and one that ignores the margin after retry_after.
      * Still passes: a lifetime that also counts the retry_after of a connection that is not a `database` queue connection (only longer, never shorter).
      */
     public function test_a_terminate_lives_as_long_as_the_longest_retry_after(): void
     {
-        $this->app['config']->set('queue.connections.database.retry_after', 3600);
-        $this->app['config']->set('queue.connections.short', ['driver' => 'database', 'table' => 'jobs', 'queue' => 'default', 'retry_after' => 30]);
+        // The default connection has the shortest retry_after; another database connection has the longest.
+        $this->app['config']->set('queue.connections.database.retry_after', 30);
+        $this->app['config']->set('queue.connections.long', ['driver' => 'database', 'table' => 'jobs', 'queue' => 'default', 'retry_after' => 3600]);
         $mirror = $this->app->make(PackageSession::class)->mirror();
         $issuedAt = DatabaseClock::now($mirror);
 
@@ -340,6 +341,25 @@ final class TerminateTest extends TestCase
         $expires = Signal::query()->value('expires_at');
         self::assertInstanceOf(\DateTimeInterface::class, $expires);
         self::assertEqualsWithDelta($issuedAt + SignalState::TERMINATE_TTL_MINUTES * 60, $expires->getTimestamp(), 5, 'a short retry_after shortened the 30-minute lifetime');
+    }
+
+    /**
+     * Rejects: a lifetime without a cap (a retry_after of PHP_INT_MAX plus the margin is a float, so the int return throws and every terminate fails; a far-future expiry does not fit a dateTime column), and a cap that a least lifetime above 7 days passes.
+     * Still passes: a cap of another constant of 7 days (the test names the value, not the constant).
+     */
+    public function test_a_huge_retry_after_gives_a_lifetime_of_seven_days(): void
+    {
+        $this->app['config']->set('queue.connections.long', ['driver' => 'database', 'table' => 'jobs', 'queue' => 'default', 'retry_after' => PHP_INT_MAX]);
+        $issuedAt = DatabaseClock::now($this->app->make(PackageSession::class)->mirror());
+
+        (new SignalState)->terminate('global', '');
+
+        $expires = Signal::query()->value('expires_at');
+        self::assertInstanceOf(\DateTimeInterface::class, $expires);
+        self::assertEqualsWithDelta($issuedAt + 7 * 86400, $expires->getTimestamp(), 5, 'a huge retry_after did not give the 7-day cap');
+
+        // The cap also bounds a least lifetime longer than 7 days.
+        self::assertSame(7 * 86400, SignalState::terminateLifetimeSeconds(8 * 24 * 60), 'a least lifetime of 8 days passed the 7-day cap');
     }
 
     /**
