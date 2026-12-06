@@ -52,9 +52,7 @@ use Justrau\Orrery\Storage\PackageSession;
  * ran out ends on a later tick. Then the failure-spike check
  * (FailureSpikes, watched, SPIKE_OPERATION) runs in the same share.
  *
- * Unknown rows never alert (WaitTime::undecided(): an unknown backlog, or
- * a known backlog whose estimated wait is unknown while its oldest age is
- * below the threshold). After the readable rows, the
+ * Unknown rows never alert. After the readable rows, the
  * phase throws MeasurementIncomplete with the connections of the unknown
  * rows, so the tick records the phase as failed; also when the budget ran
  * out before every alert was sent, so the unknown targets are still named.
@@ -115,16 +113,11 @@ final class LongWaitPhase implements RunsPastDeadline
         $files = $container->make(HostFiles::class);
 
         foreach ($rows as $row) {
-            // An unknown backlog, or a known backlog whose wait is unknown below the threshold.
-            if (! WaitTime::undecided($row)) {
-                continue;
-            }
-
             // D18: a queue on an application SQLite file without automatic
             // reads is unknown by design, not an incomplete measurement.
-            if ($files->allowsReads($sessions->databaseConnectionFor($row['connection']))) {
+            if ($row['backlog_unknown'] && $files->allowsReads($sessions->databaseConnectionFor($row['connection']))) {
                 $unknown[$row['connection']] = true;
-            } else {
+            } elseif ($row['backlog_unknown']) {
                 $unmeasured[] = ['connection' => $row['connection'], 'queue' => $row['queue']];
             }
         }

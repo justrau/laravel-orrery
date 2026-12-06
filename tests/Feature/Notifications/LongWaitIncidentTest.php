@@ -17,10 +17,11 @@ use Justrau\Orrery\Events\LongWaitRecovered;
 use Justrau\Orrery\Listeners\SendNotification;
 use Justrau\Orrery\Listeners\SendRecoveredNotification;
 use Justrau\Orrery\Maintenance\TickBudget;
+use Justrau\Orrery\Maintenance\TickOutcome;
 use Justrau\Orrery\Monitoring\LongWaitIncidents;
 use Justrau\Orrery\Monitoring\LongWaitMeasured;
-use Justrau\Orrery\Monitoring\MeasurementIncomplete;
 use Justrau\Orrery\Monitoring\Phases\LongWaitPhase;
+use Justrau\Orrery\Monitoring\Ping;
 use Justrau\Orrery\Notifications\LongWaitRecovered as LongWaitRecoveredMessage;
 use Justrau\Orrery\Runtime\Degradation;
 use Justrau\Orrery\Runtime\Watcher;
@@ -253,13 +254,15 @@ final class LongWaitIncidentTest extends TestCase
      * queue's wait is unknown while its oldest job is young.
      *
      * Rejects: a phase that ends the incident and dispatches LongWaitRecovered
-     * after three such minutes, records the run as complete (the ping would
-     * trust the incidents), or does not fail the run (MeasurementIncomplete).
-     * The last part proves that the same minutes end the incident once the
-     * workers are known again.
+     * after three such minutes, a ping that reads the open incident as ok,
+     * and a phase that fails the run (MeasurementIncomplete) for a known
+     * backlog: a queue without a recent runtime is common and is not a failed
+     * measurement. The last part proves that the same minutes end the
+     * incident once the workers are known again.
      */
-    public function test_an_unknown_wait_keeps_the_incident_open_and_the_measurement_incomplete(): void
+    public function test_an_unknown_wait_keeps_the_incident_open_without_failing_the_run(): void
     {
+        $this->app['config']->set('orrery.ping.long_waits', true);
         $this->useChannels([]);
         Carbon::setTestNow(Carbon::createFromTimestamp(self::START, 'UTC'));
         $this->seedCompletion('queue', 'database:default', 1000.0);
@@ -273,7 +276,7 @@ final class LongWaitIncidentTest extends TestCase
             foreach ([60, 120, 180, 240] as $offset) {
                 $this->drain('default');
                 $this->waitingJob('default', self::START + $offset - 5);
-                self::assertSame(['database'], $this->failedTickAt(self::START + $offset));
+                $this->tickAt(self::START + $offset);
             }
         } finally {
             Watcher::failOperationsForTesting([]);
@@ -281,7 +284,8 @@ final class LongWaitIncidentTest extends TestCase
 
         self::assertSame([], $this->recovered->getArrayCopy());
         self::assertSame(0, $this->incident('database', 'default')['quiet'] ?? null);
-        self::assertFalse($this->app->make(LongWaitMeasured::class)->read()['complete'] ?? null);
+        self::assertTrue($this->app->make(LongWaitMeasured::class)->read()['complete'] ?? null);
+        self::assertSame(['ok' => false, 'reason' => 'over_limit', 'queues' => [['connection' => 'database', 'queue' => 'default']]], $this->pingLongWaits());
 
         foreach ([300, 360, 420] as $offset) {
             $this->drain('default');
@@ -290,7 +294,7 @@ final class LongWaitIncidentTest extends TestCase
         }
 
         self::assertCount(1, $this->recovered, 'a known wait of 1 s is quiet');
-        self::assertTrue($this->app->make(LongWaitMeasured::class)->read()['complete'] ?? null);
+        self::assertSame(['ok' => true], $this->pingLongWaits());
     }
 
     /**
@@ -315,17 +319,19 @@ final class LongWaitIncidentTest extends TestCase
     }
 
     /**
-     * Rejects: an unknown wait on a queue whose check is off (threshold 0)
-     * that makes the run incomplete: there is nothing to decide.
+     * Rejects: an unknown wait on a queue whose check was turned off
+     * (threshold 0) that keeps its open incident for ever: there is nothing
+     * to decide, so the minutes are quiet.
      */
-    public function test_an_unknown_wait_on_a_queue_without_a_threshold_is_complete(): void
+    public function test_an_unknown_wait_without_a_threshold_ends_the_incident(): void
     {
-        $this->app['config']->set('orrery.waits', ['*' => 60, 'database:default' => 0]);
-        $this->waitingJob('default', self::START - 5);
+        $incidents = $this->app->make(LongWaitIncidents::class);
+        $incidents->advance([$this->row(over: true)], self::START);
+        $off = ['threshold' => 0] + $this->row(over: false, waitUnknown: true);
 
-        $this->tickAt(self::START);
-
-        self::assertTrue($this->app->make(LongWaitMeasured::class)->read()['complete'] ?? null);
+        self::assertSame([], $incidents->advance([$off], self::START + 60));
+        self::assertSame([], $incidents->advance([$off], self::START + 120));
+        self::assertCount(1, $incidents->advance([$off], self::START + 180));
     }
 
     /**
@@ -526,19 +532,17 @@ final class LongWaitIncidentTest extends TestCase
     }
 
     /**
-     * A tick whose phase must fail with MeasurementIncomplete; returns its targets.
+     * The long_waits check of the monitoring ping, with a tick that just finished.
      *
-     * @return list<string>
+     * @return array<string, mixed>
      */
-    private function failedTickAt(int $at): array
+    private function pingLongWaits(): array
     {
-        try {
-            $this->tickAt($at);
-        } catch (MeasurementIncomplete $error) {
-            return $error->targets;
-        }
+        $now = Clock::now();
+        $this->mirror()->table('orrery_settings')->updateOrInsert(['key' => 'observer_tick_at'], ['value' => Clock::toDecimal($now - 10)]);
+        $this->mirror()->table('orrery_settings')->updateOrInsert(['key' => TickOutcome::KEY], ['value' => (string) json_encode(['started_at' => $now - 15, 'finished_at' => $now - 10, 'failed' => [], 'skip_streaks' => (object) []], JSON_PRESERVE_ZERO_FRACTION)]);
 
-        self::fail('The phase must throw MeasurementIncomplete.');
+        return (array) ($this->app->make(Ping::class)->run()['checks']['long_waits'] ?? []);
     }
 
     private function waitingJob(string $queue, int $availableAt): void

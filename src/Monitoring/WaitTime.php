@@ -697,7 +697,9 @@ final class WaitTime
      * while its oldest age stays below a threshold that is not 0. A row
      * that reaches its threshold is known; a queue without a threshold has
      * nothing to decide. The long-wait incidents count such a row as no
-     * quiet minute, and LongWaitPhase as an incomplete measurement.
+     * quiet minute (LongWaitIncidents::advance()). Only `backlog_unknown`
+     * makes LongWaitPhase's run incomplete: a queue with no recent runtime
+     * is common and is not a failed measurement.
      *
      * @param  array{oldest_age: ?float, wait: ?int, threshold: int, backlog_unknown: bool}  $row
      */
