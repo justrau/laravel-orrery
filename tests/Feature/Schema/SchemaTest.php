@@ -345,9 +345,10 @@ final class SchemaTest extends TestCase
     }
 
     /**
-     * orrery_jobs.connection, orrery_jobs.queue and orrery_settings.key
-     * compare byte for byte on every engine: the
-     * retention partitions, their cursors and the overrides key on them.
+     * orrery_jobs.connection, orrery_jobs.queue, orrery_settings.key and
+     * orrery_signals.scope_value compare byte for byte on every engine: the
+     * retention partitions, their cursors and the overrides key on them, and
+     * the workers compare signal scopes with `===` (SignalScopeExactTest).
      *
      * Rejects: a MySQL or MariaDB column with a case-insensitive or PAD
      * SPACE collation (utf8mb4_unicode_ci, or utf8mb4_bin, which still
@@ -372,7 +373,7 @@ final class SchemaTest extends TestCase
             // utf8mb4_bin only on a MySQL server without utf8mb4_0900_bin (before 8.0.17): exact through the residual filters.
             $this->assertContains($expected, ['utf8mb4_0900_bin', 'utf8mb4_nopad_bin', 'utf8mb4_bin']);
 
-            foreach ([['orrery_jobs', 'connection'], ['orrery_jobs', 'queue'], ['orrery_settings', 'key']] as [$table, $column]) {
+            foreach ([['orrery_jobs', 'connection'], ['orrery_jobs', 'queue'], ['orrery_settings', 'key'], ['orrery_signals', 'scope_value']] as [$table, $column]) {
                 $row = (array) $mirror->selectOne('select collation_name as c from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?', [$mirror->getTablePrefix().$table, $column]);
                 $this->assertSame($expected, $row['c'] ?? $row['C'] ?? null, "{$table}.{$column}");
             }

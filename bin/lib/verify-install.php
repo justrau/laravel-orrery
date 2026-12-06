@@ -399,7 +399,7 @@ final class Plan
         $lines[] = '  php artisan orrery:resolve --all';
         $lines[] = '  '.$removal['reset'];
         $lines[] = '  l13-latest: '.$removal['index_reset'].', and delete it';
-        $lines[] = '  delete the published migration, the provider, config/orrery.php and the sibling files';
+        $lines[] = '  delete the published migrations (create and upgrade), the provider, config/orrery.php and the sibling files';
         $lines[] = '  '.$removal['remove'];
         $lines[] = 'After: no package row in migrations, the jobs index gone, php artisan list and php artisan migrate:fresh exit 0';
 
@@ -1241,9 +1241,9 @@ final class Runner
             }
         }
 
-        $this->step($id, 'removal 4-6: delete the migration, the provider, the config and the sibling');
+        $this->step($id, 'removal 4-6: delete the migrations, the provider, the config and the sibling');
 
-        foreach (glob($dir.'/database/migrations/*_create_orrery_tables.php') ?: [] as $file) {
+        foreach ([...glob($dir.'/database/migrations/*_create_orrery_tables.php') ?: [], ...glob($dir.'/database/migrations/*_upgrade_orrery_schema_to_v*.php') ?: []] as $file) {
             unlink($file);
         }
 
@@ -1255,7 +1255,7 @@ final class Runner
             @unlink($dir.'/database/database.orrery.sqlite'.$suffix);
         }
 
-        $rows = $this->query($dir.'/database/database.sqlite', "select count(*) from migrations where migration like '%create_orrery_tables' or migration like '%orrery_jobs_index'");
+        $rows = $this->query($dir.'/database/database.sqlite', "select count(*) from migrations where migration like '%create_orrery_tables' or migration like '%upgrade_orrery_schema_to_v%' or migration like '%orrery_jobs_index'");
 
         if ($rows !== 0) {
             throw new VerifyFailure("{$id}: {$rows} package rows are left in the migrations table");
