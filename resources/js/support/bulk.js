@@ -10,7 +10,7 @@
  * never 0.
  */
 
-import {formatCount, formatLocal} from './time.js';
+import {formatCount, formatDayClock, formatLocal} from './time.js';
 import {codeText, outcomeLabel} from './wording.js';
 
 /** The outcomes of a bulk item, in the order of the totals. */
@@ -636,7 +636,7 @@ export function runRecordRows(record) {
     const claimed = number(value.claimed);
 
     rows.push(
-        {label: 'Claimed', value: claimed === null ? 'unknown' : formatCount(claimed)},
+        {label: 'Members claimed', value: claimed === null ? 'unknown' : formatCount(claimed)},
         {label: 'Counted pages', value: lines.counters},
         {label: lines.operationsTitle, value: lines.operations},
     );
@@ -651,6 +651,62 @@ export function runRecordFailure(error) {
     if (status === 404) return {gone: true, text: 'This run\'s record is no longer kept.'};
 
     return {gone: false, text: 'The run record could not be read.'};
+}
+
+/*
+ * The Job detail's read-only run panel: `{open, ref, state, view, readAt, failure}`,
+ * state `idle`, `loading`, `ready` or `failed`. The last view of a run (with the
+ * time it was read) stays while the panel is closed, read again or a read fails,
+ * so the rows do not jump; only a gone record (404) or another run drops it.
+ */
+
+/** The closed panel, with no run's view kept. */
+export function closedRunPanel() {
+    return {open: false, ref: null, state: 'idle', view: null, readAt: null, failure: null};
+}
+
+/** The panel opened for $ref: it reads the record and keeps the last view only when it is of the same run. */
+export function runPanelOpened(panel, ref) {
+    const same = panel.ref === ref;
+
+    return {open: true, ref, state: 'loading', view: same ? panel.view : null, readAt: same ? panel.readAt : null, failure: null};
+}
+
+/** The panel after the record was read at $readAt (epoch seconds). */
+export function runPanelRead(panel, record, readAt) {
+    return {...panel, state: 'ready', view: runRecordRows(record), readAt, failure: null};
+}
+
+/** The panel after a failed read: a gone record drops the view; another failure keeps it, now stale. */
+export function runPanelFailed(panel, error) {
+    const failure = runRecordFailure(error);
+
+    return failure.gone ? {...panel, state: 'failed', view: null, readAt: null, failure} : {...panel, state: 'failed', failure};
+}
+
+/** The closed panel, keeping the last view of its run for the next opening. */
+export function runPanelClosed(panel) {
+    return {...panel, open: false, state: 'idle', failure: null};
+}
+
+/** The panel when the job's operation names $ref: the same panel, or a closed one with no view when another run (or none) holds the job. */
+export function runPanelForRef(panel, ref) {
+    return panel.ref !== null && panel.ref !== ref ? closedRunPanel() : panel;
+}
+
+/**
+ * The caption line under the kept rows (`{text, retry}`): empty for a fresh
+ * view, "Reading again…" while the kept rows are read again, and the time of
+ * the kept rows with Try again after a failed read.
+ */
+export function runPanelCaption(panel, now) {
+    if (!panel.view) return {text: '', retry: false};
+
+    if (panel.state === 'loading') return {text: 'Reading again…', retry: false};
+
+    if (panel.state === 'failed') return {text: `Could not be read again; these are the values of ${formatDayClock(panel.readAt, now)}.`, retry: true};
+
+    return {text: '', retry: false};
 }
 
 /**

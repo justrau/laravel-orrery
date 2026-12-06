@@ -4,7 +4,7 @@
     import Notice from '../../components/ui/Notice.vue';
     import {BACKGROUND_HANDLES} from '../../shell/poll.js';
     import {requestLiveRefresh, setToolbar} from '../../shell/store.js';
-    import {runRecordBody, runRecordFailure, runRecordRows} from '../../support/bulk.js';
+    import {closedRunPanel, runPanelCaption, runPanelClosed, runPanelFailed, runPanelForRef, runPanelOpened, runPanelRead, runRecordBody} from '../../support/bulk.js';
     import {formatDayClock, formatLocal, nowSeconds} from '../../support/time.js';
     import {
         actionsFor,
@@ -57,11 +57,6 @@
 
     /** A write's answer is read inline: these statuses and failures never raise the global alert (a 403 does). */
     const WRITE_HANDLES = [404, 409, 422, 500, 502, 503, 504, 'timeout', 'network', 'aborted'];
-
-    /** The closed bulk run panel of the operation (read-only), with no run's view kept. */
-    function closedBulkRun() {
-        return {open: false, ref: null, state: 'idle', view: null, failure: null};
-    }
 
     function emptyHistory() {
         return {page: null, cycle: null, cursors: [], loading: false, error: false};
@@ -121,7 +116,7 @@
                 busy: false,
                 outcome: null,
                 copied: null,
-                bulkRun: closedBulkRun(),
+                bulkRun: closedRunPanel(),
             };
         },
 
@@ -175,6 +170,11 @@
 
             actions() {
                 return actionsFor(this.detail, this.canOperate);
+            },
+
+            /** The caption line under the run panel's kept rows (support/bulk.js runPanelCaption()). */
+            bulkRunCaption() {
+                return runPanelCaption(this.bulkRun, this.now);
             },
 
             operation() {
@@ -275,9 +275,11 @@
 
             /** Another run (or none) holds the job: the run panel closes and drops the view of the old run. */
             'operation.bulkRef'(ref) {
-                if (this.bulkRun.ref !== null && this.bulkRun.ref !== ref) {
+                const panel = runPanelForRef(this.bulkRun, ref);
+
+                if (panel !== this.bulkRun) {
                     this.startRequest('bulkRun');
-                    this.bulkRun = closedBulkRun();
+                    this.bulkRun = panel;
                 }
             },
 
@@ -312,7 +314,7 @@
                 Object.assign(this, {
                     detail: null, lastKnown: null, loading: true, failure: null, stale: false, gone: false, redaction: null,
                     selectedCycle: null, dataTab: 'command', exceptionExpanded: false, history: emptyHistory(),
-                    cycleHistory: {}, entry: null, outcome: null, busy: false, bulkRun: closedBulkRun(),
+                    cycleHistory: {}, entry: null, outcome: null, busy: false, bulkRun: closedRunPanel(),
                 });
                 this.sheet.open = false;
             },
@@ -338,12 +340,13 @@
             /** Closes the panel; the last view of its run is kept for the next opening. */
             closeBulkRun() {
                 this.startRequest('bulkRun');
-                this.bulkRun = {...this.bulkRun, open: false, state: 'idle', failure: null};
+                this.bulkRun = runPanelClosed(this.bulkRun);
             },
 
             /**
-             * `GET /api/bulk/{ref}`: a 404 says the record is gone (and drops the kept view); another failure offers Try again.
-             * A body that is not the record of this ref is a failed read. 401 and 403 follow the shell.
+             * `GET /api/bulk/{ref}`: a 404 says the record is gone (and drops the kept view); another failure keeps the
+             * kept rows, marked stale, and offers Try again. A body that is not the record of this ref is a failed read.
+             * 401 and 403 follow the shell. The panel rules are in support/bulk.js (runPanel*()).
              */
             loadBulkRun() {
                 const ref = this.operation.bulkRef;
@@ -352,9 +355,7 @@
 
                 const sequence = this.startRequest('bulkRun');
 
-                const view = this.bulkRun.ref === ref ? this.bulkRun.view : null;
-
-                this.bulkRun = {open: true, ref, state: 'loading', view, failure: null};
+                this.bulkRun = runPanelOpened(this.bulkRun, ref);
 
                 return this.$http.get(this.api(`/api/bulk/${encodeURIComponent(ref)}`), {handles: BACKGROUND_HANDLES})
                     .then(response => {
@@ -362,20 +363,12 @@
 
                         const record = runRecordBody(response.data, ref);
 
-                        if (record === null) {
-                            this.bulkRun = {...this.bulkRun, state: 'failed', failure: runRecordFailure(null)};
-
-                            return;
-                        }
-
-                        this.bulkRun = {...this.bulkRun, state: 'ready', view: runRecordRows(record)};
+                        this.bulkRun = record === null ? runPanelFailed(this.bulkRun, null) : runPanelRead(this.bulkRun, record, nowSeconds());
                     })
                     .catch(error => {
                         if (!this.isCurrentRequest('bulkRun', sequence)) return;
 
-                        const failure = runRecordFailure(error);
-
-                        this.bulkRun = {...this.bulkRun, state: 'failed', failure, view: failure.gone ? null : this.bulkRun.view};
+                        this.bulkRun = runPanelFailed(this.bulkRun, error);
                     });
             },
 
@@ -869,15 +862,16 @@
                                 <button type="button" class="o-jd__link-button" aria-controls="o-jd-bulk-run" :aria-expanded="bulkRun.open ? 'true' : 'false'" @click="toggleBulkRun">{{ bulkRun.open ? 'Hide run' : 'Show run' }}</button>
                             </div>
                             <div v-if="operation.bulkRef" id="o-jd-bulk-run" class="o-jd__bulk-run" :hidden="!bulkRun.open" :aria-busy="bulkRun.state === 'loading' ? 'true' : 'false'" aria-live="polite">
-                                <template v-if="bulkRun.state === 'failed'">
-                                    <div class="o-jd__muted o-jd__caption">{{ bulkRun.failure.text }}</div>
-                                    <button v-if="!bulkRun.failure.gone" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button>
-                                </template>
-                                <template v-else-if="bulkRun.view">
+                                <template v-if="bulkRun.view">
                                     <dl class="o-jd__op-facts">
                                         <div v-for="row in bulkRun.view.rows" :key="row.label" class="o-jd__op-fact"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
                                     </dl>
                                     <div v-if="bulkRun.view.note" class="o-jd__muted o-jd__caption">{{ bulkRun.view.note }}</div>
+                                    <div class="o-jd__bulk-caption o-jd__muted o-jd__caption">{{ bulkRunCaption.text }} <button v-if="bulkRunCaption.retry" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button></div>
+                                </template>
+                                <template v-else-if="bulkRun.state === 'failed'">
+                                    <div class="o-jd__muted o-jd__caption">{{ bulkRun.failure.text }}</div>
+                                    <button v-if="!bulkRun.failure.gone" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button>
                                 </template>
                                 <div v-else class="o-jd__muted o-jd__caption">Reading the run record…</div>
                             </div>
@@ -1153,15 +1147,16 @@
                         <button type="button" class="o-jd__link-button" aria-controls="o-jd-bulk-run" :aria-expanded="bulkRun.open ? 'true' : 'false'" @click="toggleBulkRun">{{ bulkRun.open ? 'Hide run' : 'Show run' }}</button>
                     </div>
                     <div v-if="operation.bulkRef" id="o-jd-bulk-run" class="o-jd__bulk-run" :hidden="!bulkRun.open" :aria-busy="bulkRun.state === 'loading' ? 'true' : 'false'" aria-live="polite">
-                        <template v-if="bulkRun.state === 'failed'">
-                            <div class="o-jd__muted o-jd__caption">{{ bulkRun.failure.text }}</div>
-                            <button v-if="!bulkRun.failure.gone" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button>
-                        </template>
-                        <template v-else-if="bulkRun.view">
+                        <template v-if="bulkRun.view">
                             <dl class="o-jd__op-facts">
                                 <div v-for="row in bulkRun.view.rows" :key="row.label" class="o-jd__op-fact"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
                             </dl>
                             <div v-if="bulkRun.view.note" class="o-jd__muted o-jd__caption">{{ bulkRun.view.note }}</div>
+                            <div class="o-jd__bulk-caption o-jd__muted o-jd__caption">{{ bulkRunCaption.text }} <button v-if="bulkRunCaption.retry" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button></div>
+                        </template>
+                        <template v-else-if="bulkRun.state === 'failed'">
+                            <div class="o-jd__muted o-jd__caption">{{ bulkRun.failure.text }}</div>
+                            <button v-if="!bulkRun.failure.gone" type="button" class="o-jd__link-button" @click="loadBulkRun">Try again</button>
                         </template>
                         <div v-else class="o-jd__muted o-jd__caption">Reading the run record…</div>
                     </div>
@@ -1544,12 +1539,17 @@
     .o-jd__bulk-run[hidden] { display: none; }
     .o-jd__bulk-run > .o-jd__op-facts { align-self: stretch; }
     /*
-     * The height of a retry run's record in each layout (measured on the Workbench run of step 16c),
-     * reserved in every state, so loading, a failed read and the record do not move the panel below.
+     * The caption line under the kept rows keeps the height of its longest text (stale, with Try again) in each
+     * layout, so its text changes in place. The panel reserves the height of a common record in each layout: the
+     * rows of a forget run (with its confirmed total; measured on the Workbench run of step 16c at 1440, 820 and
+     * 400 px), the gap and the caption line. So loading, a failed read and a read again do not move the panel
+     * below. The retention note, a long source or a narrower phone can still make the record taller.
      */
-    .o-jd--wide .o-jd__bulk-run { min-height: 224px; }
-    .o-jd--narrow .o-jd__bulk-run { min-height: 176px; }
-    .o-jd--phone .o-jd__bulk-run { min-height: 224px; }
+    .o-jd--wide .o-jd__bulk-caption, .o-jd--phone .o-jd__bulk-caption { align-self: stretch; min-height: 34px; }
+    .o-jd--narrow .o-jd__bulk-caption { align-self: stretch; min-height: 18px; }
+    .o-jd--wide .o-jd__bulk-run { min-height: 284px; }
+    .o-jd--narrow .o-jd__bulk-run { min-height: 220px; }
+    .o-jd--phone .o-jd__bulk-run { min-height: 284px; }
 
     /* Active rows */
     .o-jd__active {
