@@ -10,7 +10,7 @@ import {broaderCauses, causesText, continueWarning, isRecordFailed, pauseCommand
 import {queuePath} from '../../support/redirects.js';
 import {readStored, removeStored, writeStored} from '../../support/storage.js';
 import {slotStarts, slotValue} from '../../support/series.js';
-import {formatCount, formatDayMinuteZoned, formatDuration, formatDurationShort, formatHourMinuteZoned, formatLimit, formatTimeRangeZoned, nowSeconds, relativeTime, toSeconds} from '../../support/time.js';
+import {formatCompactCount, formatCount, formatDayMinuteZoned, formatDuration, formatDurationShort, formatHourMinuteZoned, formatLimit, formatTimeRangeZoned, nowSeconds, relativeTime, toSeconds} from '../../support/time.js';
 import {
     groupCountAtLeast,
     groupQueuesText,
@@ -522,38 +522,43 @@ function totalTile(key, label, total) {
 }
 
 /**
- * The waiting jobs and the longest wait of the workload rows: { waiting,
+ * The ready jobs and the longest wait of the workload rows: { ready,
  * wait }, each { count, atLeast } or null. A row with an unknown backlog,
- * or with waiting jobs but no oldest age, is not counted as zero: the value
- * is then "at least". A row with no waiting jobs waits 0 s.
+ * or with ready jobs but no oldest age, is not counted as zero: the value
+ * is then "at least". A row with no ready jobs waits 0 s. A queue with a
+ * definite pause is left out of the wait (its jobs wait on purpose, as in
+ * attentionItems()); an unknown or possible pause still counts.
  */
 function workloadTotals(workload) {
-    if (!Array.isArray(workload)) return {waiting: null, wait: null};
+    if (!Array.isArray(workload)) return {ready: null, wait: null};
 
-    const waiting = {count: 0, atLeast: false};
+    const ready = {count: 0, atLeast: false};
     const wait = {count: 0, atLeast: false};
 
     workload.forEach(row => {
         const length = row && row.backlog_unknown !== true ? num(row.length) : null;
         const age = length !== null && length > 0 ? num(row.oldest_age) : 0;
 
-        if (length === null) waiting.atLeast = true;
-        else waiting.count += length;
+        if (length === null) ready.atLeast = true;
+        else ready.count += length;
+
+        if (pauseState(row).paused) return;
 
         if (length === null || age === null) wait.atLeast = true;
         else wait.count = Math.max(wait.count, age);
     });
 
-    return {waiting, wait};
+    return {ready, wait};
 }
 
 /**
  * The headline tiles of the Overview (StatTiles): { tiles, stale }.
  *
  * - Completed and Failed, last hour: the totals of the Overview's
- *   throughput read (60 minutes), "at least" when a minute is unknown. The
- *   failed value is coloured only when it is known to be above 0.
- * - Jobs waiting: the sum of the workload rows' `length`; Longest wait: the
+ *   throughput read (60 minutes), "at least" when a minute is unknown,
+ *   compact ("123k", a lower bound rounded down), so a large total fits.
+ *   The failed value is coloured only when it is known to be above 0.
+ * - Jobs ready: the sum of the workload rows' `length`; Longest wait: the
  *   largest `oldest_age` (workloadTotals()), as "16m 41s".
  * - Workers: the shell's live worker rows.
  *
@@ -565,17 +570,21 @@ export function overviewTiles({workload = null, workers = null, throughput = nul
     const completed = totalTile('completed', 'Completed, last hour', windowTotal(throughput, 'completed'));
     const failed = totalTile('failed', 'Failed, last hour', windowTotal(throughput, 'failed'));
     const totals = workloadTotals(workload);
-    const waiting = totalTile('waiting', 'Jobs waiting', totals.waiting);
+    const ready = totalTile('ready', 'Jobs ready', totals.ready);
     const wait = totalTile('wait', 'Longest wait', totals.wait);
     const count = Array.isArray(workers) ? {count: workers.length, atLeast: false} : null;
 
     failed.tone = !failed.unknown && failed.value > 0 ? 'danger' : null;
 
+    [completed, failed].forEach(tile => {
+        if (!tile.unknown) tile.value = formatCompactCount(tile.value, {down: tile.atLeast});
+    });
+
     // The compact form ("16m 41s") fits a tile down to 640 px; the long one wraps.
     if (!wait.unknown) wait.value = formatDurationShort(wait.value);
 
     return {
-        tiles: [completed, failed, waiting, wait, totalTile('workers', 'Workers', count)],
+        tiles: [completed, failed, ready, wait, totalTile('workers', 'Workers', count)],
         stale: !!(workloadError || workersError || throughputError),
     };
 }

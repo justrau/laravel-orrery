@@ -827,23 +827,36 @@
         flex-shrink: 0;
     }
 
-    /* At phone width five columns break the values: two per line, the last tile alone takes a whole line. */
-    @media (max-width: 639px) {
-        .o-overview__kpi {
+    /*
+     * A label that wraps never moves its value: the values sit at the foot of
+     * the tiles, on one line, so a new value never changes the row's height.
+     */
+    .o-overview__kpi :deep(.o-stat-tiles__value) {
+        margin-top: auto;
+        white-space: nowrap;
+    }
+
+    /*
+     * Below 768 px five columns are too narrow: two per line, the last tile
+     * alone on its line. Two classes beat StatTiles' own `.o-stat-tiles`
+     * rule, whatever the order of the bundled styles.
+     */
+    @media (max-width: 767px) {
+        .o-overview__kpi.o-stat-tiles {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
         }
 
-        .o-overview__kpi :deep(.o-stat-tiles__tile) {
+        .o-overview__kpi.o-stat-tiles :deep(.o-stat-tiles__tile) {
             border-bottom: 1px solid var(--color-separator);
             border-right: 0;
         }
 
-        .o-overview__kpi :deep(.o-stat-tiles__tile:nth-child(odd)) {
+        .o-overview__kpi.o-stat-tiles :deep(.o-stat-tiles__tile:nth-child(odd)) {
             border-right: 1px solid var(--color-separator);
         }
 
-        .o-overview__kpi :deep(.o-stat-tiles__tile:last-child) {
+        .o-overview__kpi.o-stat-tiles :deep(.o-stat-tiles__tile:last-child) {
             border-bottom: 0;
             border-right: 0;
             grid-column: 1 / -1;
