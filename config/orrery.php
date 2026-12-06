@@ -73,7 +73,8 @@ return [
     // busy_timeout and no EXCLUSIVE locking mode; else those values are
     // unknown. Set false when the application switches a file to EXCLUSIVE
     // locking at runtime. The package never writes to such a file
-    // automatically (only an operator's retry, forget, clear or reconcile).
+    // automatically (only an operator's retry, forget, bulk run, clear,
+    // resolve, delete of a waiting job, run now or batch cancel).
     'sqlite_automatic_access' => env('ORRERY_SQLITE_AUTOMATIC_ACCESS', true),
 
     // The watcher: a dependency error of the session of the
