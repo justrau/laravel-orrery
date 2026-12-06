@@ -18,6 +18,8 @@ use Justrau\Orrery\Database\Models\Signal;
 use Justrau\Orrery\DatabaseQueue;
 use Justrau\Orrery\Runtime\ProcessContext;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\DatabaseClock;
+use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Tests\Feature\Jobs\BasicJob;
 use Justrau\Orrery\Tests\Feature\Workers\WorkerFixtures;
 use Justrau\Orrery\Tests\Support\Barrier;
@@ -300,9 +302,10 @@ final class TerminateTest extends TestCase
      */
     public function test_a_terminate_refreshes_its_scope_with_one_upsert(): void
     {
-        $issuedAt = Clock::now();
-        $this->signal('queue', 'database:emails', $issuedAt - 7200, Carbon::now()->subHour());
-        $this->signal('global', '', $issuedAt - 7200, Carbon::now()->subHour());
+        // Every time in the database clock's domain: a database container's clock may drift from the host.
+        $issuedAt = DatabaseClock::now($this->app->make(PackageSession::class)->mirror());
+        $this->signal('queue', 'database:emails', $issuedAt - 7200, SignalState::dateTime($issuedAt - 3600));
+        $this->signal('global', '', $issuedAt - 7200, SignalState::dateTime($issuedAt - 3600));
 
         $statements = [];
         $this->app['events']->listen(QueryExecuted::class, static function (QueryExecuted $event) use (&$statements): void {
@@ -320,7 +323,7 @@ final class TerminateTest extends TestCase
         self::assertCount(1, $rows, 'the refresh added a second row of the scope');
         self::assertGreaterThan($issuedAt - 60, $rows[0]->issued_at, 'the refresh kept the old issue time');
         self::assertInstanceOf(\DateTimeInterface::class, $rows[0]->expires_at);
-        self::assertGreaterThan(Carbon::now()->addMinutes(29)->getTimestamp(), $rows[0]->expires_at->getTimestamp(), 'the refresh kept the old expiry');
+        self::assertGreaterThan($issuedAt + 29 * 60, $rows[0]->expires_at->getTimestamp(), 'the refresh kept the old expiry');
         self::assertSame('cli', $rows[0]->issued_by);
 
         // Another scope's row stays as it was.
