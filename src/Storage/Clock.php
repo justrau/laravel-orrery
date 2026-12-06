@@ -36,6 +36,8 @@ final class Clock
 
     /**
      * Epoch seconds with microseconds.
+     *
+     * @phpstan-impure
      */
     public static function now(): float
     {
@@ -44,6 +46,8 @@ final class Clock
 
     /**
      * Seconds from an arbitrary fixed point, for durations in one process.
+     *
+     * @phpstan-impure
      */
     public static function monotonic(): float
     {
