@@ -57,6 +57,34 @@ final class InstallRetentionReportTest extends TestCase
     }
 
     /**
+     * Rejects: an install that reports the fence retention as the retention of finished operations (the tick
+     * trims those by orrery.operations.retention_days), that swaps the two keys, or that reads a key with
+     * another rule than the tick's (a 0 or a fraction the tick keeps, shown as the default).
+     * Still passes: an install that shows a non-numeric value as the default of 30 without a warning.
+     */
+    public function test_install_reports_the_fence_and_the_operation_retention_separately(): void
+    {
+        $this->app['config']->set('orrery.retry.fence_retention_days', 30);
+        $this->app['config']->set('orrery.operations.retention_days', 7);
+
+        self::assertSame(0, Artisan::call('orrery:install'));
+        $output = (string) preg_replace('/\s+/', ' ', Artisan::output());
+
+        self::assertMatchesRegularExpression('/Fence rows are kept \.* 30 days/', $output);
+        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept \.* 7 days/', $output);
+        self::assertStringNotContainsString('Fence rows and finished operations', $output);
+
+        $this->app['config']->set('orrery.retry.fence_retention_days', 0);
+        $this->app['config']->set('orrery.operations.retention_days', 1.5);
+
+        self::assertSame(0, Artisan::call('orrery:install'));
+        $output = (string) preg_replace('/\s+/', ' ', Artisan::output());
+
+        self::assertMatchesRegularExpression('/Fence rows are kept \.* 0 days/', $output);
+        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept \.* 1\.5 days/', $output);
+    }
+
+    /**
      * Rejects: an install that does not report invalid worker pools with their field, that fails on them (they
      * are a warning, as the retention policy), or that prints a pools line when none are declared.
      */

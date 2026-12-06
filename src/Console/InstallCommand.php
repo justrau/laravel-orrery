@@ -17,6 +17,7 @@ use Justrau\Orrery\Http\Controllers\PingController;
 use Justrau\Orrery\Maintenance\RetentionPolicy;
 use Justrau\Orrery\Retry\Fence;
 use Justrau\Orrery\Retry\FenceTargets;
+use Justrau\Orrery\Retry\Phases\OperationRetentionPhase;
 use Justrau\Orrery\Storage\HostFiles;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Workers\Pools;
@@ -212,7 +213,8 @@ class InstallCommand extends Command
     {
         /** @var Repository $config */
         $config = $this->laravel->make('config');
-        $retention = self::positive($config->get('orrery.retry.fence_retention_days'), 30);
+        $fenceDays = OperationRetentionPhase::retentionDays($config, 'orrery.retry.fence_retention_days');
+        $operationDays = OperationRetentionPhase::retentionDays($config, 'orrery.operations.retention_days');
         $timeout = self::positive($config->get('orrery.retry.publish_timeout'), 60);
 
         try {
@@ -234,7 +236,9 @@ class InstallCommand extends Command
             $this->components->bulletList($missing);
         }
 
-        $this->components->twoColumnDetail('Fence rows and finished operations are kept', "{$retention} days");
+        // Each from its own key, read as the tick's OperationRetentionPhase reads it.
+        $this->components->twoColumnDetail('Fence rows are kept', $fenceDays.' days');
+        $this->components->twoColumnDetail('Finished operations and bulk runs are kept', $operationDays.' days');
         $this->components->twoColumnDetail('A package publication times out after', "{$timeout} seconds");
     }
 
