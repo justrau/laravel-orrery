@@ -127,7 +127,8 @@ class RetryCommand extends Command
 
         try {
             // No preview: it is job data, and an invalid redaction configuration must not stop the command.
-            $freeze = $runs->freeze(BulkRun::RETRY, $this->source(), false);
+            // No limit on the whole count: a command has no PHP time limit.
+            $freeze = $runs->freeze(BulkRun::RETRY, $this->source(), null, false);
         } catch (BulkRefusal $refusal) {
             $this->components->error($refusal->error.': '.$refusal->getMessage());
 

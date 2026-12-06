@@ -106,6 +106,9 @@ final class BulkRun
     /** In a freeze, after the read of MAX(occurrence_id) and before the member reads. */
     public const AFTER_MAX_OCCURRENCE = 'bulk.after_max_occurrence';
 
+    /** The longest member count of a freeze request, below PHP's usual 30 s execution limit. */
+    public const REQUEST_COUNT_SECONDS = 20.0;
+
     /** Between two members of a page (a test holds a page here). */
     public const BETWEEN_MEMBERS = 'bulk.between_members';
 
@@ -165,13 +168,15 @@ final class BulkRun
     }
 
     /**
-     * The freeze answer (POST /api/bulk/freeze).
+     * The freeze answer (POST /api/bulk/freeze). $countSeconds bounds the
+     * whole member count on MySQL and MariaDB (REQUEST_COUNT_SECONDS for a
+     * request; null for a command, which has no PHP time limit).
      *
      * @return array{frozen: array<string, mixed>, held: array{count: int, at_least: bool}, preview: list<array<string, mixed>>}
      *
      * @throws BulkRefusal
      */
-    public function freeze(mixed $action, mixed $source, bool $preview = true): array
+    public function freeze(mixed $action, mixed $source, ?float $countSeconds, bool $preview = true): array
     {
         $action = self::action($action);
         $source = BulkSource::from($source);
@@ -183,14 +188,14 @@ final class BulkRun
             $forgetMax = $this->assertForgetAllowed();
         }
 
-        return $this->sessions->bounded($mirror, function (Connection $session) use ($action, $source, $forgetMax, $preview): array {
+        return $this->sessions->bounded($mirror, function (Connection $session) use ($action, $source, $countSeconds, $forgetMax, $preview): array {
             // D-5: the global bound, read before any member read; never derived from the members.
             $maxOccurrence = (int) $session->table(JobStore::TABLE)->max('occurrence_id');
             Hooks::reach(self::AFTER_MAX_OCCURRENCE);
 
             // The count window: the member reads see every failure whose occurrence id (a history id) is at or
             // below the bound, also one that was still being written when the bound was read.
-            return $this->committed->run($session, History::TABLE, fn (?LockedChunks $chunks): array => $this->frozen($session, $action, $source, $forgetMax, $preview, $maxOccurrence, $chunks));
+            return $this->committed->run($session, History::TABLE, $countSeconds, fn (?LockedChunks $chunks): array => $this->frozen($session, $action, $source, $forgetMax, $preview, $maxOccurrence, $chunks));
         });
     }
 

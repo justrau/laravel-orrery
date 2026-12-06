@@ -174,7 +174,8 @@ final class ForgetAllRecords
                 return $query;
             };
 
-            $count = $this->committed->run($session, $allocating, static fn (?LockedChunks $chunks): int => $chunks === null
+            // A command: no limit on the whole count (no PHP time limit; the count is uncapped).
+            $count = $this->committed->run($session, $allocating, null, static fn (?LockedChunks $chunks): int => $chunks === null
                 ? $scope()->count()
                 : self::lockedCount($chunks, $scope, ! $records instanceof SqlFailedRecords));
 

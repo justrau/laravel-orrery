@@ -40,7 +40,8 @@ use Throwable;
  * reported through the watcher without a job value. A freeze also answers
  * 503 `read_failed` when its count could not see every member below its
  * bound (Storage\CommittedReadFailed: rows of the selection stayed locked
- * for 5 s), with that message.
+ * for 5 s, or the count took longer than BulkRun::REQUEST_COUNT_SECONDS),
+ * with that message.
  */
 class BulkController extends Controller
 {
@@ -51,7 +52,7 @@ class BulkController extends Controller
         return $this->answer('http:bulk_freeze', function () use ($request, $runs): array {
             $body = self::body($request);
 
-            return $runs->freeze($body['action'] ?? null, $body['source'] ?? null);
+            return $runs->freeze($body['action'] ?? null, $body['source'] ?? null, BulkRun::REQUEST_COUNT_SECONDS);
         });
     }
 

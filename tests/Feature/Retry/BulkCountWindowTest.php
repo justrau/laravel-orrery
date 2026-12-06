@@ -8,6 +8,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Testing\TestResponse;
 use Justrau\Orrery\Failures\GroupKey;
+use Justrau\Orrery\Http\Bulk\BulkMembers;
 use Justrau\Orrery\Http\Bulk\BulkRun;
 use Justrau\Orrery\Http\Lists\CappedCount;
 use Justrau\Orrery\Orrery;
@@ -108,7 +109,7 @@ final class BulkCountWindowTest extends RetryTestCase
         $runs = $this->app->make(BulkRun::class);
 
         try {
-            $frozen = $this->recorded(static fn (): array => $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], false));
+            $frozen = $this->recorded(static fn (): array => $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], null, false));
         } finally {
             $this->commitFailure();
         }
@@ -178,7 +179,7 @@ final class BulkCountWindowTest extends RetryTestCase
         $runs = $this->app->make(BulkRun::class);
 
         try {
-            $frozen = $this->recorded(static fn (): array => $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], false));
+            $frozen = $this->recorded(static fn (): array => $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], null, false));
         } finally {
             $this->commitFailure();
         }
@@ -203,7 +204,7 @@ final class BulkCountWindowTest extends RetryTestCase
         $this->slowChunks(0.5);
         $this->seedFailures(50, ['queue' => 'race'], Clock::now() - 3600);
 
-        $frozen = $this->app->make(BulkRun::class)->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], false);
+        $frozen = $this->app->make(BulkRun::class)->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], null, false);
 
         self::assertSame(['count' => 50, 'at_least' => false], $frozen['frozen']['total']);
     }
@@ -234,7 +235,7 @@ final class BulkCountWindowTest extends RetryTestCase
         $runs = $this->app->make(BulkRun::class);
 
         try {
-            $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], false);
+            $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], null, false);
         } finally {
             $this->commitFailure();
         }
@@ -265,6 +266,64 @@ final class BulkCountWindowTest extends RetryTestCase
     }
 
     /**
+     * Rejects, on MySQL and MariaDB: a whole-count limit on a command. `orrery:retry --all` has no PHP time
+     * limit; its count moves the clock 10 s per chunk, past the 20 s of a request, and still succeeds.
+     * Would still pass: a command limit above 40 s (the count reads four chunks).
+     */
+    public function test_the_retry_command_counts_past_the_request_limit(): void
+    {
+        if (! $this->locks()) {
+            self::markTestSkipped('Only MySQL and MariaDB count in chunks.');
+        }
+
+        $this->slowChunks(10);
+        $this->seedFailures(6, ['queue' => 'race'], Clock::now() - 3600);
+
+        $this->artisan('orrery:retry', ['--all' => true, '--connection' => 'database', '--queue' => 'race', '--force' => true])
+            ->assertExitCode(0);
+
+        self::assertSame(0, $this->mirror()->table('orrery_jobs')->where('status', 'failed')->count(), 'every counted failure is retried');
+    }
+
+    /**
+     * Rejects: a residual count (a class source: one scan) that reads `retrying` and `failed` side by side. The
+     * retrying rows are dense and newer, so the scan reads the failed range (two rows) before the retrying range
+     * reaches the oldest row; a retry of that row aborts there (retrying to failed, keys kept), and that count
+     * sees it in neither range. With one scan per status, `retrying` first, the abort comes between them and the
+     * row is counted. The run acts only on failed members: total minus held must cover them.
+     * Would still pass: a count that reads the ranges side by side but counts a row twice anyway.
+     */
+    public function test_a_retry_aborted_during_a_residual_count_is_counted(): void
+    {
+        // A scan budget of 30: chunks of 10 rows when two ranges share a scan, 15 for one range.
+        $this->app['config']->set('orrery.dashboard.search_candidates', 30);
+        $at = Clock::now() - 3600;
+        $operation = '0000000000000000000000000000abce';
+        [$aborted] = $this->seedFailures(1, ['status' => 'retrying', 'operation_id' => $operation], $at);
+        $failed = $this->seedFailures(2, [], $at + 50);
+        $this->seedFailures(12, ['status' => 'retrying', 'operation_id' => $operation], $at + 100);
+        $mirror = $this->mirror();
+        $fetches = 0;
+        $this->onHook(static function (string $point) use ($mirror, $aborted, &$fetches): void {
+            static $done = false;
+            $fetches += $point === BulkMembers::FETCH ? 1 : 0;
+
+            // The third read (one scan: the second chunk of the retrying range), or between the two scans.
+            if (! $done && ($fetches === 3 || $point === CappedCount::NEXT_RANGE)) {
+                $done = true;
+                $mirror->table('orrery_jobs')->where('uuid', $aborted)->update(['status' => 'failed', 'operation_id' => null]);
+            }
+        });
+        $runs = $this->app->make(BulkRun::class);
+
+        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'class' => self::CLASS_NAME], null, false);
+        $acted = $this->runToEnd($runs, $frozen['frozen']['token']);
+
+        self::assertSame($this->sorted([...$failed, $aborted]), $this->sorted($acted), 'the run retries the aborted row too');
+        self::assertGreaterThanOrEqual(count($acted), $frozen['frozen']['total']['count'] - $frozen['held']['count'], 'the count includes every row the run acts on');
+    }
+
+    /**
      * Rejects: a count that reads the `failed` range before the `retrying` one. A retry aborts between the two
      * ranges (RetryFinalizer: retrying to failed, keys kept), so that count sees the row in neither range, and
      * the run then retries it uncounted. Read retrying first, the row is counted (twice: a harmless over-count).
@@ -287,7 +346,7 @@ final class BulkCountWindowTest extends RetryTestCase
         });
         $runs = $this->app->make(BulkRun::class);
 
-        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list'], false);
+        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list'], null, false);
         $acted = [];
         $after = null;
 
@@ -348,6 +407,29 @@ final class BulkCountWindowTest extends RetryTestCase
         $this->artisan('orrery:retry', ['--all' => true, '--connection' => 'database', '--queue' => 'race', '--force' => true])
             ->expectsOutputToContain('stayed locked')
             ->assertExitCode(1);
+    }
+
+    /**
+     * The accepted member ids of a run to its end, in-process (as the command runs it).
+     *
+     * @return list<string>
+     */
+    private function runToEnd(BulkRun $runs, string $token): array
+    {
+        $acted = [];
+        $after = null;
+
+        for ($page = 0; $page < 10; $page++) {
+            $result = $runs->run($token, $after, null, 'cli', 'cli');
+            $acted = [...$acted, ...array_column(array_filter($result['results'], static fn (array $item): bool => $item['outcome'] === BulkRun::ACCEPTED), 'id')];
+            $after = $result['next_after'];
+
+            if ($result['done']) {
+                break;
+            }
+        }
+
+        return array_map('strval', $acted);
     }
 
     /**

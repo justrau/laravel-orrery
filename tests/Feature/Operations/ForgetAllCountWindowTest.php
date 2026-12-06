@@ -13,6 +13,7 @@ use Justrau\Orrery\Retry\ForgetAllRecords;
 use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\CommittedReads;
+use Justrau\Orrery\Storage\LockedChunks;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Tests\Support\FreshSchema;
 use Justrau\Orrery\Tests\Support\TestEnvironment;
@@ -117,6 +118,31 @@ final class ForgetAllCountWindowTest extends TestCase
         }
 
         $this->assertEngineReads();
+    }
+
+    /**
+     * Rejects, on MySQL and MariaDB: a whole-count limit on `orrery:forget --all` (no PHP time limit, an uncapped
+     * count). The count of six records in chunks of two moves the clock 10 s per chunk, past the 20 s of a
+     * request, and still counts them all.
+     * Would still pass: a limit above 40 s (the count reads four chunks).
+     */
+    public function test_forget_all_counts_past_the_request_limit(): void
+    {
+        if (! in_array($this->testEnvironment()->driver, ['mysql', 'mariadb'], true)) {
+            self::markTestSkipped('Only MySQL and MariaDB count in chunks.');
+        }
+
+        for ($index = 0; $index < 6; $index++) {
+            $this->providerOnly();
+        }
+
+        Hooks::$callback = static function (string $point): void {
+            if ($point === LockedChunks::CHUNK) {
+                Clock::advanceMonotonicForTesting(10);
+            }
+        };
+
+        self::assertSame(6, $this->preview()['count']);
     }
 
     /**

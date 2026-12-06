@@ -14,7 +14,8 @@ use Justrau\Orrery\Runtime\Hooks;
  * (error 3572 on MySQL, 1205 on MariaDB) is rolled back and read again, the
  * same chunk only, after 2 to 20 ms. The deadline (5 s) bounds the
  * conflicts of one chunk: it starts at that chunk's first conflict. The
- * whole count fails after CommittedReads::COUNT_SECONDS (20 s). So
+ * whole count fails after the caller's limit, when it gives one (the HTTP
+ * freeze: BulkRun::REQUEST_COUNT_SECONDS). So
  * the run holds the shared locks of one chunk at a time, for that one read,
  * and PHP holds the rows of one chunk.
  */
@@ -35,6 +36,7 @@ final class LockedChunks
     /**
      * @param  string  $clause  the locking clause of the engine
      * @param  float  $started  Clock::monotonic() at the start of the count
+     * @param  float|null  $limit  the longest count in seconds, all chunks (null: none)
      * @param  int  $rows  the most rows of one read (ROWS; fewer only in tests)
      */
     public function __construct(
@@ -42,6 +44,7 @@ final class LockedChunks
         private readonly PackageTransaction $transactions,
         public readonly string $clause,
         private readonly float $started,
+        private readonly ?float $limit,
         public readonly int $rows = self::ROWS,
     ) {}
 
@@ -64,8 +67,8 @@ final class LockedChunks
         for ($try = 0; ; $try++) {
             Hooks::reach(self::CHUNK);
 
-            if (Clock::monotonic() - $this->started >= CommittedReads::COUNT_SECONDS) {
-                throw CommittedReadFailed::tooLong();
+            if ($this->limit !== null && Clock::monotonic() - $this->started >= $this->limit) {
+                throw CommittedReadFailed::tooLong($this->limit);
             }
 
             try {

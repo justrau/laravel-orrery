@@ -50,6 +50,9 @@ final class BulkMembers
 {
     public const STATUSES = ['failed', 'retrying'];
 
+    /** Before each read of member rows (a test changes rows between two reads here). */
+    public const FETCH = 'bulk_members.fetch';
+
     /** The columns of a scan and of the re-read of a member. */
     public const COLUMNS = [
         'id', 'uuid', 'status', 'occurrence_id', 'connection', 'queue', 'name', 'batch_id', 'failure_key',
@@ -153,21 +156,35 @@ final class BulkMembers
             $position = $after !== null && $after->segment === $segment ? [$after->order, $after->id] : null;
 
             if ($this->residual()) {
-                $scan = $this->scan($segment, $position, $budget, $statuses);
+                // One scan per status, `retrying` first (a scan of both reads them side by side, so the failed
+                // range could pass a row's key before the retrying range reaches it); they share the budget.
                 $matched = 0;
+                $left = $budget;
+                $scanLimited = false;
 
-                while (($item = $scan->next()) !== null) {
-                    if ($this->accepts($item)) {
-                        $matched++;
+                foreach ($statuses as $index => $status) {
+                    if ($index > 0) {
+                        Hooks::reach(CappedCount::NEXT_RANGE);
+                    }
 
-                        if ($matched > $cap) {
-                            break;
+                    $scan = $this->scan($segment, $position, $left, [$status]);
+
+                    while ($matched <= $cap && ($item = $scan->next()) !== null) {
+                        if ($this->accepts($item)) {
+                            $matched++;
                         }
+                    }
+
+                    $left -= $scan->examined;
+                    $scanLimited = $scanLimited || $scan->limited;
+
+                    if ($matched > $cap) {
+                        break;
                     }
                 }
 
-                $part = CappedCount::capped($matched, $cap, $scan->limited);
-                $limited = $limited || $scan->limited;
+                $part = CappedCount::capped($matched, $cap, $scanLimited);
+                $limited = $limited || $scanLimited;
             } elseif ($this->chunks !== null) {
                 $part = $this->chunkedCount($this->chunks, $this->ranges($segment, $statuses), $position, $cap);
             } else {
@@ -371,6 +388,7 @@ final class BulkMembers
             return $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get($columns)->all();
         };
 
+        Hooks::reach(self::FETCH);
         // A freeze on MySQL and MariaDB: this chunk is one locking read of its own (Storage\LockedChunks).
         $rows = $this->chunks === null ? $read(null) : $this->chunks->read($read);
         $items = [];

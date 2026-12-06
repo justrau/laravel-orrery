@@ -51,8 +51,9 @@ use stdClass;
  * another run's claims, a clear) stay for DEADLINE_SECONDS, the read fails
  * with CommittedReadFailed: the caller acts on nothing. On MySQL and MariaDB
  * the deadline is per chunk, from its first conflict, and the whole count
- * (all its chunks) fails after COUNT_SECONDS, below PHP's usual execution
- * limit; the callers' caps bound how many rows it reads.
+ * (all its chunks) fails after the caller's limit (a request: below PHP's
+ * usual execution limit; a command: none); the callers' caps bound how
+ * many rows it reads.
  */
 final class CommittedReads
 {
@@ -61,9 +62,6 @@ final class CommittedReads
 
     /** The longest wait for the writers (MySQL and MariaDB: for the conflicts of one chunk). */
     public const DEADLINE_SECONDS = 5;
-
-    /** The longest count (MySQL and MariaDB: all its chunks), below PHP's usual 30 s execution limit. */
-    public const COUNT_SECONDS = 20;
 
     /** The pauses between two tries, in milliseconds (the last one repeats). */
     private const PAUSES_MS = [2, 5, 10, 20];
@@ -83,7 +81,9 @@ final class CommittedReads
      * was read before this call. $allocating is the table whose inserts
      * allocate the ids (Postgres waits for its writers). $read gets the
      * LockedChunks through which it reads the bounded rows (MySQL and
-     * MariaDB), else null: it then reads them plainly.
+     * MariaDB), else null: it then reads them plainly. $limitSeconds bounds
+     * the whole count on MySQL and MariaDB (null: no bound but the caps and
+     * the conflict deadline of each chunk).
      *
      * @template T
      *
@@ -92,7 +92,7 @@ final class CommittedReads
      *
      * @throws CommittedReadFailed
      */
-    public function run(Connection $session, string $allocating, Closure $read): mixed
+    public function run(Connection $session, string $allocating, ?float $limitSeconds, Closure $read): mixed
     {
         return match ($session->getDriverName()) {
             'pgsql' => $this->afterWriters($session, $allocating, $read),
@@ -101,6 +101,7 @@ final class CommittedReads
                 $this->transactions,
                 $session instanceof MySqlConnection && $session->isMaria() ? 'lock in share mode nowait' : 'for share nowait',
                 Clock::monotonic(),
+                $limitSeconds,
                 $this->chunkRowsForTesting ?? LockedChunks::ROWS,
             )),
             default => $read(null),
