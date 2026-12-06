@@ -3,7 +3,7 @@
     import {filtersFromQuery} from '../support/lists.js';
     import {pauseLabel, pauseNotes} from '../support/pause.js';
     import {formatCompactCount, formatCount, formatDuration, formatDurationShort} from '../support/time.js';
-    import {queuePath} from '../support/redirects.js';
+    import {queuePath, routeQueue} from '../support/redirects.js';
     import {attentionBadge, attentionTitle, batchesCount, degradationTitle, jobNavItems} from './data.js';
 
     /**
@@ -137,10 +137,15 @@
                 return item.match(this.$route);
             },
 
+            /** The Queues list without a selected queue (the query form of a queue is on the same route). */
+            queueListActive() {
+                return this.$route.name === 'queues' && routeQueue(this.$route).queue === null;
+            },
+
             queueActive(queue) {
-                return this.$route.name === 'queue'
-                    && this.$route.params.connection === queue.connection
-                    && this.$route.params.queue === queue.queue;
+                const selected = routeQueue(this.$route);
+
+                return selected.connection === queue.connection && selected.queue === queue.queue;
             },
 
             queueTo(queue) {
@@ -224,16 +229,17 @@
             </router-link>
 
             <div v-if="!queueGroups.length" class="o-nav-section o-nav-section--split">
-                <router-link to="/queues" class="o-nav-section__link" :class="{'o-nav-section__link--active': $route.name === 'queues'}">Queues</router-link>
+                <router-link to="/queues" class="o-nav-section__link" :class="{'o-nav-section__link--active': queueListActive()}">Queues</router-link>
             </div>
             <template v-for="(group, index) in queueGroups" :key="group.key">
                 <div class="o-nav-section o-nav-section--split" data-queue-group>
-                    <router-link to="/queues" class="o-nav-section__link" :class="{'o-nav-section__link--active': $route.name === 'queues'}"
+                    <router-link to="/queues" class="o-nav-section__link" :class="{'o-nav-section__link--active': queueListActive()}"
                                  :title="group.heading">{{ group.heading }}</router-link>
                     <span v-if="index === 0" class="o-nav-section__aside">ready</span>
                 </div>
                 <router-link v-for="queue in group.queues" :key="queue.key" :to="queueTo(queue)" class="o-nav-item"
-                             :class="{'o-nav-item--active': queueActive(queue), 'o-nav-item--paused': queue.state === 'paused'}" :title="queueTitle(queue)">
+                             :class="{'o-nav-item--active': queueActive(queue), 'o-nav-item--paused': queue.state === 'paused'}" :title="queueTitle(queue)"
+                             :aria-current="queueActive(queue) ? 'page' : null">
                     <icon name="queue" class="o-nav-item__icon" />
                     <span class="o-nav-item__label">{{ queue.label }}</span>
                     <span v-if="queue.state === 'paused'" class="o-nav-item__state">

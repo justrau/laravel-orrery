@@ -83,8 +83,10 @@
     /**
      * The Queues screen.
      *
-     * - /queues is the list; /queues/:connection/:queue is the list with that
-     *   queue in the inspector. Both routes reuse this one instance: a route
+     * - /queues is the list; /queues/:connection/:queue (or
+     *   /queues?connection=&queue= for a name the path cannot carry,
+     *   redirects.js queuePath()) is the list with that queue in the
+     *   inspector. Both routes reuse this one instance: a route
      *   change cancels a preparation in progress, closes an open sheet, and
      *   loads the failures of the new selection with a new request sequence.
      * - The table rows and the workers come from the shell's `live` data
