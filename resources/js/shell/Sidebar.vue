@@ -3,7 +3,7 @@
     import {filtersFromQuery} from '../support/lists.js';
     import {pauseLabel, pauseNotes} from '../support/pause.js';
     import {formatCompactCount, formatCount, formatDuration, formatDurationShort} from '../support/time.js';
-    import {queuePath} from '../support/redirects.js';
+    import {queuePath, routeQueue} from '../support/redirects.js';
     import {attentionBadge, attentionTitle, batchesCount, degradationTitle, jobNavItems} from './data.js';
 
     /**
@@ -138,9 +138,9 @@
             },
 
             queueActive(queue) {
-                return this.$route.name === 'queue'
-                    && this.$route.params.connection === queue.connection
-                    && this.$route.params.queue === queue.queue;
+                const selected = routeQueue(this.$route);
+
+                return selected.connection === queue.connection && selected.queue === queue.queue;
             },
 
             queueTo(queue) {
