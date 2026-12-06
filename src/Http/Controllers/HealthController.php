@@ -158,7 +158,11 @@ use Throwable;
  * - `ping`: the monitoring ping's configuration (PingController::state()):
  *   `token` `missing`, `too_short` (the route answers 404) or `set`;
  *   `rate_limit` `on`, `off` or null (no route), and `rate_limit_off`
- *   `host_sqlite`, `store_missing` or `store_not_persistent`.
+ *   `host_sqlite`, `store_missing` or `store_not_persistent`;
+ *   `long_waits` `on` or `off` (the ping's `long_waits` check), and
+ *   `long_waits_invalid` true when `ping.long_waits` holds a value the
+ *   package did not understand (the check then stays on; the value is not
+ *   echoed).
  * - `guard_invalid`: whether the guard that Authenticate
  *   asks for its 401 rule (`orrery.guard`; null or '' for the default guard)
  *   cannot be used. True when the value is not a string, has a dot, names no

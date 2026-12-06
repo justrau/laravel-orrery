@@ -19,6 +19,7 @@ use Justrau\Orrery\Monitoring\Phases\SamplesPhase;
 use Justrau\Orrery\Monitoring\Phases\StuckEventsPhase;
 use Justrau\Orrery\Monitoring\Phases\StuckIncidentsPhase;
 use Justrau\Orrery\Monitoring\Phases\StuckNotificationsPhase;
+use Justrau\Orrery\Monitoring\PingLongWaits;
 use Justrau\Orrery\Monitoring\SampleCounts;
 use Justrau\Orrery\Monitoring\Samples;
 use Justrau\Orrery\Monitoring\TickMeasurement;
@@ -78,6 +79,7 @@ final class MonitoringModule implements Module
         Markers::class,
         MonitoringVersion::class,
         MonitoringRepair::class,
+        PingLongWaits::class,
     ];
 
     public function register(Application $app): void
@@ -90,6 +92,7 @@ final class MonitoringModule implements Module
         $app->singleton(Markers::class);
         $app->singleton(MonitoringVersion::class);
         $app->singleton(MonitoringRepair::class);
+        $app->singleton(PingLongWaits::class);
 
         $app->tag([
             MonitoringRepairPhase::class,

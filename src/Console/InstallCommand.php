@@ -357,7 +357,8 @@ class InstallCommand extends Command
      * The monitoring ping: a token that is too short keeps the route off,
      * and a limiter store on a host SQLite file leaves failed token checks
      * unlimited (PingController::state(), also in /api/health). Nothing
-     * when no token is set.
+     * when no token is set. An ORRERY_PING_LONG_WAITS value that is not
+     * understood (the check stays on) gets a warning of its own.
      */
     protected function reportPing(): void
     {
@@ -365,6 +366,10 @@ class InstallCommand extends Command
 
         if ($state['token'] === 'too_short') {
             $this->components->warn('ORRERY_PING_TOKEN is shorter than '.PingController::MIN_TOKEN_LENGTH.' characters: the ping route stays off (404) until you set a longer token.');
+        }
+
+        if ($state['long_waits_invalid']) {
+            $this->components->warn('ORRERY_PING_LONG_WAITS holds a value Orrery does not understand: the long_waits check stays on. Use true, on, yes or 1, or false, off, no or 0.');
         }
 
         $limiter = config('cache.limiter');
