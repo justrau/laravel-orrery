@@ -109,6 +109,47 @@ final class HealthSchemaTest extends ControllerTest
     }
 
     /**
+     * Rejects: with orrery.load_migrations false (ORRERY_LOAD_MIGRATIONS=false), a hint that
+     * says only `php artisan migrate`, which finds the new migration neither loaded nor
+     * published and does nothing; and with it on, a hint that names the publish step.
+     * Still passes: a hint that names the publish step for an unknown word of the key (only
+     * false and "off" are set here).
+     */
+    #[FreshSchema]
+    public function test_the_migrate_hint_names_the_publish_step_when_the_migrations_are_not_loaded(): void
+    {
+        if ($this->app->make(PackageSession::class)->mirrorIsSibling()) {
+            self::markTestSkipped('The run\'s mirror is the sibling file, which upgrades itself.');
+        }
+
+        $next = PackageSchema::VERSION + 1;
+
+        try {
+            PackageSchema::useUpgradesForTesting([], $next);
+            $this->setMarker(PackageSchema::BASELINE);
+
+            self::assertSame(PackageSchema::MIGRATE_HINT, $this->schema()['hint']);
+            self::assertSame('Run php artisan migrate.', PackageSchema::MIGRATE_HINT);
+
+            foreach ([false, 'off'] as $off) {
+                $this->app['config']->set('orrery.load_migrations', $off);
+                self::assertSame(['installed' => PackageSchema::BASELINE, 'expected' => $next, 'hint' => PackageSchema::PUBLISH_MIGRATE_HINT], $this->schema());
+            }
+
+            self::assertStringContainsString('php artisan vendor:publish --tag=orrery-migrations', PackageSchema::PUBLISH_MIGRATE_HINT);
+            self::assertStringContainsString('--path', PackageSchema::PUBLISH_MIGRATE_HINT);
+            self::assertStringContainsString('ORRERY_CONNECTION', PackageSchema::PUBLISH_MIGRATE_HINT);
+            self::assertStringNotContainsString('--force', PackageSchema::PUBLISH_MIGRATE_HINT);
+
+            $this->app['config']->set('orrery.load_migrations', true);
+            self::assertSame(PackageSchema::MIGRATE_HINT, $this->schema()['hint']);
+        } finally {
+            PackageSchema::useUpgradesForTesting(null);
+            PackageSchema::mark($this->mirror());
+        }
+    }
+
+    /**
      * Rejects: a server mirror without any package table (before the
      * first `migrate`, or after a change of orrery.database) that answers 500 because the health
      * reads tables that do not exist, or that is told to drop its tables (UPGRADE_STEPS) instead

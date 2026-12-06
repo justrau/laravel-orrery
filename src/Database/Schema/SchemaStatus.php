@@ -21,7 +21,8 @@ use Throwable;
  * - no marker table, with package tables, or below BASELINE:
  *   PackageSchema::UPGRADE_HINT (the pre-v0.1 path, UPGRADE_STEPS);
  * - none, without any package table: PackageSchema::INSTALL_HINT;
- * - from BASELINE up to below VERSION: PackageSchema::MIGRATE_HINT;
+ * - from BASELINE up to below VERSION: PackageSchema::migrateHint()
+ *   (MIGRATE_HINT, or PUBLISH_MIGRATE_HINT with orrery.load_migrations false);
  * - VERSION: no hint;
  * - above VERSION: PackageSchema::downgradeHint() (the code was rolled back
  *   after a `migrate`).
@@ -101,7 +102,7 @@ final class SchemaStatus
                 default => PackageSchema::INSTALL_HINT,
             },
             $installed < PackageSchema::BASELINE => PackageSchema::UPGRADE_HINT,
-            default => PackageSchema::MIGRATE_HINT,
+            default => PackageSchema::migrateHint(),
         };
 
         return ['installed' => $installed, 'expected' => $expected, 'hint' => $hint];

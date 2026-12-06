@@ -31,7 +31,7 @@
   - no package tables gives `INSTALL_HINT`;
   - a marker table without a row gives `UNMARKED_HINT` (`orrery:install` writes the marker; nothing is dropped);
   - a pre-baseline marker, or tables without the marker table, gives `UPGRADE_STEPS`;
-  - a marker from `BASELINE` up to below `VERSION` gives `MIGRATE_HINT`;
+  - a marker from `BASELINE` up to below `VERSION` gives `migrateHint()`: `MIGRATE_HINT`, or `PUBLISH_MIGRATE_HINT` when `orrery.load_migrations` is false (`loadsMigrations()`, the rule that the provider also uses);
   - a marker above `VERSION` gives `downgradeHint()`;
   - a refused sibling gives its refusal message.
 - **The hint texts.** `SchemaOutdated` never names `UPGRADE_STEPS`. `UPGRADE_STEPS` starts with `vendor:publish --tag=orrery-migrations --force` and drops every package table and its rows. `SchemaUpgradePathTest` checks its commands.

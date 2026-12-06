@@ -136,8 +136,19 @@ final class PackageSchema
     public const UNMARKED_HINT = 'The Orrery schema marker table (orrery_schema) holds no row, as after a load of php artisan schema:dump. '
         .'Run php artisan orrery:install to write it: it keeps every table and row.';
 
-    /** The hint of a server mirror whose marker is from BASELINE up to below VERSION. */
+    /**
+     * The hint of a server mirror whose marker is from BASELINE up to below
+     * VERSION, when the package loads its migrations (migrateHint()).
+     */
     public const MIGRATE_HINT = 'Run php artisan migrate.';
+
+    /**
+     * The hint of a server mirror whose marker is from BASELINE up to below
+     * VERSION, when orrery.load_migrations is false: a plain `migrate` finds
+     * the new migration neither loaded nor published (migrateHint()).
+     */
+    public const PUBLISH_MIGRATE_HINT = 'Run php artisan vendor:publish --tag=orrery-migrations, '
+        .'then run the new migration with --path on the database of ORRERY_CONNECTION, as you ran the main migration.';
 
     /**
      * The hint of a server mirror without any package table: php artisan
@@ -969,6 +980,30 @@ final class PackageSchema
      * orrery.database when it names a connection, else null (the default
      * connection). An upgrade migration's up() passes it to upgradeTo().
      */
+    /**
+     * The hint of a marker from BASELINE up to below VERSION: MIGRATE_HINT,
+     * or PUBLISH_MIGRATE_HINT when the package loads no migration.
+     */
+    public static function migrateHint(): string
+    {
+        return self::loadsMigrations(Container::getInstance()->make('config')->get('orrery.load_migrations', true))
+            ? self::MIGRATE_HINT
+            : self::PUBLISH_MIGRATE_HINT;
+    }
+
+    /**
+     * Whether the value of orrery.load_migrations loads the package
+     * migrations. Only an explicit false turns the loading off: false, or a
+     * word of ORRERY_LOAD_MIGRATIONS such as "0", "false", "off" or "no".
+     * Null, a blank value and any other word keep it on.
+     */
+    public static function loadsMigrations(mixed $load): bool
+    {
+        $load = is_string($load) ? trim($load) : $load;
+
+        return ! ($load === false || ($load !== '' && is_string($load) && filter_var($load, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE) === false));
+    }
+
     public static function configuredConnection(): ?string
     {
         $configured = Container::getInstance()->make('config')->get('orrery.database');
