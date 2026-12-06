@@ -7,11 +7,13 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Justrau\Orrery\Failed\FailedRecords;
 use Justrau\Orrery\Failed\SqlFailedRecords;
+use Justrau\Orrery\Lifecycle\History;
 use Justrau\Orrery\Lifecycle\IncidentCleanup;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Observation\PayloadIdentity;
 use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\CommittedReads;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Storage\PackageTransaction;
 use LogicException;
@@ -51,8 +53,7 @@ use stdClass;
  * NoFailedRecords: the failed mirror rows of the scope with `operation_id
  * IS NULL`, in batches of BATCH by (failed_at, id) up to the largest key at
  * the start and up to the largest `occurrence_id` at the start (a failure
- * written later is not reached, also when its worker's clock is behind,
- * except the commit-order window in docs/known-limits.md);
+ * written later is not reached, also when its worker's clock is behind);
  * a held row is skipped (operation_in_progress), and a row bound
  * to a failed record (`provider_id` set: the failed-job storage changed
  * after the failure) is skipped as target_changed.
@@ -78,6 +79,7 @@ final class ForgetAllRecords
         private readonly PackageSession $sessions,
         private readonly PackageTransaction $transactions,
         private readonly IncidentCleanup $incidents,
+        private readonly CommittedReads $committed,
     ) {}
 
     /**
@@ -123,8 +125,12 @@ final class ForgetAllRecords
      * number of records up to it that the SQL prefilter of the scope finds
      * (SqlFailedRecords: the records of the failed table; else the failed
      * mirror rows). The byte-exact check of the walk can leave some of them
-     * out, so the count is an upper bound of what the run forgets. An
-     * operator action, as run().
+     * out, so the count is an upper bound of what the run forgets. The count
+     * runs through Storage\CommittedReads (on the failed-record session for
+     * SqlFailedRecords, the history table's writers for the null failer), so
+     * a record or failure with an id at or below the bound that was still
+     * being written when the bound was read is counted, never only deleted.
+     * An operator action, as run().
      *
      * @return array{result: string, code: ?string, message: ?string, count: int, bound: array{kind: string, id: int, at: ?string, occurrence: ?int}|null}
      */
@@ -139,18 +145,36 @@ final class ForgetAllRecords
 
             $bound = $this->bound($records, $connection, $queue);
 
-            if ($records instanceof SqlFailedRecords) {
-                $query = $this->sessions->forAction($records->connection())->table($records->table())->where('id', '<=', $bound['id']);
-                self::prefilter($query, $connection, $queue);
-            } else {
-                // The key bound only: the occurrence bound can only leave rows
-                // out, so the count stays an upper bound and needs no table
-                // read per row (the scope's indexes hold the key, not the occurrence).
-                $query = $this->failedRows($connection, $queue);
-                self::withinKey($query, $bound);
+            if ($bound['id'] === 0) {
+                return ['result' => self::DONE, 'code' => null, 'message' => null, 'count' => 0, 'bound' => $bound];
             }
 
-            return ['result' => self::DONE, 'code' => null, 'message' => null, 'count' => $bound['id'] === 0 ? 0 : $query->count(), 'bound' => $bound];
+            // The count window: the count sees every record or failure whose id is at or below the bound, also one
+            // that was still being written when the bound was read (the walk reaches it).
+            [$session, $allocating] = $records instanceof SqlFailedRecords
+                ? [$this->sessions->forAction($records->connection()), $records->table()]
+                : [$this->sessions->mirror(), History::TABLE];
+
+            $count = $this->committed->run($session, $allocating, function (?string $lock) use ($records, $session, $connection, $queue, $bound): int {
+                if ($records instanceof SqlFailedRecords) {
+                    $query = $session->table($records->table())->where('id', '<=', $bound['id']);
+                    self::prefilter($query, $connection, $queue);
+                } else {
+                    // The key bound only: the occurrence bound can only leave rows
+                    // out, so the count stays an upper bound and needs no table
+                    // read per row (the scope's indexes hold the key, not the occurrence).
+                    $query = $this->failedRows($connection, $queue);
+                    self::withinKey($query, $bound);
+                }
+
+                if ($lock !== null) {
+                    $query->lock($lock);
+                }
+
+                return $query->count();
+            });
+
+            return ['result' => self::DONE, 'code' => null, 'message' => null, 'count' => $count, 'bound' => $bound];
         });
     }
 
@@ -166,7 +190,8 @@ final class ForgetAllRecords
      * below the (failed_at, id) bound. The occurrence id (the auto-increment
      * id of the row's `failed` history entry, written in the failure's
      * transaction) only grows, so it is the bound that keeps such a failure
-     * out of the run, except the commit-order window in known-limits.md.
+     * out of the run. A failure whose id is below the bound but which was
+     * not committed yet is counted by preview(), through CommittedReads.
      *
      * @return array{kind: string, id: int, at: ?string, occurrence: ?int}
      */

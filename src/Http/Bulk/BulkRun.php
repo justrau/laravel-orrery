@@ -11,6 +11,7 @@ use Justrau\Orrery\Http\Lists\JobList;
 use Justrau\Orrery\Http\Lists\Scan;
 use Justrau\Orrery\Http\Lists\ScanItem;
 use Justrau\Orrery\Http\Projection\JobProjection;
+use Justrau\Orrery\Lifecycle\History;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Retry\ForgetResult;
 use Justrau\Orrery\Retry\ForgetService;
@@ -21,6 +22,7 @@ use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Runtime\SafeText;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\CommittedReads;
 use Justrau\Orrery\Storage\DatabaseClock;
 use Justrau\Orrery\Storage\PackageSession;
 use stdClass;
@@ -31,7 +33,11 @@ use Throwable;
  * frozen pages through the operation ledger, with an audit row per run.
  *
  * **freeze()** reads, writes nothing: the global MAX(occurrence_id) first
- * (D-5), then the total and the held count of the members with the
+ * (D-5), then, through Storage\CommittedReads (so a failure with an
+ * occurrence id at or below the bound that was still being written when the
+ * bound was read is counted and shown, never only acted on; MySQL and
+ * MariaDB read the members with a NOWAIT shared lock in one READ COMMITTED
+ * transaction), the total and the held count of the members with the
  * source's caps (`dashboard.group_count_cap` per key, summed;
  * `dashboard.list_count_cap` for a list; `dashboard.count_cap` for a batch),
  * and a preview of the first PREVIEW members (JobProjection::summary()). A
@@ -113,6 +119,7 @@ final class BulkRun
         private readonly RetryService $retries,
         private readonly ForgetService $forgets,
         private readonly JobProjection $projection,
+        private readonly CommittedReads $committed,
     ) {}
 
     /**
@@ -178,37 +185,53 @@ final class BulkRun
             // D-5: the global bound, read before any member read; never derived from the members.
             $maxOccurrence = (int) $session->table(JobStore::TABLE)->max('occurrence_id');
             Hooks::reach(self::AFTER_MAX_OCCURRENCE);
-            $members = new BulkMembers($session, $source, $maxOccurrence);
-            $sourceCap = $this->sourceCap($source);
-            $cap = $forgetMax === null ? $sourceCap : min($sourceCap, $forgetMax);
-            $budget = $this->budget();
-            $total = $members->count($cap, null, $budget);
-            $held = $members->count($cap, null, $budget, ['retrying']);
-            $exact = ! $total['at_least'] && ! $total['limited'];
 
-            if ($forgetMax !== null) {
-                if ($total['limited'] || ($total['at_least'] && $forgetMax > $sourceCap)) {
-                    throw new BulkRefusal(BulkErrors::TOTAL_NOT_EXACT, 'The total is not exact, so a forget cannot start. Narrow the selection.');
-                }
+            // The count window: the member reads see every failure whose occurrence id (a history id) is at or
+            // below the bound, also one that was still being written when the bound was read.
+            return $this->committed->run($session, History::TABLE, fn (?string $lock): array => $this->frozen($session, $action, $source, $forgetMax, $preview, $maxOccurrence, $lock));
+        });
+    }
 
-                if ($total['at_least'] || $total['count'] > $forgetMax) {
-                    throw new BulkRefusal(BulkErrors::TOO_MANY, "More than {$forgetMax} records match, so a forget cannot start. Narrow the selection.", 422, ['maximum' => $forgetMax]);
-                }
+    /**
+     * The reads of a freeze after its bound, with the locking clause of
+     * CommittedReads (MySQL and MariaDB) or none.
+     *
+     * @return array{frozen: array<string, mixed>, held: array{count: int, at_least: bool}, preview: list<array<string, mixed>>}
+     *
+     * @throws BulkRefusal
+     */
+    private function frozen(Connection $session, string $action, BulkSource $source, ?int $forgetMax, bool $preview, int $maxOccurrence, ?string $lock): array
+    {
+        $members = new BulkMembers($session, $source, $maxOccurrence, $lock);
+        $sourceCap = $this->sourceCap($source);
+        $cap = $forgetMax === null ? $sourceCap : min($sourceCap, $forgetMax);
+        $budget = $this->budget();
+        $total = $members->count($cap, null, $budget);
+        $held = $members->count($cap, null, $budget, ['retrying']);
+        $exact = ! $total['at_least'] && ! $total['limited'];
+
+        if ($forgetMax !== null) {
+            if ($total['limited'] || ($total['at_least'] && $forgetMax > $sourceCap)) {
+                throw new BulkRefusal(BulkErrors::TOTAL_NOT_EXACT, 'The total is not exact, so a forget cannot start. Narrow the selection.');
             }
 
-            $count = ['count' => $total['count'], 'at_least' => $total['at_least'] || $total['limited']];
-            $token = FrozenToken::freeze(Operations::newId(), $action, $source, $maxOccurrence, Clock::now(), $count, $exact);
+            if ($total['at_least'] || $total['count'] > $forgetMax) {
+                throw new BulkRefusal(BulkErrors::TOO_MANY, "More than {$forgetMax} records match, so a forget cannot start. Narrow the selection.", 422, ['maximum' => $forgetMax]);
+            }
+        }
 
-            // Beside the token, for display only: the server reads every field from the token.
-            $display = ['token' => $token->encode($this->appKey())] + $token->fields();
-            $display['total'] = $count;
+        $count = ['count' => $total['count'], 'at_least' => $total['at_least'] || $total['limited']];
+        $token = FrozenToken::freeze(Operations::newId(), $action, $source, $maxOccurrence, Clock::now(), $count, $exact);
 
-            return [
-                'frozen' => $display,
-                'held' => ['count' => $held['count'], 'at_least' => $held['at_least'] || $held['limited']],
-                'preview' => $preview ? $this->preview($session, $members) : [],
-            ];
-        });
+        // Beside the token, for display only: the server reads every field from the token.
+        $display = ['token' => $token->encode($this->appKey())] + $token->fields();
+        $display['total'] = $count;
+
+        return [
+            'frozen' => $display,
+            'held' => ['count' => $held['count'], 'at_least' => $held['at_least'] || $held['limited']],
+            'preview' => $preview ? $this->preview($session, $members) : [],
+        ];
     }
 
     /**

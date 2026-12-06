@@ -62,11 +62,14 @@ final class BulkMembers
      *                                                     returns the current one at each read (a
      *                                                     bulk page: a member's failed step can
      *                                                     release the session object that it held)
+     * @param  string|null  $lock  the locking clause of every read of the member rows (a freeze on
+     *                             MySQL and MariaDB: Storage\CommittedReads)
      */
     public function __construct(
         private readonly Connection|Closure $session,
         private readonly BulkSource $source,
         private readonly int $maxOccurrence,
+        private readonly ?string $lock = null,
     ) {}
 
     private function session(): Connection
@@ -160,7 +163,7 @@ final class BulkMembers
                 $limited = $limited || $scan->limited;
             } else {
                 $ranges = array_map(fn (ListRange $range): ListRange => $this->after($range, $position), $this->ranges($segment, $statuses));
-                $part = CappedCount::of($ranges, $cap);
+                $part = CappedCount::of($ranges, $cap, $this->lock);
             }
 
             $count += $part['count'];
@@ -305,6 +308,10 @@ final class BulkMembers
 
         if ($position !== null) {
             $this->keyset($query, $range, [(string) $position[0], (int) $position[1]]);
+        }
+
+        if ($this->lock !== null) {
+            $query->lock($this->lock);
         }
 
         $rows = $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get(self::COLUMNS)->all();

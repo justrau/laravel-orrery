@@ -1,0 +1,321 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Justrau\Orrery\Tests\Feature\Retry;
+
+use Illuminate\Database\Connection;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Testing\TestResponse;
+use Justrau\Orrery\Failures\GroupKey;
+use Justrau\Orrery\Orrery;
+use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\CommittedReads;
+use Justrau\Orrery\Tests\Controller\Fakes\User;
+
+/**
+ * The count window of a bulk run: a failure whose occurrence id is
+ * allocated before the freeze reads MAX(occurrence_id), but which commits
+ * only after the freeze counted, is either counted or left out of the run,
+ * never acted on uncounted.
+ *
+ * On MySQL, MariaDB and Postgres the failure is written in an open
+ * transaction of the test's own mirror connection (another session than the
+ * package's), and that transaction commits only when the freeze waits for
+ * it (the hook point `committed_reads.waiting`), else right after the
+ * freeze. On SQLite (one writer, so no window) it commits before the freeze,
+ * and the freeze sends no statement of the other engines.
+ */
+final class BulkCountWindowTest extends RetryTestCase
+{
+    private const APP_KEY = 'base64:UTyp33UhGolgzCK5CJmT+hNHcA+dJyp3+oINtX+VoPI=';
+
+    private const WAITING = CommittedReads::WAITING;
+
+    private const CLASS_NAME = 'App\\Jobs\\RaceJob';
+
+    private int $seeded = 0;
+
+    private ?Connection $open = null;
+
+    private bool $waited = false;
+
+    /** @var list<string> */
+    private array $statements = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->app['config']->set('app.key', self::APP_KEY);
+        Orrery::auth(static fn (): bool => true);
+        Orrery::operateUsing(static fn (): bool => true);
+        $this->useNullFailer();
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->open !== null) {
+            $this->open->rollBack();
+            $this->open = null;
+        }
+
+        parent::tearDown();
+    }
+
+    /**
+     * Rejects: a freeze whose count misses a failure that commits during the count (the global MAX read first,
+     * then the count): the run retries that failure too, so the run acts on one more member than the total and the
+     * preview showed. The retry of a list with a queue counts on the index ranges (CappedCount).
+     * Would still pass: a freeze that waits for the writers only after its count (the hook never runs before the
+     * count, and the late commit leaves the count one short) fails here too; a wait that never ends fails by its
+     * deadline. It would still pass a run that acts on the members in another order.
+     */
+    public function test_a_bulk_retry_acts_on_exactly_the_counted_members(): void
+    {
+        $at = Clock::now() - 3600;
+        $counted = $this->seedFailures(3, ['queue' => 'race'], $at);
+        $late = $this->seedPending(['queue' => 'race']);
+        $this->beginFailure($late, $at + 1.5);
+
+        $frozen = $this->frozen('retry', ['kind' => 'list', 'connection' => 'database', 'queue' => 'race']);
+        $preview = array_column((array) $frozen->json('preview'), 'id');
+        $pages = $this->runAll($frozen, null);
+        $acted = $this->acted($pages);
+
+        self::assertSame($frozen->json('frozen.total.count'), count($acted), 'the run acts on as many members as the freeze counted');
+        self::assertSame(['count' => 4, 'at_least' => false], $frozen->json('frozen.total'), 'the failure that committed during the count is counted');
+        self::assertSame($this->sorted([...$counted, $late]), $this->sorted($acted), 'the run acts on exactly the counted members');
+        self::assertSame($this->sorted($acted), $this->sorted($preview), 'the preview showed every member the run acts on');
+        $this->assertEngineReads();
+    }
+
+    /**
+     * Rejects: a forget freeze whose exact total misses a failure that commits during the count: the run reaches
+     * that failure first (it is the newest), takes one of the confirmed slots for it, and the oldest counted member
+     * ends not_confirmed. The forget of a list with a class counts by a scan within the candidates (residual).
+     * Would still pass: a run that forgets the late failure in a later run (it is then counted there).
+     */
+    public function test_a_bulk_forget_deletes_exactly_the_confirmed_members(): void
+    {
+        $at = Clock::now() - 3600;
+        $counted = $this->seedFailures(3, ['name' => self::CLASS_NAME], $at);
+        $late = $this->seedPending(['name' => self::CLASS_NAME]);
+        $this->beginFailure($late, $at + 10);
+
+        $frozen = $this->frozen('forget', ['kind' => 'list', 'class' => self::CLASS_NAME]);
+        $total = (int) $frozen->json('frozen.total.count');
+        $pages = $this->runAll($frozen, $total);
+        $outcomes = array_count_values(array_merge(...array_map(static fn (array $page): array => array_column($page['results'], 'outcome'), $pages)));
+
+        self::assertSame(['accepted' => $total], $outcomes, 'no counted member ends not_confirmed');
+        self::assertSame(['count' => 4, 'at_least' => false], $frozen->json('frozen.total'), 'the failure that committed during the count is counted');
+        self::assertSame($this->sorted([...$counted, $late]), $this->sorted($this->acted($pages)));
+        self::assertSame(0, $this->mirror()->table('orrery_jobs')->where('name', self::CLASS_NAME)->count());
+        $this->assertEngineReads();
+    }
+
+    /**
+     * The freeze, recording the package statements and committing the open
+     * failure after it when the freeze did not wait for it.
+     *
+     * @param  array<string, mixed>  $source
+     */
+    private function frozen(string $action, array $source): TestResponse
+    {
+        $this->statements = [];
+        $recording = true;
+        // The package statements reach QueryExecuted (TestCase bridges them; in-memory SQLite runs them on the connection).
+        $this->app['events']->listen(QueryExecuted::class, function (QueryExecuted $query) use (&$recording): void {
+            if ($recording) {
+                $this->statements[] = strtolower($query->sql);
+            }
+        });
+
+        try {
+            $frozen = $this->actingAs(new User)->postJson('/orrery/api/bulk/freeze', ['action' => $action, 'source' => $source]);
+        } finally {
+            $recording = false;
+            $this->commitFailure();
+        }
+
+        return $frozen->assertOk();
+    }
+
+    /**
+     * On a server engine the freeze waited for the open failure; on SQLite it
+     * sent no statement of the server engines' waits.
+     */
+    private function assertEngineReads(): void
+    {
+        if ($this->races()) {
+            self::assertTrue($this->waited, 'the freeze waited for the open failure');
+
+            return;
+        }
+
+        $sql = implode("\n", $this->statements);
+        self::assertNotSame('', $sql);
+
+        foreach (['pg_locks', 'for share', 'lock in share mode', 'set transaction'] as $fragment) {
+            self::assertStringNotContainsString($fragment, $sql);
+        }
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function runAll(TestResponse $frozen, ?int $confirmed): array
+    {
+        $pages = [];
+        $after = null;
+
+        do {
+            $page = $this->actingAs(new User)->postJson('/orrery/api/bulk/run', ['token' => $frozen->json('frozen.token'), 'after' => $after, 'confirmed_total' => $confirmed])->assertOk()->json();
+            self::assertIsArray($page);
+            $pages[] = $page;
+            $after = $page['next_after'];
+            self::assertLessThan(10, count($pages), 'the run ends');
+        } while (! $page['done']);
+
+        return $pages;
+    }
+
+    /**
+     * The ids of the accepted members of every page.
+     *
+     * @param  list<array<string, mixed>>  $pages
+     * @return list<string>
+     */
+    private function acted(array $pages): array
+    {
+        $ids = [];
+
+        foreach ($pages as $page) {
+            foreach ($page['results'] as $result) {
+                if ($result['outcome'] === 'accepted') {
+                    $ids[] = (string) $result['id'];
+                }
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param  list<string>  $ids
+     * @return list<string>
+     */
+    private function sorted(array $ids): array
+    {
+        sort($ids);
+
+        return $ids;
+    }
+
+    private function races(): bool
+    {
+        return $this->testEnvironment()->driver !== 'sqlite';
+    }
+
+    /**
+     * A failure of $uuid as JobStore writes it: the row turns failed, then
+     * the history insert allocates the occurrence id, then the row takes it.
+     * On a server engine it stays in an open transaction of the test's
+     * mirror connection until the freeze waits for it.
+     */
+    private function beginFailure(string $uuid, float $at): void
+    {
+        $writer = $this->mirror();
+        $time = Clock::toDecimal($at);
+        $race = $this->races();
+
+        if ($race) {
+            $writer->beginTransaction();
+            $this->open = $writer;
+        }
+
+        $writer->table('orrery_jobs')->where('uuid', $uuid)->update([
+            'status' => 'failed', 'failed_at' => $time, 'finished_at' => $time, 'updated_at' => $time,
+            'exception_class' => 'RuntimeException', 'exception_message' => 'late failure',
+            'failure_key' => GroupKey::of('RuntimeException', 'late failure', self::CLASS_NAME),
+        ]);
+        $occurrence = (int) $writer->table('orrery_job_history')->insertGetId([
+            'job_uuid' => $uuid, 'cycle' => 1, 'attempt' => 1, 'event' => 'failed', 'occurred_at' => $time,
+            'exception_class' => 'RuntimeException', 'exception_message' => 'late failure',
+        ]);
+        $writer->table('orrery_jobs')->where('uuid', $uuid)->update(['occurrence_id' => $occurrence]);
+        self::assertLessThan(10_000, $occurrence, 'the late occurrence id is below the bound of the seeded failures');
+
+        if ($race) {
+            $this->onHook(function (string $point): void {
+                if ($point === self::WAITING && $this->open !== null) {
+                    $this->waited = true;
+                    $this->commitFailure();
+                }
+            });
+        }
+    }
+
+    private function commitFailure(): void
+    {
+        if ($this->open !== null) {
+            $open = $this->open;
+            $this->open = null;
+            $open->commit();
+        }
+    }
+
+    /**
+     * Seeds failed rows (the null failer's failures) one second apart,
+     * occurrence ids from 10,001 up; returns their uuids.
+     *
+     * @param  array<string, mixed>  $columns
+     * @return list<string>
+     */
+    private function seedFailures(int $count, array $columns, float $at): array
+    {
+        $uuids = [];
+
+        for ($index = 0; $index < $count; $index++) {
+            $time = Clock::toDecimal($at + $index);
+            $uuid = $this->insertRow(array_merge([
+                'status' => 'failed', 'occurrence_id' => 10_000 + $this->seeded + 1,
+                'exception_class' => 'RuntimeException', 'exception_message' => 'seeded failure',
+                'failure_key' => GroupKey::of('RuntimeException', 'seeded failure', self::CLASS_NAME),
+                'failed_at' => $time, 'finished_at' => $time, 'updated_at' => $time,
+            ], $columns));
+            $uuids[] = $uuid;
+        }
+
+        return $uuids;
+    }
+
+    /**
+     * A reserved row of the same source, before its failure.
+     *
+     * @param  array<string, mixed>  $columns
+     */
+    private function seedPending(array $columns): string
+    {
+        return $this->insertRow(['status' => 'reserved', 'occurrence_id' => null] + $columns);
+    }
+
+    /**
+     * @param  array<string, mixed>  $columns
+     */
+    private function insertRow(array $columns): string
+    {
+        $this->seeded++;
+        $uuid = sprintf('00000000-0000-4000-8000-%012d', $this->seeded);
+        $name = (string) ($columns['name'] ?? self::CLASS_NAME);
+        $time = Clock::toDecimal(Clock::now() - 7200);
+        $this->mirror()->table('orrery_jobs')->insert(array_merge([
+            'uuid' => $uuid, 'connection' => 'database', 'queue' => 'default', 'name' => $name, 'type' => 'job',
+            'payload' => json_encode(['uuid' => $uuid, 'displayName' => $name, 'job' => 'Illuminate\\Queue\\CallQueuedHandler@call', 'attempts' => 1, 'data' => ['commandName' => $name]]),
+            'payload_bytes' => 100, 'pushed_at' => $time, 'updated_at' => $time,
+        ], $columns));
+
+        return $uuid;
+    }
+}

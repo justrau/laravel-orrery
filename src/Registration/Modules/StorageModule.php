@@ -11,6 +11,7 @@ use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Registration\BootsWhileDisabled;
 use Justrau\Orrery\Registration\Modules;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\CommittedReads;
 use Justrau\Orrery\Storage\DatabaseClock;
 use Justrau\Orrery\Storage\HostFiles;
 use Justrau\Orrery\Storage\PackageSession;
@@ -47,6 +48,7 @@ final class StorageModule implements BootsWhileDisabled
         $app->singleton(PackageSession::class);
         $app->singleton(HostFiles::class);
         $app->singleton(PackageTransaction::class);
+        $app->singleton(CommittedReads::class);
         $app->singleton(PackageSchema::class);
         // The 60 s cache of the deferred index reads.
         $app->singleton(DeferredIndexes::class);
