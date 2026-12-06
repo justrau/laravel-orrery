@@ -12,9 +12,11 @@ use Justrau\Orrery\Runtime\Hooks;
  * read is one chunk of at most ROWS rows with the NOWAIT shared-lock clause,
  * in a READ COMMITTED transaction of its own. A chunk that meets a row lock
  * (error 3572 on MySQL, 1205 on MariaDB) is rolled back and read again, the
- * same chunk only, after 2 to 20 ms, until the run's deadline. So the run
- * holds the shared locks of one chunk at a time, for that one read, and PHP
- * holds the rows of one chunk.
+ * same chunk only, after 2 to 20 ms. The deadline bounds the conflicts of
+ * one chunk: it starts at that chunk's first conflict, so a count of many
+ * chunks never fails on its length alone (the callers' caps bound that). So
+ * the run holds the shared locks of one chunk at a time, for that one read,
+ * and PHP holds the rows of one chunk.
  */
 final class LockedChunks
 {
@@ -27,9 +29,12 @@ final class LockedChunks
     /** The errors of a NOWAIT read that met a lock: MySQL ER_LOCK_NOWAIT, MariaDB ER_LOCK_WAIT_TIMEOUT. */
     private const LOCK_CONFLICTS = [3572, 1205];
 
+    /** Before each chunk read (a test slows the count here). */
+    public const CHUNK = 'committed_reads.chunk';
+
     /**
      * @param  string  $clause  the locking clause of the engine
-     * @param  int  $deadline  hrtime(true) after which a conflict fails the run
+     * @param  int  $deadline  nanoseconds after a chunk's first conflict at which a conflict fails the run
      * @param  int  $rows  the most rows of one read (ROWS; fewer only in tests)
      */
     public function __construct(
@@ -54,7 +59,11 @@ final class LockedChunks
      */
     public function read(Closure $read): mixed
     {
+        $conflicted = null;
+
         for ($try = 0; ; $try++) {
+            Hooks::reach(self::CHUNK);
+
             try {
                 if ($this->transactions->active($this->session)) {
                     // Inside the caller's transaction: its isolation; a NOWAIT error ends the statement only.
@@ -70,9 +79,11 @@ final class LockedChunks
                     throw $error;
                 }
 
+                // The deadline starts at this chunk's first conflict.
+                $conflicted ??= hrtime(true);
                 Hooks::reach(CommittedReads::WAITING);
 
-                if (hrtime(true) >= $this->deadline) {
+                if (hrtime(true) - $conflicted >= $this->deadline) {
                     throw CommittedReadFailed::timedOut();
                 }
 

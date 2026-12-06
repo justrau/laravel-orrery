@@ -179,9 +179,10 @@ final class BulkMembers
 
     /**
      * CappedCount::of() through the locking reads: each range is read newest
-     * first in keyset chunks of at most LockedChunks::$rows rows, each chunk
-     * one locking read of its own (read again alone on a conflict), until
-     * the range ends or the sum passes the cap. PHP holds one chunk.
+     * first in keyset chunks of at most LockedChunks::$rows rows (the order
+     * column and the id only), each chunk one locking read of its own (read
+     * again alone on a conflict), until the range ends or the sum passes the
+     * cap. PHP holds one chunk. The caps bound the whole count.
      *
      * @param  list<ListRange>  $ranges
      * @param  array{0: string, 1: int}|null  $after
@@ -196,7 +197,8 @@ final class BulkMembers
 
             do {
                 $limit = min($chunks->rows, $cap + 1 - $total);
-                $items = $this->fetch($range, $position, $limit);
+                // The keyset needs the order column and the key only.
+                $items = $this->fetch($range, $position, $limit, [$range->order, $range->key]);
                 $total += count($items);
                 $last = end($items);
 
@@ -341,11 +343,12 @@ final class BulkMembers
      * Reads one chunk of a range, newest first, after a position.
      *
      * @param  array<array-key, mixed>|null  $position  [order value, id], as Scan passes it
+     * @param  list<string>  $columns  the columns of each row (a count: the order column and the key)
      * @return list<ScanItem>
      */
-    private function fetch(ListRange $range, ?array $position, int $limit): array
+    private function fetch(ListRange $range, ?array $position, int $limit, array $columns = self::COLUMNS): array
     {
-        $read = function (?string $lock) use ($range, $position, $limit): array {
+        $read = function (?string $lock) use ($range, $position, $limit, $columns): array {
             $query = $range->query();
 
             if ($position !== null) {
@@ -356,7 +359,7 @@ final class BulkMembers
                 $query->lock($lock);
             }
 
-            return $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get(self::COLUMNS)->all();
+            return $query->orderBy($range->order, 'desc')->orderBy($range->key, 'desc')->limit($limit)->get($columns)->all();
         };
 
         // A freeze on MySQL and MariaDB: this chunk is one locking read of its own (Storage\LockedChunks).

@@ -49,7 +49,9 @@ use stdClass;
  *
  * When the writers or other row locks of the selection (a retention batch,
  * another run's claims, a clear) stay for DEADLINE_SECONDS, the read fails
- * with CommittedReadFailed: the caller acts on nothing.
+ * with CommittedReadFailed: the caller acts on nothing. On MySQL and MariaDB
+ * the deadline is per chunk, from its first conflict: the length of a count
+ * never fails it, and the callers' caps bound the count.
  */
 final class CommittedReads
 {
@@ -98,7 +100,7 @@ final class CommittedReads
                 $session,
                 $this->transactions,
                 $session instanceof MySqlConnection && $session->isMaria() ? 'lock in share mode nowait' : 'for share nowait',
-                $this->deadline(),
+                $this->deadlineNanoseconds(),
                 $this->chunkRowsForTesting ?? LockedChunks::ROWS,
             )),
             default => $read(null),
@@ -119,7 +121,7 @@ final class CommittedReads
             throw new CommittedReadFailed("The table [{$table}] does not resolve, so the count cannot wait for its writers.");
         }
 
-        $deadline = $this->deadline();
+        $deadline = hrtime(true) + $this->deadlineNanoseconds();
         $writers = self::writers($session, (int) $relation);
 
         for ($try = 0; $writers !== []; $try++) {
@@ -180,10 +182,10 @@ final class CommittedReads
         return '"'.str_replace('"', '""', $name).'"';
     }
 
-    /** hrtime(true) at the end of the wait. */
-    private function deadline(): int
+    /** The longest wait, in nanoseconds. */
+    private function deadlineNanoseconds(): int
     {
-        return hrtime(true) + (int) (($this->deadlineSecondsForTesting ?? self::DEADLINE_SECONDS) * 1_000_000_000);
+        return (int) (($this->deadlineSecondsForTesting ?? self::DEADLINE_SECONDS) * 1_000_000_000);
     }
 
     private static function pause(int $try): int
