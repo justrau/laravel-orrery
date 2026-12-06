@@ -71,8 +71,9 @@ final class ForgetAllCountWindowTest extends TestCase
     {
         $counted = [$this->providerOnly(), $this->providerOnly()];
         $late = $this->beginRecord();
-        // A later record commits through another session: the bound (MAX(id)) is above the open one.
-        $counted[] = $this->providerOnly($this->packageSession());
+        // A later record commits through another session (on a server engine): the bound (MAX(id)) is above the
+        // open one. On SQLite the package session of a host file is read-only, and nothing is open.
+        $counted[] = $this->providerOnly($this->races() ? $this->packageSession() : null);
         self::assertGreaterThan($late[0], max(array_column($counted, 0)));
 
         $preview = $this->preview();
