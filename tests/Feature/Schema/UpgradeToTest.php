@@ -301,7 +301,7 @@ final class UpgradeToTest extends TestCase
             $next = PackageSchema::VERSION + 1;
             $this->app->make(PackageSession::class)->mirror();
             self::assertSame(PackageSchema::VERSION, $this->siblingMarker($sibling));
-            PackageSchema::useUpgradesForTesting([...PackageSchema::upgrades(), $next => static function (Builder $schema): void {
+            PackageSchema::useUpgradesForTesting(PackageSchema::upgrades() + [$next => static function (Builder $schema): void {
                 if ($schema->hasTable('orrery_signals') && ! $schema->hasColumn('orrery_signals', 'fixture_sibling')) {
                     $schema->table('orrery_signals', static function (Blueprint $table): void {
                         $table->string('fixture_sibling', 191)->nullable();
