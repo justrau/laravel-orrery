@@ -113,28 +113,31 @@ final class HealthRetentionTest extends TestCase
     }
 
     /**
-     * Rejects: a retention below `ping.tick_max_age` that deletes a closed
-     * worker window the ping's `observations` check still reads, so the
-     * deleted evidence reads as `ok, dropped: 0`; a floor that keeps every
-     * window (the one older than both bounds goes); and a floor fixed at
-     * 300 s that ignores a configured `ping.tick_max_age`. A max instead of
-     * a min fails here and in the first test (it keeps only 300 s).
+     * Rejects: a retention below the ping and footer spans that deletes a
+     * closed worker window the ping's `observations` check (and the footer's
+     * last 15 minutes) still reads, so the deleted evidence reads as
+     * `ok, dropped: 0`; a floor that keeps every window (the one older than
+     * every bound goes); a floor of only `ping.tick_max_age` (the 10-minute
+     * window goes); and a floor that ignores a configured
+     * `ping.tick_max_age` above 15 minutes. A max instead of a min fails
+     * here and in the first test.
      */
     public function test_a_retention_below_the_ping_window_keeps_the_windows_the_ping_reads(): void
     {
         Carbon::setTestNow(Carbon::createFromTimestamp(self::NOW, 'UTC'));
         $this->app['config']->set('orrery.health.retention_days', 0);
         $this->window('recent-drop', self::NOW - 20, self::NOW - 10, null, 5);
-        $this->window('older-than-both', self::NOW - 400, self::NOW - 301, null, 3);
+        $this->window('footer-drop', self::NOW - 700, self::NOW - 600, null, 2);
+        $this->window('older-than-both', self::NOW - 1000, self::NOW - 901, null, 3);
 
         $this->app->make(HealthRetentionPhase::class)->run(new TickBudget(Clock::monotonic() + 30));
 
-        self::assertSame(['recent-drop'], $this->mirror()->table('orrery_health_events')->orderBy('process')->pluck('process')->all());
+        self::assertSame(['footer-drop', 'recent-drop'], $this->mirror()->table('orrery_health_events')->orderBy('process')->pluck('process')->all());
         self::assertSame(['ok' => false, 'reason' => 'dropped', 'dropped' => 5, 'at_least' => false], $this->app->make(Ping::class)->run()['checks']['observations']);
 
-        // The floor follows the configured ping window.
-        $this->app['config']->set('orrery.ping.tick_max_age', 600);
-        self::assertEqualsWithDelta(self::NOW - 600, $this->app->make(HealthRetentionPhase::class)->cutoff(), 0.001);
+        // The floor follows a configured ping window longer than the footer's.
+        $this->app['config']->set('orrery.ping.tick_max_age', 1200);
+        self::assertEqualsWithDelta(self::NOW - 1200, $this->app->make(HealthRetentionPhase::class)->cutoff(), 0.001);
     }
 
     private function window(string $process, float $started, ?float $ended, ?float $lastError = null, int $dropped = 0): void
