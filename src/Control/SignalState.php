@@ -7,6 +7,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Support\Carbon;
+use Justrau\Orrery\Database\Models\Casts\UtcDateTime;
 use Justrau\Orrery\Database\Models\Signal;
 use Justrau\Orrery\Monitoring\MeasurementCache;
 use Justrau\Orrery\Monitoring\NativePause;
@@ -311,19 +312,28 @@ class SignalState
      * Issues a terminate signal. Workers that started before it stop at their
      * next poll. $issuedBy is the actor, cleaned (SafeText). issued_at and
      * expires_at come from the database clock; when that read fails,
-     * the error reaches the caller and no signal is written.
+     * the error reaches the caller and no signal is written. One upsert on
+     * the unique key (signal, scope, scope_value) writes the row, as pause()
+     * does: no read before the write, so a concurrent signal_expiry delete of
+     * an expired row of the scope can never leave the terminate without its
+     * row. An upsert skips the model's casts, so expires_at is given as the
+     * cast's stored string.
      */
     public function terminate(string $scope, string $scopeValue, int $ttlMinutes = self::TERMINATE_TTL_MINUTES, ?string $issuedBy = null): void
     {
         $now = DatabaseClock::now(Container::getInstance()->make(PackageSession::class)->mirror());
 
-        Signal::query()->updateOrCreate(
-            ['signal' => self::TERMINATE, 'scope' => $scope, 'scope_value' => $scopeValue],
-            [
+        Signal::query()->upsert(
+            [[
+                'signal' => self::TERMINATE,
+                'scope' => $scope,
+                'scope_value' => $scopeValue,
                 'issued_at' => Clock::toDecimal($now),
-                'expires_at' => self::dateTime($now + $ttlMinutes * 60),
+                'expires_at' => UtcDateTime::format(self::dateTime($now + $ttlMinutes * 60)),
                 'issued_by' => SafeText::clean($issuedBy),
-            ],
+            ]],
+            ['signal', 'scope', 'scope_value'],
+            ['issued_at', 'expires_at', 'issued_by'],
         );
 
         self::flushCache();
