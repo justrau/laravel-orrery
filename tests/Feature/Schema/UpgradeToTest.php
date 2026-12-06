@@ -107,6 +107,18 @@ final class UpgradeToTest extends TestCase
                 self::assertStringContainsString('is from before Orrery 0.1, so this migration cannot upgrade it. '.PackageSchema::UPGRADE_STEPS, $refused->getMessage());
             }
 
+            // With orrery.load_migrations false the steps run the migrations with --path.
+            $this->app['config']->set('orrery.load_migrations', false);
+
+            try {
+                PackageSchema::upgradeTo($this->ownName(), $next);
+                self::fail('A schema from before the baseline was upgraded.');
+            } catch (RuntimeException $refused) {
+                self::assertStringContainsString('is from before Orrery 0.1, so this migration cannot upgrade it. '.PackageSchema::UPGRADE_STEPS_UNLOADED, $refused->getMessage());
+            } finally {
+                $this->app['config']->set('orrery.load_migrations', true);
+            }
+
             self::assertSame($marker, PackageSchema::installedVersion($mirror));
             self::assertFalse($ran, 'No step ran.');
 

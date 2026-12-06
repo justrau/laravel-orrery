@@ -28,10 +28,10 @@
   - Postgres and SQLite run the steps in one transaction; MySQL writes the marker last.
 - **The sibling installs itself.** `ensure()` runs under `BEGIN EXCLUSIVE`. It refuses a marker below `BASELINE`, or package tables without a marker (`PRE_BASELINE_SIBLING`: delete the file and it is rebuilt), and a newer marker. Below `VERSION`, it runs every step above `BASELINE` (not only those above the installed version: each step is guarded, so a step that already ran changes nothing), creates what is missing, and writes the marker, in one transaction.
 - **`SchemaStatus`** is read on each call, by the health `schema` field and by `orrery:install`:
-  - no package tables gives `INSTALL_HINT`;
+  - no package tables gives `installHint()`;
   - a marker table without a row gives `UNMARKED_HINT` (`orrery:install` writes the marker; nothing is dropped);
-  - a pre-baseline marker, or tables without the marker table, gives `UPGRADE_STEPS`;
-  - a marker from `BASELINE` up to below `VERSION` gives `migrateHint()`: `MIGRATE_HINT`, or `PUBLISH_MIGRATE_HINT` when `orrery.load_migrations` is false (`loadsMigrations()`, the rule that the provider also uses);
+  - a pre-baseline marker, or tables without the marker table, gives `upgradeHint()` (with `upgradeSteps()`, which the refusals of `install()`, `upgradeTo()` and `drop()` also use);
+  - a marker from `BASELINE` up to below `VERSION` gives `migrateHint()`: `MIGRATE_HINT`, or `PUBLISH_MIGRATE_HINT` when `orrery.load_migrations` is false (`loadsMigrations()`, the rule that the provider also uses). `installHint()`, `upgradeHint()` and `upgradeSteps()` pick their `_UNLOADED` texts by the same rule: with the loading off, no hint names a plain `php artisan migrate`;
   - a marker above `VERSION` gives `downgradeHint()`;
   - a refused sibling gives its refusal message.
 - **The hint texts.** `SchemaOutdated` never names `UPGRADE_STEPS`. `UPGRADE_STEPS` starts with `vendor:publish --tag=orrery-migrations --force` and drops every package table and its rows. `SchemaUpgradePathTest` checks its commands.

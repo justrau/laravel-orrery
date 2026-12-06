@@ -137,6 +137,9 @@ final class InstallSchemaReportTest extends TestCase
             $output = $this->install();
             self::assertStringContainsString('The Orrery schema version is unknown; this release expects version '.PackageSchema::VERSION.'. '.PackageSchema::INSTALL_HINT, $output);
             self::assertStringNotContainsString('orrery:resolve', $output, 'Not the pre-v0.1 path, which drops every package table.');
+
+            $this->app['config']->set('orrery.load_migrations', false);
+            self::assertStringContainsString('The Orrery schema version is unknown; this release expects version '.PackageSchema::VERSION.'. '.PackageSchema::INSTALL_HINT_UNLOADED, $this->install());
         } finally {
             PackageSchema::create($schema);
             PackageSchema::mark($this->mirror());

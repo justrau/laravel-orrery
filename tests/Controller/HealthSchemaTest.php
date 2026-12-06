@@ -150,6 +150,54 @@ final class HealthSchemaTest extends ControllerTest
     }
 
     /**
+     * Rejects: with orrery.load_migrations false, an install hint or a pre-v0.1 upgrade hint that
+     * says a plain `php artisan migrate`, which runs no package migration then; a health that
+     * reads the tables of an uninstalled mirror because its hint is not the loaded INSTALL_HINT;
+     * and with the loading on, a hint that names the --path steps.
+     * Still passes: unloaded texts that name a command option that does not exist
+     * (test_every_command_and_option_of_the_upgrade_steps_exists covers that).
+     */
+    #[FreshSchema]
+    public function test_the_install_and_upgrade_hints_follow_the_migration_loading(): void
+    {
+        if ($this->app->make(PackageSession::class)->mirrorIsSibling()) {
+            self::markTestSkipped('The run\'s mirror is the sibling file, which installs itself.');
+        }
+
+        $schema = $this->mirror()->getSchemaBuilder();
+
+        try {
+            $this->setMarker(PackageSchema::BASELINE - 1);
+            self::assertSame(PackageSchema::UPGRADE_HINT, $this->schema()['hint']);
+            $this->app['config']->set('orrery.load_migrations', false);
+            self::assertSame(PackageSchema::UPGRADE_HINT_UNLOADED, $this->schema()['hint']);
+            self::assertStringContainsString(PackageSchema::UPGRADE_STEPS_UNLOADED, PackageSchema::UPGRADE_HINT_UNLOADED);
+            self::assertDoesNotMatchRegularExpression('/php artisan migrate(?!:)/', PackageSchema::UPGRADE_STEPS_UNLOADED, 'No plain migrate step.');
+            self::assertMatchesRegularExpression('/php artisan migrate(?!:)/', PackageSchema::UPGRADE_STEPS);
+            self::assertStringContainsString('--path', PackageSchema::UPGRADE_STEPS_UNLOADED);
+            self::assertStringContainsString('ORRERY_CONNECTION', PackageSchema::UPGRADE_STEPS_UNLOADED);
+            PackageSchema::mark($this->mirror());
+
+            PackageSchema::drop($schema);
+            $health = $this->actingAs(new User)->getJson('/orrery/api/health')->assertOk();
+            self::assertSame(['installed' => null, 'expected' => PackageSchema::VERSION, 'hint' => PackageSchema::INSTALL_HINT_UNLOADED], $health->json('schema'));
+            self::assertNull($health->json('windows'), 'An uninstalled mirror answers without reading its tables.');
+            self::assertSame(0, Degradation::record()['dropped'] ?? 0, 'The health tried no read of a missing package table.');
+            self::assertStringNotContainsString('Run php artisan migrate', PackageSchema::INSTALL_HINT_UNLOADED);
+            self::assertStringContainsString('--path', PackageSchema::INSTALL_HINT_UNLOADED);
+
+            $this->app['config']->set('orrery.load_migrations', true);
+            self::assertSame(PackageSchema::INSTALL_HINT, $this->schema()['hint']);
+        } finally {
+            if (! $schema->hasTable(PackageSchema::MARKER)) {
+                PackageSchema::create($schema);
+            }
+
+            PackageSchema::mark($this->mirror());
+        }
+    }
+
+    /**
      * Rejects: a server mirror without any package table (before the
      * first `migrate`, or after a change of orrery.database) that answers 500 because the health
      * reads tables that do not exist, or that is told to drop its tables (UPGRADE_STEPS) instead

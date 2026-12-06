@@ -19,8 +19,9 @@ use Throwable;
  *   PackageSchema::UNMARKED_HINT, which drops nothing, or downgradeHint()
  *   when the dump's migrations rows name a newer upgrade migration;
  * - no marker table, with package tables, or below BASELINE:
- *   PackageSchema::UPGRADE_HINT (the pre-v0.1 path, UPGRADE_STEPS);
- * - none, without any package table: PackageSchema::INSTALL_HINT;
+ *   PackageSchema::upgradeHint() (the pre-v0.1 path, UPGRADE_STEPS);
+ * - none, without any package table: PackageSchema::installHint();
+ * (each hint has an _UNLOADED text for orrery.load_migrations false)
  * - from BASELINE up to below VERSION: PackageSchema::migrateHint()
  *   (MIGRATE_HINT, or PUBLISH_MIGRATE_HINT with orrery.load_migrations false);
  * - VERSION: no hint;
@@ -98,10 +99,10 @@ final class SchemaStatus
                 // A marker table without a row: a database loaded from a schema dump, of a
                 // newer release when its migrations rows name a newer upgrade migration.
                 $mirror->getSchemaBuilder()->hasTable(PackageSchema::MARKER) => self::unmarkedHint($mirror, $expected),
-                PackageSchema::hasPackageTables($mirror) => PackageSchema::UPGRADE_HINT,
-                default => PackageSchema::INSTALL_HINT,
+                PackageSchema::hasPackageTables($mirror) => PackageSchema::upgradeHint(),
+                default => PackageSchema::installHint(),
             },
-            $installed < PackageSchema::BASELINE => PackageSchema::UPGRADE_HINT,
+            $installed < PackageSchema::BASELINE => PackageSchema::upgradeHint(),
             default => PackageSchema::migrateHint(),
         };
 

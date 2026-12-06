@@ -102,6 +102,23 @@ final class PackageSchema
         .'The refresh drops every orrery_* table and its rows; jobs, failed_jobs and job_batches keep their data.';
 
     /**
+     * UPGRADE_STEPS when orrery.load_migrations is false: a plain `migrate`
+     * runs no package migration, so each migrate step runs the migrations
+     * with --path on the database of ORRERY_CONNECTION (upgradeSteps()).
+     */
+    public const UPGRADE_STEPS_UNLOADED = 'First run php artisan vendor:publish --tag=orrery-migrations --force '
+        .'(a copy published by an early build holds an older schema); '
+        .'then let the scheduler\'s php artisan orrery:tick finish the open operations, '
+        .'run php artisan orrery:resolve --all for those that wait for an operator, '
+        .'and php artisan orrery:resolve <id> for each operation that is still open; '
+        .'then php artisan migrate:refresh --database=<ORRERY_CONNECTION> --path=<the main migration 2026_09_23_000000_create_orrery_tables.php> --realpath '
+        .'(never a plain migrate:rollback, --step or migrate:reset; '
+        .'if it reports Nothing to rollback, drop the remaining orrery_* tables, then run the main migration with --path on the database of ORRERY_CONNECTION); '
+        .'then php artisan orrery:install --fence, then run the migrations with --path on the database of ORRERY_CONNECTION, as you ran the main migration; '
+        .'then php artisan orrery:install --indexes. '
+        .'The refresh drops every orrery_* table and its rows; jobs, failed_jobs and job_batches keep their data.';
+
+    /**
      * The orrery_jobs indexes of the stuck signals: a
      * fresh install builds them in create() (the tables are empty), and no
      * forward step builds them, because the sibling installs itself on its
@@ -125,6 +142,9 @@ final class PackageSchema
      * marker, or a marker below BASELINE (/api/health `schema`, orrery:install).
      */
     public const UPGRADE_HINT = 'The Orrery schema is from before Orrery 0.1, so php artisan migrate cannot upgrade it. '.self::UPGRADE_STEPS;
+
+    /** UPGRADE_HINT when orrery.load_migrations is false (upgradeHint()). */
+    public const UPGRADE_HINT_UNLOADED = 'The Orrery schema is from before Orrery 0.1, so its migrations cannot upgrade it. '.self::UPGRADE_STEPS_UNLOADED;
 
     /**
      * The hint of a server mirror whose marker table holds no row: the
@@ -159,6 +179,15 @@ final class PackageSchema
     public const INSTALL_HINT = 'Run php artisan migrate to create the Orrery tables. '
         .'If it reports Nothing to migrate (the package migration ran on another database before orrery.database changed), '
         .'run php artisan migrate:refresh --path=database/migrations/2026_09_23_000000_create_orrery_tables.php --realpath.';
+
+    /**
+     * INSTALL_HINT when orrery.load_migrations is false: a plain `migrate`
+     * runs no package migration (installHint()).
+     */
+    public const INSTALL_HINT_UNLOADED = 'Publish the package migrations with php artisan vendor:publish --tag=orrery-migrations if they are not in your project, '
+        .'then run the main migration 2026_09_23_000000_create_orrery_tables.php with --path on the database of ORRERY_CONNECTION to create the Orrery tables. '
+        .'If it reports Nothing to migrate (the package migration ran on another database before orrery.database changed), '
+        .'run php artisan migrate:refresh --database=<ORRERY_CONNECTION> --path=<the main migration> --realpath.';
 
     /**
      * The reason of SiblingFileUnavailable for a sibling whose schema is from
@@ -986,9 +1015,31 @@ final class PackageSchema
      */
     public static function migrateHint(): string
     {
-        return self::loadsMigrations(Container::getInstance()->make('config')->get('orrery.load_migrations', true))
-            ? self::MIGRATE_HINT
-            : self::PUBLISH_MIGRATE_HINT;
+        return self::migrationsLoaded() ? self::MIGRATE_HINT : self::PUBLISH_MIGRATE_HINT;
+    }
+
+    /** INSTALL_HINT, or INSTALL_HINT_UNLOADED when the package loads no migration. */
+    public static function installHint(): string
+    {
+        return self::migrationsLoaded() ? self::INSTALL_HINT : self::INSTALL_HINT_UNLOADED;
+    }
+
+    /** UPGRADE_HINT, or UPGRADE_HINT_UNLOADED when the package loads no migration. */
+    public static function upgradeHint(): string
+    {
+        return self::migrationsLoaded() ? self::UPGRADE_HINT : self::UPGRADE_HINT_UNLOADED;
+    }
+
+    /** UPGRADE_STEPS, or UPGRADE_STEPS_UNLOADED when the package loads no migration. */
+    public static function upgradeSteps(): string
+    {
+        return self::migrationsLoaded() ? self::UPGRADE_STEPS : self::UPGRADE_STEPS_UNLOADED;
+    }
+
+    /** Whether the configured orrery.load_migrations loads the package migrations. */
+    private static function migrationsLoaded(): bool
+    {
+        return self::loadsMigrations(Container::getInstance()->make('config')->get('orrery.load_migrations', true));
     }
 
     /**
@@ -1134,7 +1185,7 @@ final class PackageSchema
 
         $marker = $installed === null ? 'no schema marker' : "schema version {$installed}";
 
-        throw new RuntimeException("The Orrery schema on the connection {$mirror->getName()} ({$marker}) is from before Orrery 0.1. ".self::UPGRADE_STEPS);
+        throw new RuntimeException("The Orrery schema on the connection {$mirror->getName()} ({$marker}) is from before Orrery 0.1. ".self::upgradeSteps());
     }
 
     /**
@@ -1312,7 +1363,7 @@ final class PackageSchema
 
         $more = count($open) > self::LISTED_OPERATIONS ? ', and more' : '';
 
-        return 'Orrery refuses to drop its tables while operations are open: '.implode('; ', $listed).$more.'. '.self::UPGRADE_STEPS;
+        return 'Orrery refuses to drop its tables while operations are open: '.implode('; ', $listed).$more.'. '.self::upgradeSteps();
     }
 
     /**
@@ -1528,7 +1579,7 @@ final class PackageSchema
         if ($installed === null || $installed < self::BASELINE) {
             $marker = $installed === null ? 'no schema marker' : "schema version {$installed}";
 
-            throw new RuntimeException("The Orrery schema on the connection {$mirror->getName()} ({$marker}) is from before Orrery 0.1, so this migration cannot upgrade it. ".self::UPGRADE_STEPS);
+            throw new RuntimeException("The Orrery schema on the connection {$mirror->getName()} ({$marker}) is from before Orrery 0.1, so this migration cannot upgrade it. ".self::upgradeSteps());
         }
 
         if ($installed > $current) {

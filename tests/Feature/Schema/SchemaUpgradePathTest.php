@@ -224,17 +224,23 @@ final class SchemaUpgradePathTest extends TestCase
     public function test_every_command_and_option_of_the_upgrade_steps_exists(): void
     {
         $commands = Artisan::all();
-        preg_match_all('/php artisan ([a-z][a-z:-]*)((?: --[a-z-]+(?:=\S+)?)*)/', PackageSchema::UPGRADE_STEPS, $matches, PREG_SET_ORDER);
-        self::assertGreaterThanOrEqual(4, count($matches), PackageSchema::UPGRADE_STEPS);
 
-        foreach ($matches as [, $name, $options]) {
-            self::assertArrayHasKey($name, $commands, "The upgrade steps name the unknown command {$name}.");
-            preg_match_all('/--([a-z-]+)/', $options, $named);
+        foreach ([PackageSchema::UPGRADE_STEPS, PackageSchema::UPGRADE_STEPS_UNLOADED, PackageSchema::INSTALL_HINT, PackageSchema::INSTALL_HINT_UNLOADED, PackageSchema::PUBLISH_MIGRATE_HINT] as $steps) {
+            preg_match_all('/php artisan ([a-z][a-z:-]*)((?: --[a-z-]+(?:=\S+)?)*)/', $steps, $matches, PREG_SET_ORDER);
+            self::assertGreaterThanOrEqual(1, count($matches), $steps);
 
-            foreach ($named[1] as $option) {
-                self::assertTrue($commands[$name]->getDefinition()->hasOption($option), "{$name} has no option --{$option}.");
+            foreach ($matches as [, $name, $options]) {
+                self::assertArrayHasKey($name, $commands, "The steps name the unknown command {$name}.");
+                preg_match_all('/--([a-z-]+)/', $options, $named);
+
+                foreach ($named[1] as $option) {
+                    self::assertTrue($commands[$name]->getDefinition()->hasOption($option), "{$name} has no option --{$option}.");
+                }
             }
         }
+
+        self::assertGreaterThanOrEqual(4, preg_match_all('/php artisan /', PackageSchema::UPGRADE_STEPS));
+        self::assertGreaterThanOrEqual(4, preg_match_all('/php artisan /', PackageSchema::UPGRADE_STEPS_UNLOADED));
     }
 
     private function operation(string $id, string $state): void
