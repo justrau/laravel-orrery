@@ -158,7 +158,7 @@ User=forge
 WorkingDirectory=/var/www/app
 ExecStart=/usr/bin/php /var/www/app/artisan queue:work database --queue=high,default --name=default --tries=3 --timeout=60
 Restart=always
-RestartSec=5
+RestartSec=1
 KillSignal=SIGTERM
 TimeoutStopSec=90
 
