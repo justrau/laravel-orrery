@@ -12,8 +12,9 @@ namespace Justrau\Orrery\Http\Lists;
  * by one and summed, and the sum is capped again.
  *
  * With a locking clause (Storage\CommittedReads on MySQL and MariaDB), the
- * inner read takes it and the cap + 1 rows are counted in PHP: a derived
- * table would not lock the rows that it reads.
+ * inner read takes it and runs alone, and PHP counts its cap + 1 rows: the
+ * locking clause stays on a plain SELECT of the index range, never inside a
+ * derived table.
  */
 final class CappedCount
 {
