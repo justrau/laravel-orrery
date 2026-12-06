@@ -266,7 +266,7 @@ final class BulkCountWindowTest extends RetryTestCase
     {
         $at = Clock::now() - 3600;
         $failed = $this->seedFailures(2, [], $at);
-        [$aborted] = $this->seedFailures(1, ['status' => 'retrying', 'operation_id' => '00000000-0000-4000-8000-0000000000ab'], $at + 5);
+        [$aborted] = $this->seedFailures(1, ['status' => 'retrying', 'operation_id' => '0000000000000000000000000000abcd'], $at + 5);
         $mirror = $this->mirror();
         $this->onHook(static function (string $point) use ($mirror, $aborted): void {
             static $done = false;
