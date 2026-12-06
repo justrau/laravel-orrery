@@ -8,7 +8,7 @@
      *   `value` is a count or a text; an unknown value shows "—", never 0,
      *   and `atLeast` shows "≥" (support/tiles.js). `tone` "danger" colours
      *   the value; `wide` gives the tile more room and, below 1024 px, a row
-     *   of its own.
+     *   of its own (for the first tile only: the separators assume it).
      * - `stale` dims the row while its data is stale.
      * - A slot named after a tile's key renders beside its value (the
      *   Batches progress bar).

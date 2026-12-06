@@ -1179,12 +1179,6 @@
         stroke-width: 1.2;
     }
 
-
-
-
-
-
-
     .o-batches__count-value {
         color: var(--color-text);
         font-size: var(--text-stat);
@@ -1192,7 +1186,6 @@
         letter-spacing: var(--tracking-tight);
         line-height: 32px;
     }
-
 
     .o-batches__card {
         border: 1px solid var(--color-separator);
@@ -1316,7 +1309,6 @@
             width: 480px;
         }
     }
-
 
     /* Below 768 px the list and the detail are two screens. */
     @media (max-width: 767px) {
