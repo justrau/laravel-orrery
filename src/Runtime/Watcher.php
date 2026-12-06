@@ -349,6 +349,8 @@ final class Watcher
     /**
      * The clock of the breaker and the report limit: Clock::monotonic(), so
      * these durations never follow a change of the wall clock (plan, "Time").
+     *
+     * @phpstan-impure
      */
     public static function monotonic(): float
     {
