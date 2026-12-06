@@ -9,7 +9,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 ### Added
 
 - **MariaDB 11.8 is tested.** A second nightly CI job runs the suite on MariaDB 11.8 (the previous LTS release) with PHP 8.3 and Laravel 12, next to the job on MariaDB 12.3.
-- **The bulk run of a held job.** When an operation of a bulk run holds a job, the Job detail's operation panel says "Part of bulk run <ref>" with a "Show run" button. It reads the run's record (`GET /orrery/api/bulk/{ref}`) each time it opens and shows it read-only: the action, the source, who started it, when it started and last ran, the total ("at least" when capped), the confirmed total, the claimed count, the counted pages and the operation states (at least, when the ledger's retention may have removed older operations). A run whose record is gone says so; another failed read offers "Try again". A run still continues only from the screen that started it.
+- **The bulk run of a held job.** When an operation of a bulk run holds a job, the Job detail's operation panel says "Part of bulk run <ref>" with a "Show run" button. It reads the run's record (`GET /orrery/api/bulk/{ref}`) each time it opens and shows it read-only: the action, the source, who started it, when it started and last ran, the total ("at least" when capped), the confirmed total, the members claimed, the counted pages and the operation states (at least, when the ledger's retention may have removed older operations). A run whose record is gone says so; another failed read offers "Try again". A run still continues only from the screen that started it.
 
 ### Changed
 
