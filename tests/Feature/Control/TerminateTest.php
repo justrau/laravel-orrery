@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Justrau\Orrery\Tests\Feature\Control;
 
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Worker;
 use Illuminate\Support\Carbon;
@@ -294,6 +295,44 @@ final class TerminateTest extends TestCase
         self::assertLessThanOrEqual(Clock::now(), $start);
         self::assertSame($start, ProcessContext::current()->controlStartedAt(), 'the control start changed between two reads');
         self::assertNotSame(floor($start), $start, 'the control start has no sub-second part');
+    }
+
+    /**
+     * Rejects: a read before the write (Eloquent updateOrCreate: when the tick deletes the expired row between the read and the UPDATE, no signal exists and the command reports success), and a refresh that adds a second row or keeps the old times.
+     * Still passes: a write whose single statement is not atomic on its engine (the unique key and the upsert make it atomic on every supported engine; the race itself needs no hook).
+     */
+    public function test_a_terminate_refreshes_its_scope_with_one_upsert(): void
+    {
+        // Every time in the database clock's domain: a database container's clock may drift from the host.
+        $issuedAt = DatabaseClock::now($this->app->make(PackageSession::class)->mirror());
+        $this->signal('queue', 'database:emails', $issuedAt - 7200, SignalState::dateTime($issuedAt - 3600));
+        $this->signal('global', '', $issuedAt - 7200, SignalState::dateTime($issuedAt - 3600));
+
+        $statements = [];
+        $this->app['events']->listen(QueryExecuted::class, static function (QueryExecuted $event) use (&$statements): void {
+            if (str_contains($event->sql, 'orrery_signals')) {
+                $statements[] = $event->sql;
+            }
+        });
+
+        (new SignalState)->terminate('queue', 'database:emails', issuedBy: 'cli');
+
+        self::assertCount(1, $statements, 'the terminate read the row before its write: '.implode(' | ', $statements));
+        self::assertStringStartsWith('insert', strtolower(ltrim($statements[0])));
+
+        $rows = Signal::query()->where('scope', 'queue')->get();
+        self::assertCount(1, $rows, 'the refresh added a second row of the scope');
+        self::assertGreaterThan($issuedAt - 60, $rows[0]->issued_at, 'the refresh kept the old issue time');
+        self::assertInstanceOf(\DateTimeInterface::class, $rows[0]->expires_at);
+        self::assertGreaterThan($issuedAt + 29 * 60, $rows[0]->expires_at->getTimestamp(), 'the refresh kept the old expiry');
+        self::assertSame('cli', $rows[0]->issued_by);
+
+        // Another scope's row stays as it was.
+        self::assertLessThan($issuedAt - 3600, (float) Signal::query()->where('scope', 'global')->value('issued_at'));
+
+        // The fresh row applies to a worker that started before it.
+        SignalState::flushCache();
+        self::assertNotNull((new SignalState)->terminateIssuedAfter('database', 'emails', $issuedAt - 60), 'the refreshed terminate does not apply');
     }
 
     /**

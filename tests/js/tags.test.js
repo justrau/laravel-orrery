@@ -31,6 +31,7 @@ import {
     tagsFirstRequests,
     monitoredTagsRead,
     tagPageRead,
+    firstPageAgain,
 } from '../../resources/js/screens/tags/tags.js';
 
 const NBSP = ' ';
@@ -278,4 +279,20 @@ test('monitoredTagsRead and tagPageRead: one builder for the screen and the firs
     assert.deepEqual(tagsFirstRequests({tag: 'a'}, {tab: 'failed'}), [monitoredTagsRead('a'), tagPageRead('a', 'failed', {order: 'desc', cursor: null})]);
     assert.deepEqual(monitoredTagsRead(null), {url: '/api/tags', params: {}});
     assert.equal(tagPageRead('a', 'all', {order: 'desc', cursor: null}, 25).params.per_page, 25);
+});
+
+// Rejects: applying an empty page with no prev_cursor that answered a cursor
+// request (the tab says "No jobs with this tag are kept" while its count says
+// N and the pager is gone), a reload of a real first page (a loop), a reload
+// when the page still has rows or a previous page, and a reload that drops
+// the page's order.
+test('firstPageAgain reads the first page again for an empty page behind the end', () => {
+    const empty = {jobs: [], prev_cursor: null, total: {count: 9, at_least: false}};
+
+    assert.deepEqual(firstPageAgain({order: 'desc', cursor: 'after-9'}, empty), {order: 'desc', cursor: null});
+    assert.deepEqual(firstPageAgain({order: 'asc', cursor: 'after-9'}, empty), {order: 'asc', cursor: null});
+    assert.equal(firstPageAgain({order: 'desc', cursor: null}, empty), null);
+    assert.equal(firstPageAgain({order: 'desc', cursor: 'after-9'}, {jobs: [], prev_cursor: 'before-10'}), null);
+    assert.equal(firstPageAgain({order: 'desc', cursor: 'after-9'}, {jobs: [{id: 'x'}], prev_cursor: null}), null);
+    assert.equal(firstPageAgain(null, empty), null);
 });

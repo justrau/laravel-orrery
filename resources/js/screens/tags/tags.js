@@ -16,7 +16,7 @@
 
 import {failureKind} from '../../errors.js';
 import {cappedCount, isUuid, phpTrim} from '../../support/lists.js';
-import {timeCell} from '../jobs/jobs.js';
+import {pastTheEnd, timeCell} from '../jobs/jobs.js';
 import {timesInNote} from '../../support/time.js';
 import {statusChip} from '../jobs/detail.js';
 import {codeText} from '../../support/wording.js';
@@ -256,6 +256,19 @@ export function tagRow(row, tab, now) {
         queueTitle: `${row.connection}:${row.queue}`,
         link: isUuid(row.id) ? `/jobs/${encodeURIComponent(row.id)}` : null,
     };
+}
+
+/**
+ * The page to read instead of applying an answer: the first page in the
+ * same order when the answer is an empty page behind the end of the tab's
+ * list (pastTheEnd(): retention or a forget removed the rows after the
+ * cursor), else null (apply the answer). Such a page never shows "No jobs
+ * with this tag are kept".
+ */
+export function firstPageAgain(page, data) {
+    if (!pastTheEnd(page, data)) return null;
+
+    return {order: page.order === 'asc' ? 'asc' : 'desc', cursor: null};
 }
 
 /** The empty state of a tab. */
