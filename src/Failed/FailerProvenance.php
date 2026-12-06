@@ -44,8 +44,9 @@ final class FailerProvenance
     /**
      * Whether two (array) casts hold the same properties with identical values
      * (objects by identity). The plain array parameters keep PHPStan 2.4
-     * from judging the comparison by its inferred shape of the casts, which
-     * it wrongly reports as always false.
+     * from judging the comparison by its inferred shape of the casts: it
+     * lists each inherited property twice and then wrongly reports the
+     * comparison as always false.
      *
      * @param  array<array-key, mixed>  $actual
      * @param  array<array-key, mixed>  $expected
