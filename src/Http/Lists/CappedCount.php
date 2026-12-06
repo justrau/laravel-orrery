@@ -2,6 +2,8 @@
 
 namespace Justrau\Orrery\Http\Lists;
 
+use Justrau\Orrery\Runtime\Hooks;
+
 /**
  * A count that stops at a cap: `SELECT COUNT(*) FROM
  * (SELECT 1 … ORDER BY <the range's order> LIMIT cap + 1)` on the list's
@@ -13,6 +15,9 @@ namespace Justrau\Orrery\Http\Lists;
  */
 final class CappedCount
 {
+    /** Before each range after the first (a test changes rows between two ranges here). */
+    public const NEXT_RANGE = 'capped_count.next_range';
+
     /**
      * @param  list<ListRange>  $ranges
      * @return array{count: int, at_least: bool}
@@ -21,7 +26,11 @@ final class CappedCount
     {
         $total = 0;
 
-        foreach ($ranges as $range) {
+        foreach ($ranges as $index => $range) {
+            if ($index > 0) {
+                Hooks::reach(self::NEXT_RANGE);
+            }
+
             $inner = $range->query()->selectRaw('1');
 
             if ($range->nullOrder) {

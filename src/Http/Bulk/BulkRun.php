@@ -11,6 +11,7 @@ use Justrau\Orrery\Http\Lists\JobList;
 use Justrau\Orrery\Http\Lists\Scan;
 use Justrau\Orrery\Http\Lists\ScanItem;
 use Justrau\Orrery\Http\Projection\JobProjection;
+use Justrau\Orrery\Lifecycle\History;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Retry\ForgetResult;
 use Justrau\Orrery\Retry\ForgetService;
@@ -21,7 +22,9 @@ use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Runtime\SafeText;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\CommittedReads;
 use Justrau\Orrery\Storage\DatabaseClock;
+use Justrau\Orrery\Storage\LockedChunks;
 use Justrau\Orrery\Storage\PackageSession;
 use stdClass;
 use Throwable;
@@ -31,7 +34,12 @@ use Throwable;
  * frozen pages through the operation ledger, with an audit row per run.
  *
  * **freeze()** reads, writes nothing: the global MAX(occurrence_id) first
- * (D-5), then the total and the held count of the members with the
+ * (D-5), then, through Storage\CommittedReads (so a failure with an
+ * occurrence id at or below the bound that was still being written when the
+ * bound was read is counted and shown, never only acted on; MySQL and
+ * MariaDB read the members in keyset chunks, each with a NOWAIT shared lock
+ * in a READ COMMITTED transaction of its own), the total and the held count
+ * of the members with the
  * source's caps (`dashboard.group_count_cap` per key, summed;
  * `dashboard.list_count_cap` for a list; `dashboard.count_cap` for a batch),
  * and a preview of the first PREVIEW members (JobProjection::summary()). A
@@ -98,6 +106,9 @@ final class BulkRun
     /** In a freeze, after the read of MAX(occurrence_id) and before the member reads. */
     public const AFTER_MAX_OCCURRENCE = 'bulk.after_max_occurrence';
 
+    /** The longest member count of a freeze request, below PHP's usual 30 s execution limit. */
+    public const REQUEST_COUNT_SECONDS = 20.0;
+
     /** Between two members of a page (a test holds a page here). */
     public const BETWEEN_MEMBERS = 'bulk.between_members';
 
@@ -113,6 +124,7 @@ final class BulkRun
         private readonly RetryService $retries,
         private readonly ForgetService $forgets,
         private readonly JobProjection $projection,
+        private readonly CommittedReads $committed,
     ) {}
 
     /**
@@ -156,13 +168,15 @@ final class BulkRun
     }
 
     /**
-     * The freeze answer (POST /api/bulk/freeze).
+     * The freeze answer (POST /api/bulk/freeze). $countSeconds bounds the
+     * whole member count on MySQL and MariaDB (REQUEST_COUNT_SECONDS for a
+     * request; null for a command, which has no PHP time limit).
      *
      * @return array{frozen: array<string, mixed>, held: array{count: int, at_least: bool}, preview: list<array<string, mixed>>}
      *
      * @throws BulkRefusal
      */
-    public function freeze(mixed $action, mixed $source, bool $preview = true): array
+    public function freeze(mixed $action, mixed $source, ?float $countSeconds, bool $preview = true): array
     {
         $action = self::action($action);
         $source = BulkSource::from($source);
@@ -174,41 +188,57 @@ final class BulkRun
             $forgetMax = $this->assertForgetAllowed();
         }
 
-        return $this->sessions->bounded($mirror, function (Connection $session) use ($action, $source, $forgetMax, $preview): array {
+        return $this->sessions->bounded($mirror, function (Connection $session) use ($action, $source, $countSeconds, $forgetMax, $preview): array {
             // D-5: the global bound, read before any member read; never derived from the members.
             $maxOccurrence = (int) $session->table(JobStore::TABLE)->max('occurrence_id');
             Hooks::reach(self::AFTER_MAX_OCCURRENCE);
-            $members = new BulkMembers($session, $source, $maxOccurrence);
-            $sourceCap = $this->sourceCap($source);
-            $cap = $forgetMax === null ? $sourceCap : min($sourceCap, $forgetMax);
-            $budget = $this->budget();
-            $total = $members->count($cap, null, $budget);
-            $held = $members->count($cap, null, $budget, ['retrying']);
-            $exact = ! $total['at_least'] && ! $total['limited'];
 
-            if ($forgetMax !== null) {
-                if ($total['limited'] || ($total['at_least'] && $forgetMax > $sourceCap)) {
-                    throw new BulkRefusal(BulkErrors::TOTAL_NOT_EXACT, 'The total is not exact, so a forget cannot start. Narrow the selection.');
-                }
+            // The count window: the member reads see every failure whose occurrence id (a history id) is at or
+            // below the bound, also one that was still being written when the bound was read.
+            return $this->committed->run($session, History::TABLE, $countSeconds, fn (?LockedChunks $chunks): array => $this->frozen($session, $action, $source, $forgetMax, $preview, $maxOccurrence, $chunks));
+        });
+    }
 
-                if ($total['at_least'] || $total['count'] > $forgetMax) {
-                    throw new BulkRefusal(BulkErrors::TOO_MANY, "More than {$forgetMax} records match, so a forget cannot start. Narrow the selection.", 422, ['maximum' => $forgetMax]);
-                }
+    /**
+     * The reads of a freeze after its bound, through the locking chunks of
+     * CommittedReads (MySQL and MariaDB) or plainly.
+     *
+     * @return array{frozen: array<string, mixed>, held: array{count: int, at_least: bool}, preview: list<array<string, mixed>>}
+     *
+     * @throws BulkRefusal
+     */
+    private function frozen(Connection $session, string $action, BulkSource $source, ?int $forgetMax, bool $preview, int $maxOccurrence, ?LockedChunks $chunks): array
+    {
+        $members = new BulkMembers($session, $source, $maxOccurrence, $chunks);
+        $sourceCap = $this->sourceCap($source);
+        $cap = $forgetMax === null ? $sourceCap : min($sourceCap, $forgetMax);
+        $budget = $this->budget();
+        $total = $members->count($cap, null, $budget);
+        $held = $members->count($cap, null, $budget, ['retrying']);
+        $exact = ! $total['at_least'] && ! $total['limited'];
+
+        if ($forgetMax !== null) {
+            if ($total['limited'] || ($total['at_least'] && $forgetMax > $sourceCap)) {
+                throw new BulkRefusal(BulkErrors::TOTAL_NOT_EXACT, 'The total is not exact, so a forget cannot start. Narrow the selection.');
             }
 
-            $count = ['count' => $total['count'], 'at_least' => $total['at_least'] || $total['limited']];
-            $token = FrozenToken::freeze(Operations::newId(), $action, $source, $maxOccurrence, Clock::now(), $count, $exact);
+            if ($total['at_least'] || $total['count'] > $forgetMax) {
+                throw new BulkRefusal(BulkErrors::TOO_MANY, "More than {$forgetMax} records match, so a forget cannot start. Narrow the selection.", 422, ['maximum' => $forgetMax]);
+            }
+        }
 
-            // Beside the token, for display only: the server reads every field from the token.
-            $display = ['token' => $token->encode($this->appKey())] + $token->fields();
-            $display['total'] = $count;
+        $count = ['count' => $total['count'], 'at_least' => $total['at_least'] || $total['limited']];
+        $token = FrozenToken::freeze(Operations::newId(), $action, $source, $maxOccurrence, Clock::now(), $count, $exact);
 
-            return [
-                'frozen' => $display,
-                'held' => ['count' => $held['count'], 'at_least' => $held['at_least'] || $held['limited']],
-                'preview' => $preview ? $this->preview($session, $members) : [],
-            ];
-        });
+        // Beside the token, for display only: the server reads every field from the token.
+        $display = ['token' => $token->encode($this->appKey())] + $token->fields();
+        $display['total'] = $count;
+
+        return [
+            'frozen' => $display,
+            'held' => ['count' => $held['count'], 'at_least' => $held['at_least'] || $held['limited']],
+            'preview' => $preview ? $this->preview($session, $members) : [],
+        ];
     }
 
     /**

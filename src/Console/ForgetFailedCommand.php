@@ -7,6 +7,7 @@ use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Retry\ForgetAllRecords;
 use Justrau\Orrery\Retry\ForgetResult;
 use Justrau\Orrery\Retry\ForgetService;
+use Justrau\Orrery\Storage\CommittedReadFailed;
 use Justrau\Orrery\Storage\PackageSession;
 use Symfony\Component\Console\Attribute\AsCommand;
 
@@ -115,7 +116,13 @@ class ForgetFailedCommand extends Command
             $scope[$name] = is_string($value) ? $value : null;
         }
 
-        $preview = $all->preview($scope['connection'], $scope['queue']);
+        try {
+            $preview = $all->preview($scope['connection'], $scope['queue']);
+        } catch (CommittedReadFailed $failed) {
+            $this->components->error('Nothing forgotten. '.$failed->getMessage());
+
+            return self::FAILURE;
+        }
 
         if ($preview['result'] === ForgetAllRecords::REFUSED) {
             $this->components->error('Refused ('.$preview['code'].')'.($preview['message'] === null ? '.' : ': '.$preview['message']));

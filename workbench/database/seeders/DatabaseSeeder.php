@@ -442,7 +442,7 @@ class DatabaseSeeder extends Seeder
 
         $this->work('database', self::BULK_RUN_QUEUE);
         $runs = app(BulkRun::class);
-        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => self::BULK_RUN_QUEUE])['frozen'];
+        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => self::BULK_RUN_QUEUE], null)['frozen'];
 
         if ($frozen['total'] !== ['count' => self::BULK_RUN_JOBS, 'at_least' => false]) {
             throw new RuntimeException('The bulk run froze '.json_encode($frozen['total']).'.');
@@ -484,7 +484,7 @@ class DatabaseSeeder extends Seeder
         $this->work('database', self::BULK_HELD_QUEUE);
 
         $runs = app(BulkRun::class);
-        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => self::BULK_HELD_QUEUE])['frozen'];
+        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => self::BULK_HELD_QUEUE], null)['frozen'];
 
         if ($frozen['total'] !== ['count' => 1, 'at_least' => false]) {
             throw new RuntimeException('The held bulk run froze '.json_encode($frozen['total']).'.');
