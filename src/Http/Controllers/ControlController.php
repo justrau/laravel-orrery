@@ -28,10 +28,10 @@ class ControlController extends Controller
      * that queue (NativePause, the rule of the workload): true, false (a
      * native queue:continue ended it), or null when unknown. Other rows
      * have no `effective`. A failed read of the signals answers a JSON 503.
-     *
-     * @return array<int, array<string, mixed>>|JsonResponse
+     * A stored name that is not UTF-8 (written before ControlTarget refused
+     * it) is sent with U+FFFD, never as a raw 500.
      */
-    public function index(NativePause $native): array|JsonResponse
+    public function index(NativePause $native): JsonResponse
     {
         $signals = $this->signals;
         $rows = self::watchedRead('http:control', static fn (): array => $signals->all(), 'The control signals');
@@ -58,7 +58,7 @@ class ControlController extends Controller
             }
         }
 
-        return $rows;
+        return new JsonResponse($rows, 200, [], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     /**
@@ -66,8 +66,8 @@ class ControlController extends Controller
      * Default scope is 'global', and a body without a scope may name no
      * connection and no queue (else 422). The JSON body is read raw, so the
      * host's TrimStrings never changes a name. The target must be a `database` queue
-     * connection, and its scope value must fit 191 characters
-     * (ControlTarget); else 422. A continue adds `removed`,
+     * connection, its names valid UTF-8 without a NUL byte, and its scope
+     * value must fit 191 characters (ControlTarget); else 422. A continue adds `removed`,
      * `still_paused_by` and `still_paused_unknown` (ContinueResult). A
      * failed write is reported through the watcher and answers 503
      * `write_failed`; a queue pause or continue whose Laravel part happened
