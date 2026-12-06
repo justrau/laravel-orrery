@@ -50,10 +50,11 @@ final class Orrery
     }
 
     /**
-     * Whether the request may change state: pause, continue and terminate,
-     * retry a job or a batch, retry or forget the members of failure groups,
-     * and add or remove a monitored tag. Only the result `true` allows, as
-     * for check(). Without a callback, only the local environment may.
+     * Whether the request may change state: every write route of the API
+     * (pause, continue and terminate; retry, forget and bulk runs; resolve;
+     * monitored tags; delete a waiting job, clear a queue, run a delayed job
+     * now, cancel a batch). Only the result `true` allows, as for check().
+     * Without a callback, only the local environment may.
      */
     public static function canOperate(Request $request): bool
     {

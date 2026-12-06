@@ -62,7 +62,7 @@ Orrery is on [Packagist](https://packagist.org/packages/justrau/laravel-orrery).
 The host application must authenticate its users. Orrery has two abilities, which you define in `app/Providers/OrreryServiceProvider.php`:
 
 - `viewOrrery` opens the dashboard and every read route of the API.
-- `operateOrrery` allows every write: pause, continue and terminate; the retry and the forget of a failed job; a bulk run; the resolve step of an operation; adding and removing a monitored tag. The server checks it by the HTTP method, so every route except GET, HEAD, OPTIONS and TRACE needs it.
+- `operateOrrery` allows every write: pause, continue and terminate; the retry and the forget of a failed job; a bulk run; the resolve step of an operation; adding and removing a monitored tag; and the actions that change your queue tables: deleting a waiting job, clearing the waiting jobs of a queue, running a delayed job now and cancelling a batch. The server checks it by the HTTP method, so every route except GET, HEAD, OPTIONS and TRACE needs it.
 - In the `local` environment, every user (also a guest) can view and operate. In other environments, the published stub allows nobody until you add users.
 - A user who needs `operateOrrery` also needs `viewOrrery`.
 

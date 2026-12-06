@@ -139,7 +139,7 @@ return [
     'ping' => [
         'token' => env('ORRERY_PING_TOKEN'),
         'tick_max_age' => (int) env('ORRERY_PING_TICK_MAX_AGE', 300),
-        'long_waits' => (bool) env('ORRERY_PING_LONG_WAITS', false),
+        'long_waits' => env('ORRERY_PING_LONG_WAITS', false),
         // The middleware of the ping route. Null: the `orrery` group, without
         // its session, cookie and CSRF middleware. A list replaces it, for
         // example when the group has a middleware that needs the session
@@ -370,7 +370,8 @@ return [
     ],
 
     // The health events: the tick deletes a closed health
-    // window that ended more than this many days ago.
+    // window that ended more than this many days ago, but never
+    // one of the last 15 minutes or of `ping.tick_max_age`.
     'health' => [
         'retention_days' => 7,
     ],

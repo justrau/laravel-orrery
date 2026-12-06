@@ -25,8 +25,8 @@ use Throwable;
  * runtime gets a new session and never an old PDO, and two names that reach
  * one database stay two sessions. The package builds every session itself,
  * never through DatabaseManager::build():
- * - from the writer configuration: the URL resolved, `write` merged in,
- *   `read`, `sticky`, `direct` and `pooled` removed, so no read reaches a
+ * - from the writer configuration: the URL resolved, `write` merged in
+ *   when a `read` block is set (as Laravel decides), `read`, `sticky`, `direct` and `pooled` removed, so no read reaches a
  *   lagging replica;
  * - the application's PDO options are kept, and the package sets
  *   ATTR_PERSISTENT false, ATTR_ERRMODE exception and, on MySQL, MariaDB
@@ -716,8 +716,10 @@ final class PackageSession
 
     /**
      * The writer configuration: the URL is resolved, `write` is merged into
-     * the base (a list of writers gives its first entry), and `read`,
-     * `sticky` and `name` are removed.
+     * the base when a `read` block is set, as Laravel's ConnectionFactory
+     * decides (a list of writers gives its first entry; without `read`,
+     * Laravel ignores `write`), and `read`, `write`, `sticky` and `name` are
+     * removed.
      *
      * @param  array<mixed>  $config
      * @return array<string, mixed>
@@ -728,7 +730,7 @@ final class PackageSession
         $config = (new ConfigurationUrlParser)->parseConfiguration($config);
         $write = $config['write'] ?? null;
 
-        if (is_array($write)) {
+        if (isset($config['read']) && is_array($write)) {
             $write = array_is_list($write) ? ($write[0] ?? []) : $write;
             $config = array_merge($config, is_array($write) ? $write : []);
         }
