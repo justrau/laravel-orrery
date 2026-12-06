@@ -27,6 +27,16 @@ import {
     frozenMessage,
     frozenTitle,
     recordLines,
+    closedRunPanel,
+    runPanelCaption,
+    runPanelClosed,
+    runPanelFailed,
+    runPanelForRef,
+    runPanelOpened,
+    runPanelRead,
+    runRecordBody,
+    runRecordFailure,
+    runRecordRows,
     recoveredActions,
     recoveredHeadline,
     refusedLines,
@@ -615,4 +625,219 @@ test('recoveredActions offers a restart only for a read record', () => {
     assert.deepEqual(recoveredActions({key: 'k', stored, record: {action: 'retry', source: {kind: 'list'}}}), {restart: true, readAgain: false});
     assert.deepEqual(recoveredActions({key: 'k', stored, record: null}), {restart: false, readAgain: true});
     assert.deepEqual(recoveredActions(null), {restart: false, readAgain: false});
+});
+
+/** A run record as `GET /api/bulk/{ref}` sends it. */
+function runRecord(overrides = {}) {
+    return {
+        ref: '0123456789abcdef0123456789abcdef',
+        action: 'retry',
+        source: {kind: 'batch', batch_id: 'b-1'},
+        max_occurrence: 40,
+        total: {count: 23, at_least: false},
+        confirmed_total: null,
+        claimed: 23,
+        counters: {accepted: 20, refused: 1, uncertain: 0, not_member: 2, already_done: 0, not_confirmed: 0},
+        actor: 'ops@example.com',
+        created_at: 1765000000,
+        last_run_at: 1765003600.5,
+        operations: {claimed: 0, published: 1, done: 19, aborting: 0, aborted: 0},
+        operations_complete: true,
+        ...overrides,
+    };
+}
+
+function rowValue(view, label) {
+    const row = view.rows.find(entry => entry.label === label);
+
+    return row ? row.value : undefined;
+}
+
+// Rejects: a run of unknown size shown as an exact total, a null actor shown as an empty value or a zero, a null
+// confirmed total shown as 0, a forget run called a retry, and the ledger counts shown as exact after retention.
+// Still passes: a source text that another wording of sourceSummary() changes (it reuses that describer).
+test('runRecordRows shows a run record read-only, with unknowns never zero', () => {
+    const retry = runRecordRows(runRecord());
+
+    assert.deepEqual(retry.rows, [
+        {label: 'Action', value: 'Retry'},
+        {label: 'Source', value: 'the failed members of batch “b-1”'},
+        {label: 'Started by', value: 'ops@example.com'},
+        {label: 'Started', value: '2025-12-06 05:46:40 UTC'},
+        {label: 'Last ran', value: '2025-12-06 06:46:40 UTC'},
+        {label: 'Total', value: '23'},
+        {label: 'Members claimed', value: '23'},
+        {label: 'Counted pages', value: '20 accepted · 1 refused · 0 uncertain · 2 outside the selection · 0 already done · 0 not confirmed'},
+        {label: 'Operations, exact', value: '19 done · 1 published · 0 claimed · 0 aborting · 0 aborted'},
+    ]);
+    assert.equal(retry.note, null);
+
+    const forget = runRecordRows(runRecord({action: 'forget', total: {count: 10000, at_least: true}, confirmed_total: 500, actor: null, operations_complete: false}));
+
+    assert.equal(rowValue(forget, 'Action'), 'Forget');
+    assert.equal(rowValue(forget, 'Total'), 'at least 10,000');
+    assert.equal(rowValue(forget, 'Confirmed total'), '500');
+    assert.equal(rowValue(forget, 'Started by'), 'unknown');
+    assert.equal(rowValue(forget, 'Operations, at least'), '≥ 19 done · ≥ 1 published · ≥ 0 claimed · ≥ 0 aborting · ≥ 0 aborted');
+    assert.equal(forget.note, 'Older operations of this run may have been removed by retention: the ledger counts are at least these.');
+
+    assert.equal(rowValue(retry, 'Confirmed total'), undefined);
+    assert.equal(rowValue(runRecordRows(runRecord({confirmed_total: 0})), 'Confirmed total'), '0');
+});
+
+// Rejects: a missing total, claim count, time or action shown as 0, "Retry" or an empty value, and a source of a kind
+// sourceSummary() does not know shown as anything but unknown.
+// Still passes: a record whose counters are strings (they show as "—", as recordLines() shows them).
+test('runRecordRows words every source kind and shows missing values as unknown', () => {
+    const source = value => rowValue(runRecordRows(runRecord({source: value})), 'Source');
+
+    assert.equal(source({kind: 'groups', queue: 'db:emails', keys: ['a', 'b'], from: null, to: null}), '2 failure groups on “db:emails”');
+    assert.equal(source({kind: 'list', connection: 'db', queue: 'emails', class: null, tag: null}), 'the failed jobs on “db:emails”');
+    assert.equal(source({kind: 'batch', batch_id: 'b-9'}), 'the failed members of batch “b-9”');
+    assert.equal(source(null), 'an unknown selection');
+
+    const empty = runRecordRows({});
+
+    assert.equal(rowValue(empty, 'Action'), 'unknown');
+    assert.equal(rowValue(empty, 'Started by'), 'unknown');
+    assert.equal(rowValue(empty, 'Started'), '—');
+    assert.equal(rowValue(empty, 'Last ran'), '—');
+    assert.equal(rowValue(empty, 'Total'), '—');
+    assert.equal(rowValue(empty, 'Members claimed'), 'unknown');
+    assert.equal(rowValue(runRecordRows(runRecord({claimed: null})), 'Members claimed'), 'unknown');
+    assert.equal(rowValue(runRecordRows(runRecord({claimed: 0})), 'Members claimed'), '0');
+    assert.equal(rowValue(empty, 'Operations'), '— done · — published · — claimed · — aborting · — aborted');
+    assert.equal(empty.note, null);
+    assert.equal(rowValue(runRecordRows(runRecord({actor: ''})), 'Started by'), 'unknown');
+});
+
+// Rejects: a gone record (404 not_found) offered "Try again", and a timeout, a 409, a 422 or a 503 called gone.
+// Still passes: a 404 of another code treated as gone (only the run endpoint answers this path).
+test('runRecordFailure tells a gone record from a failed read', () => {
+    const failure = (status, data = {}) => runRecordFailure({response: {status, data}});
+
+    assert.deepEqual(failure(404, {error: 'not_found'}), {gone: true, text: 'This run\'s record is no longer kept.'});
+    assert.deepEqual(failure(503, {error: 'read_timeout'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(failure(409, {error: 'conflict'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(failure(422, {error: 'invalid'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(runRecordFailure({code: 'timeout'}), {gone: false, text: 'The run record could not be read.'});
+    assert.deepEqual(runRecordFailure(null), {gone: false, text: 'The run record could not be read.'});
+});
+
+// Rejects: the record of another run (a body whose ref is not the requested ref) shown as this run's record,
+// and a list, a string or null taken as a record.
+// Still passes: a record whose other fields are malformed (runRecordRows() shows them as unknown).
+test('runRecordBody takes only the record of the requested run', () => {
+    const ref = '0123456789abcdef0123456789abcdef';
+    const record = runRecord();
+
+    assert.equal(runRecordBody(record, ref), record);
+    assert.equal(runRecordBody(runRecord({ref: 'fedcba9876543210fedcba9876543210'}), ref), null);
+    assert.equal(runRecordBody(runRecord({ref: undefined}), ref), null);
+    assert.equal(runRecordBody([record], ref), null);
+    assert.equal(runRecordBody('record', ref), null);
+    assert.equal(runRecordBody(null, ref), null);
+});
+
+const REF_A = '0123456789abcdef0123456789abcdef';
+const REF_B = 'fedcba9876543210fedcba9876543210';
+
+/** A panel of REF_A that read its record at 1765003600 (06:46:40 UTC). */
+function readPanel() {
+    return runPanelRead(runPanelOpened(closedRunPanel(), REF_A), runRecord(), 1765003600);
+}
+
+// Rejects: a reopened panel that drops the last view of its run (the panel jumps back to "Reading…"), and a panel
+// opened for another run that shows the view of the old one.
+// Still passes: a panel that keeps the view of a run across a close and a reopen when the record changed meanwhile
+// (the reopen reads it again and replaces it).
+test('runPanelOpened keeps the view of the same run only', () => {
+    const closed = runPanelClosed(readPanel());
+
+    assert.equal(closed.open, false);
+    assert.equal(closed.state, 'idle');
+    assert.equal(closed.ref, REF_A);
+    assert.notEqual(closed.view, null);
+    assert.equal(closed.readAt, 1765003600);
+
+    const reopened = runPanelOpened(closed, REF_A);
+
+    assert.deepEqual([reopened.open, reopened.state, reopened.ref, reopened.readAt], [true, 'loading', REF_A, 1765003600]);
+    assert.equal(reopened.view, closed.view);
+
+    const other = runPanelOpened(closed, REF_B);
+
+    assert.deepEqual([other.ref, other.view, other.readAt], [REF_B, null, null]);
+    assert.deepEqual(closedRunPanel(), {open: false, ref: null, state: 'idle', view: null, readAt: null, failure: null});
+});
+
+// Rejects: a gone record (404) that keeps showing the old rows, and a timeout or a 503 that drops them.
+// Still passes: a failure kept for a panel that was closed meanwhile (the caller ignores answers of a closed panel).
+test('runPanelFailed drops the view only for a gone record', () => {
+    const loading = runPanelOpened(readPanel(), REF_A);
+    const gone = runPanelFailed(loading, {response: {status: 404, data: {error: 'not_found'}}});
+
+    assert.deepEqual([gone.state, gone.view, gone.readAt, gone.failure.gone], ['failed', null, null, true]);
+
+    const failed = runPanelFailed(loading, {response: {status: 503, data: {error: 'read_timeout'}}});
+
+    assert.deepEqual([failed.state, failed.readAt, failed.failure.gone], ['failed', 1765003600, false]);
+    assert.equal(failed.view, loading.view);
+    assert.equal(runPanelFailed(loading, {code: 'timeout'}).view, loading.view);
+
+    // A body that is not this run's record (null from runRecordBody) keeps the rows, now stale.
+    const malformed = runPanelFailed(loading, null);
+
+    assert.deepEqual([malformed.state, malformed.readAt, malformed.view === loading.view], ['failed', 1765003600, true]);
+    assert.equal(runPanelCaption(malformed, 1765003700).retry, true);
+});
+
+// Rejects: a panel that keeps the time of its first read after a later read replaced the rows, so a following
+// failure would date the new rows with the old time.
+test('runPanelRead dates the rows by the newest read', () => {
+    const reread = runPanelRead(runPanelOpened(runPanelClosed(readPanel()), REF_A), runRecord(), 1765003900);
+
+    assert.equal(reread.readAt, 1765003900);
+
+    const stale = runPanelFailed(runPanelOpened(runPanelClosed(reread), REF_A), {response: {status: 503, data: {}}});
+
+    assert.equal(runPanelCaption(stale, 1765004000).text, 'Could not be read again; these are the values of 06:51:40.');
+});
+
+// Rejects: a panel that keeps the open state or the view of the old run when another run (or none) holds the job.
+// Still passes: an object copy for an unchanged ref (the caller compares by identity only to skip a write).
+test('runPanelForRef closes and drops the panel when another run holds the job', () => {
+    const panel = readPanel();
+
+    assert.equal(runPanelForRef(panel, REF_A), panel);
+    assert.deepEqual(runPanelForRef(panel, REF_B), closedRunPanel());
+    assert.deepEqual(runPanelForRef(panel, null), closedRunPanel());
+
+    const empty = closedRunPanel();
+
+    assert.equal(runPanelForRef(empty, REF_B), empty);
+});
+
+// Rejects: a caption that says nothing while kept rows are being read again, a stale view without its read time
+// or without Try again, a 404 or a failure without a kept view that gets the stale caption, and a caption on a
+// fresh view.
+// Still passes: another wording of the same caption in the template (it renders the text as given).
+test('runPanelCaption says when the kept rows are being read again or are stale', () => {
+    const now = 1765003700;
+    const fresh = readPanel();
+
+    assert.deepEqual(runPanelCaption(fresh, now), {text: '', retry: false});
+
+    const loading = runPanelOpened(runPanelClosed(fresh), REF_A);
+
+    assert.deepEqual(runPanelCaption(loading, now), {text: 'Reading again…', retry: false});
+
+    const stale = runPanelFailed(loading, {response: {status: 503, data: {}}});
+
+    assert.deepEqual(runPanelCaption(stale, now), {text: 'Could not be read again; these are the values of 06:46:40.', retry: true});
+    assert.deepEqual(runPanelCaption(stale, now + 86400), {text: 'Could not be read again; these are the values of 2025-12-06 06:46:40.', retry: true});
+
+    assert.deepEqual(runPanelCaption(runPanelFailed(loading, {response: {status: 404, data: {}}}), now), {text: '', retry: false});
+    assert.deepEqual(runPanelCaption(runPanelOpened(closedRunPanel(), REF_A), now), {text: '', retry: false});
+    assert.deepEqual(runPanelCaption(runPanelFailed(runPanelOpened(closedRunPanel(), REF_A), null), now), {text: '', retry: false});
 });
