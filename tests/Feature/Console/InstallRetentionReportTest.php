@@ -60,6 +60,8 @@ final class InstallRetentionReportTest extends TestCase
      * Rejects: an install that reports the fence retention as the retention of finished operations (the tick
      * trims those by orrery.operations.retention_days), that swaps the two keys, or that reads a key with
      * another rule than the tick's (a 0 or a fraction the tick keeps, shown as the default).
+     * a negative or non-numeric value that is not shown as the default of 30 (the tick would move a negative
+     * cutoff into the future), or a bulk-run line without the tick's one-hour floor.
      * Still passes: an install that shows a non-numeric value as the default of 30 without a warning.
      */
     public function test_install_reports_the_fence_and_the_operation_retention_separately(): void
@@ -71,7 +73,7 @@ final class InstallRetentionReportTest extends TestCase
         $output = (string) preg_replace('/\s+/', ' ', Artisan::output());
 
         self::assertMatchesRegularExpression('/Fence rows are kept \.* 30 days/', $output);
-        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept \.* 7 days/', $output);
+        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept from their start(?: \.*)? 7 days\b(?! \(bulk)/', $output);
         self::assertStringNotContainsString('Fence rows and finished operations', $output);
 
         $this->app['config']->set('orrery.retry.fence_retention_days', 0);
@@ -81,7 +83,23 @@ final class InstallRetentionReportTest extends TestCase
         $output = (string) preg_replace('/\s+/', ' ', Artisan::output());
 
         self::assertMatchesRegularExpression('/Fence rows are kept \.* 0 days/', $output);
-        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept \.* 1\.5 days/', $output);
+        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept from their start(?: \.*)? 1\.5 days\b(?! \(bulk)/', $output);
+
+        $this->app['config']->set('orrery.retry.fence_retention_days', -1);
+        $this->app['config']->set('orrery.operations.retention_days', 'abc');
+
+        self::assertSame(0, Artisan::call('orrery:install'));
+        $output = (string) preg_replace('/\s+/', ' ', Artisan::output());
+
+        self::assertMatchesRegularExpression('/Fence rows are kept \.* 30 days/', $output, 'A negative value reads as the default.');
+        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept from their start(?: \.*)? 30 days/', $output, 'A non-numeric value reads as the default.');
+
+        $this->app['config']->set('orrery.operations.retention_days', 0);
+
+        self::assertSame(0, Artisan::call('orrery:install'));
+        $output = (string) preg_replace('/\s+/', ' ', Artisan::output());
+
+        self::assertMatchesRegularExpression('/Finished operations and bulk runs are kept from their start(?: \.*)? 0 days \(bulk runs at least 1 hour\)/', $output);
     }
 
     /**

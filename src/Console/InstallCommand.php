@@ -12,6 +12,7 @@ use Justrau\Orrery\Database\Schema\DeferredIndexes;
 use Justrau\Orrery\Database\Schema\IndexBuild;
 use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Database\Schema\SchemaStatus;
+use Justrau\Orrery\Http\Bulk\BulkRun;
 use Justrau\Orrery\Http\Controllers\HealthController;
 use Justrau\Orrery\Http\Controllers\PingController;
 use Justrau\Orrery\Maintenance\RetentionPolicy;
@@ -238,7 +239,9 @@ class InstallCommand extends Command
 
         // Each from its own key, read as the tick's OperationRetentionPhase reads it.
         $this->components->twoColumnDetail('Fence rows are kept', $fenceDays.' days');
-        $this->components->twoColumnDetail('Finished operations and bulk runs are kept', $operationDays.' days');
+        // Counted from the start of an operation or bulk run (created_at); the tick keeps a bulk run at least its hour.
+        $bulkFloor = $operationDays * 86400 < BulkRun::EXPIRY_SECONDS ? ' (bulk runs at least 1 hour)' : '';
+        $this->components->twoColumnDetail('Finished operations and bulk runs are kept from their start', $operationDays.' days'.$bulkFloor);
         $this->components->twoColumnDetail('A package publication times out after', "{$timeout} seconds");
     }
 
