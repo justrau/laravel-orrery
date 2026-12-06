@@ -12,6 +12,7 @@ use Justrau\Orrery\Http\Lists\Scan;
 use Justrau\Orrery\Http\Lists\ScanItem;
 use Justrau\Orrery\Http\Tags;
 use Justrau\Orrery\Lifecycle\JobStore;
+use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\LockedChunks;
 use LogicException;
@@ -140,6 +141,10 @@ final class BulkMembers
      */
     public function count(int $cap, ?BulkCursor $after, int $budget, array $statuses = self::STATUSES): array
     {
+        // `retrying` before `failed`: an abort (RetryFinalizer) turns a retrying row failed with its keys, and a
+        // range read after that change counts it again (an over-count), never zero times. A failed row that a
+        // retry claims meanwhile is held, and a run never acts on a held row.
+        $statuses = [...array_intersect($statuses, ['retrying']), ...array_diff($statuses, ['retrying'])];
         $count = 0;
         $atLeast = false;
         $limited = false;
@@ -192,7 +197,11 @@ final class BulkMembers
     {
         $total = 0;
 
-        foreach ($ranges as $range) {
+        foreach ($ranges as $index => $range) {
+            if ($index > 0) {
+                Hooks::reach(CappedCount::NEXT_RANGE);
+            }
+
             $position = $after;
 
             do {

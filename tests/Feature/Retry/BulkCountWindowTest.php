@@ -9,6 +9,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Testing\TestResponse;
 use Justrau\Orrery\Failures\GroupKey;
 use Justrau\Orrery\Http\Bulk\BulkRun;
+use Justrau\Orrery\Http\Lists\CappedCount;
 use Justrau\Orrery\Orrery;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\CommittedReads;
@@ -167,7 +168,7 @@ final class BulkCountWindowTest extends RetryTestCase
      */
     public function test_a_count_of_several_chunks_counts_each_member_once_and_the_late_failure(): void
     {
-        $this->app->make(CommittedReads::class)->useLimitsForTesting(null, 2);
+        $this->app->make(CommittedReads::class)->useChunkRowsForTesting(2);
         $at = Clock::now() - 3600;
         // Newest first: newer (3), the late failure, older (2): chunks [n3, n2], [n1, late], [o2, o1].
         $older = $this->seedFailures(2, ['queue' => 'race'], $at);
@@ -192,14 +193,14 @@ final class BulkCountWindowTest extends RetryTestCase
     }
 
     /**
-     * Rejects, on MySQL and MariaDB: a deadline that bounds the whole chunked count instead of the conflicts of
-     * one chunk. The count reads 25 chunks of two rows, slowed to about 10 ms each, so it outlasts the 0.2 s
-     * deadline; nothing holds a lock, and the count still succeeds.
+     * Rejects, on MySQL and MariaDB: a conflict deadline that bounds the whole chunked count. The count reads 26
+     * chunks of two rows, each 0.5 s on the monotonic clock, so it outlasts the 5 s deadline (and stays below the
+     * 20 s ceiling); nothing holds a lock, and the count still succeeds.
      * Would still pass: a whole-count deadline that is checked only on a conflict (the next test has one).
      */
     public function test_a_count_longer_than_the_deadline_succeeds_without_locks(): void
     {
-        $this->slowChunks(0.2);
+        $this->slowChunks(0.5);
         $this->seedFailures(50, ['queue' => 'race'], Clock::now() - 3600);
 
         $frozen = $this->app->make(BulkRun::class)->freeze(BulkRun::RETRY, ['kind' => 'list', 'connection' => 'database', 'queue' => 'race'], false);
@@ -209,14 +210,14 @@ final class BulkCountWindowTest extends RetryTestCase
 
     /**
      * Rejects, on MySQL and MariaDB: a deadline that starts with the count, not with a chunk's first conflict.
-     * The late failure is the oldest row, alone in the last chunk, reached after the 0.2 s deadline; its writer
+     * The late failure is the oldest row, alone in the last chunk, reached after 13 s (0.5 s per chunk); its writer
      * commits at the first conflict, so a per-chunk deadline reads the chunk again and counts it, and a
      * whole-count deadline answers 503.
      * Would still pass: a per-chunk deadline that never fails (the read_failed tests below reject that).
      */
     public function test_a_late_conflict_after_the_deadline_of_the_count_is_read_again(): void
     {
-        $this->slowChunks(0.2);
+        $this->slowChunks(0.5);
         $at = Clock::now() - 3600;
         $this->seedFailures(50, ['queue' => 'race'], $at);
         $late = $this->seedPending(['queue' => 'race']);
@@ -234,9 +235,71 @@ final class BulkCountWindowTest extends RetryTestCase
     }
 
     /**
+     * Rejects, on MySQL and MariaDB: a chunked count without a ceiling, or one that gives a raw 500. Each chunk
+     * read is 10 s later on the monotonic clock and nothing holds a lock, so the second chunk passes the 20 s
+     * ceiling: 503 `read_failed` with the reason.
+     * Would still pass: a ceiling of 10 to 20 s (the clock moves 10 s per chunk).
+     */
+    public function test_a_count_that_passes_the_ceiling_answers_read_failed(): void
+    {
+        if (! $this->locks()) {
+            self::markTestSkipped('Only MySQL and MariaDB count in chunks.');
+        }
+
+        $this->slowChunks(10);
+        $this->seedFailures(6, ['queue' => 'race'], Clock::now() - 3600);
+
+        $this->actingAs(new User)->postJson('/orrery/api/bulk/freeze', ['action' => 'retry', 'source' => ['kind' => 'list', 'connection' => 'database', 'queue' => 'race']])
+            ->assertStatus(503)
+            ->assertJsonPath('error', 'read_failed')
+            ->assertJsonPath('message', 'The count could not be taken within 20 seconds. Narrow the selection, or try again.');
+    }
+
+    /**
+     * Rejects: a count that reads the `failed` range before the `retrying` one. A retry aborts between the two
+     * ranges (RetryFinalizer: retrying to failed, keys kept), so that count sees the row in neither range, and
+     * the run then retries it uncounted. Read retrying first, the row is counted (twice: a harmless over-count).
+     * The source of every failure has one range per status, on every engine.
+     * Would still pass: a count that reads the ranges in the other order but counts a row twice anyway.
+     */
+    public function test_a_retry_aborted_between_the_ranges_of_the_count_is_counted(): void
+    {
+        $at = Clock::now() - 3600;
+        $failed = $this->seedFailures(2, [], $at);
+        [$aborted] = $this->seedFailures(1, ['status' => 'retrying', 'operation_id' => '00000000-0000-4000-8000-0000000000ab'], $at + 5);
+        $mirror = $this->mirror();
+        $this->onHook(static function (string $point) use ($mirror, $aborted): void {
+            static $done = false;
+
+            if ($point === CappedCount::NEXT_RANGE && ! $done) {
+                $done = true;
+                $mirror->table('orrery_jobs')->where('uuid', $aborted)->update(['status' => 'failed', 'operation_id' => null]);
+            }
+        });
+        $runs = $this->app->make(BulkRun::class);
+
+        $frozen = $runs->freeze(BulkRun::RETRY, ['kind' => 'list'], false);
+        $acted = [];
+        $after = null;
+
+        for ($page = 0; $page < 10; $page++) {
+            $result = $runs->run($frozen['frozen']['token'], $after, null, 'cli', 'cli');
+            $acted = [...$acted, ...array_column(array_filter($result['results'], static fn (array $item): bool => $item['outcome'] === BulkRun::ACCEPTED), 'id')];
+            $after = $result['next_after'];
+
+            if ($result['done']) {
+                break;
+            }
+        }
+
+        self::assertSame($this->sorted([...$failed, $aborted]), $this->sorted($acted), 'the run retries the aborted row too');
+        self::assertGreaterThanOrEqual(count($acted), $frozen['frozen']['total']['count'], 'the count includes every row the run acts on');
+    }
+
+    /**
      * Rejects: a freeze that acts (or answers 200) while a failure below its bound stays uncommitted past the
      * deadline, or that gives a raw 500 instead of 503 `read_failed` with the reason.
-     * Would still pass: a deadline longer than the seam's (the seam shortens it to 0.3 s).
+     * Would still pass: a deadline shorter than 5 s (the clock moves by exactly 5 s at the first wait).
      */
     public function test_a_freeze_whose_rows_stay_locked_answers_read_failed(): void
     {
@@ -244,7 +307,7 @@ final class BulkCountWindowTest extends RetryTestCase
             self::markTestSkipped('SQLite has one writer: nothing below the bound stays uncommitted.');
         }
 
-        $this->app->make(CommittedReads::class)->useLimitsForTesting(0.3);
+        $this->expireAtFirstWait();
         $at = Clock::now() - 3600;
         $this->seedFailures(2, ['queue' => 'race'], $at);
         $late = $this->seedPending(['queue' => 'race']);
@@ -267,7 +330,7 @@ final class BulkCountWindowTest extends RetryTestCase
             self::markTestSkipped('SQLite has one writer: nothing below the bound stays uncommitted.');
         }
 
-        $this->app->make(CommittedReads::class)->useLimitsForTesting(0.3);
+        $this->expireAtFirstWait();
         $at = Clock::now() - 3600;
         $this->seedFailures(2, ['queue' => 'race'], $at);
         $late = $this->seedPending(['queue' => 'race']);
@@ -279,15 +342,28 @@ final class BulkCountWindowTest extends RetryTestCase
     }
 
     /**
-     * Chunks of two rows, each read about 10 ms late (MySQL and MariaDB), and
-     * a conflict deadline of $deadline seconds.
+     * Chunks of two rows, each read $seconds later on the monotonic clock
+     * (MySQL and MariaDB).
      */
-    private function slowChunks(float $deadline): void
+    private function slowChunks(float $seconds): void
     {
-        $this->app->make(CommittedReads::class)->useLimitsForTesting($deadline, 2);
-        $this->onHook(static function (string $point): void {
+        $this->app->make(CommittedReads::class)->useChunkRowsForTesting(2);
+        $this->onHook(static function (string $point) use ($seconds): void {
             if ($point === LockedChunks::CHUNK) {
-                usleep(10_000);
+                Clock::advanceMonotonicForTesting($seconds);
+            }
+        });
+    }
+
+    /**
+     * The conflict deadline passes at the first wait (the monotonic clock
+     * moves by DEADLINE_SECONDS).
+     */
+    private function expireAtFirstWait(): void
+    {
+        $this->onHook(static function (string $point): void {
+            if ($point === self::WAITING) {
+                Clock::advanceMonotonicForTesting(CommittedReads::DEADLINE_SECONDS);
             }
         });
     }

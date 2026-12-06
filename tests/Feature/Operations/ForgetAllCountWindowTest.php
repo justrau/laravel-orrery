@@ -50,7 +50,7 @@ final class ForgetAllCountWindowTest extends TestCase
         parent::setUp();
         $this->setUpForgets();
         // Two rows per locking read on MySQL and MariaDB: the open record or failure is in the second chunk.
-        $this->app->make(CommittedReads::class)->useLimitsForTesting(null, 2);
+        $this->app->make(CommittedReads::class)->useChunkRowsForTesting(2);
     }
 
     protected function tearDown(): void
@@ -130,7 +130,12 @@ final class ForgetAllCountWindowTest extends TestCase
             self::markTestSkipped('SQLite has one writer: nothing below the bound stays uncommitted.');
         }
 
-        $this->app->make(CommittedReads::class)->useLimitsForTesting(0.3);
+        // The deadline passes at the first wait (the monotonic clock moves, no sleep).
+        Hooks::$callback = static function (string $point): void {
+            if ($point === self::WAITING) {
+                Clock::advanceMonotonicForTesting(CommittedReads::DEADLINE_SECONDS);
+            }
+        };
         $counted = $this->providerOnly();
         $this->primary()->beginTransaction();
         $this->open = $this->primary();

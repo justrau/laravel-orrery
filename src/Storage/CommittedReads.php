@@ -50,32 +50,32 @@ use stdClass;
  * When the writers or other row locks of the selection (a retention batch,
  * another run's claims, a clear) stay for DEADLINE_SECONDS, the read fails
  * with CommittedReadFailed: the caller acts on nothing. On MySQL and MariaDB
- * the deadline is per chunk, from its first conflict: the length of a count
- * never fails it, and the callers' caps bound the count.
+ * the deadline is per chunk, from its first conflict, and the whole count
+ * (all its chunks) fails after COUNT_SECONDS, below PHP's usual execution
+ * limit; the callers' caps bound how many rows it reads.
  */
 final class CommittedReads
 {
     /** Before each pause of a read that waits for a writer (a test commits the writer here). */
     public const WAITING = 'committed_reads.waiting';
 
-    /** The longest wait for the writers. */
+    /** The longest wait for the writers (MySQL and MariaDB: for the conflicts of one chunk). */
     public const DEADLINE_SECONDS = 5;
+
+    /** The longest count (MySQL and MariaDB: all its chunks), below PHP's usual 30 s execution limit. */
+    public const COUNT_SECONDS = 20;
 
     /** The pauses between two tries, in milliseconds (the last one repeats). */
     private const PAUSES_MS = [2, 5, 10, 20];
 
-    /** A test seam: a shorter deadline (on this instance, a container singleton). */
-    private ?float $deadlineSecondsForTesting = null;
-
-    /** A test seam: fewer rows per locking read. */
+    /** A test seam: fewer rows per locking read (on this instance, a container singleton). */
     private ?int $chunkRowsForTesting = null;
 
     public function __construct(private readonly PackageTransaction $transactions) {}
 
-    public function useLimitsForTesting(?float $deadlineSeconds = null, ?int $chunkRows = null): void
+    public function useChunkRowsForTesting(?int $rows): void
     {
-        $this->deadlineSecondsForTesting = $deadlineSeconds;
-        $this->chunkRowsForTesting = $chunkRows;
+        $this->chunkRowsForTesting = $rows;
     }
 
     /**
@@ -100,7 +100,7 @@ final class CommittedReads
                 $session,
                 $this->transactions,
                 $session instanceof MySqlConnection && $session->isMaria() ? 'lock in share mode nowait' : 'for share nowait',
-                $this->deadlineNanoseconds(),
+                Clock::monotonic(),
                 $this->chunkRowsForTesting ?? LockedChunks::ROWS,
             )),
             default => $read(null),
@@ -121,13 +121,13 @@ final class CommittedReads
             throw new CommittedReadFailed("The table [{$table}] does not resolve, so the count cannot wait for its writers.");
         }
 
-        $deadline = hrtime(true) + $this->deadlineNanoseconds();
+        $deadline = Clock::monotonic() + self::DEADLINE_SECONDS;
         $writers = self::writers($session, (int) $relation);
 
         for ($try = 0; $writers !== []; $try++) {
             Hooks::reach(self::WAITING);
 
-            if (hrtime(true) >= $deadline) {
+            if (Clock::monotonic() >= $deadline) {
                 throw CommittedReadFailed::timedOut();
             }
 
@@ -180,12 +180,6 @@ final class CommittedReads
     private static function quoted(string $name): string
     {
         return '"'.str_replace('"', '""', $name).'"';
-    }
-
-    /** The longest wait, in nanoseconds. */
-    private function deadlineNanoseconds(): int
-    {
-        return (int) (($this->deadlineSecondsForTesting ?? self::DEADLINE_SECONDS) * 1_000_000_000);
     }
 
     private static function pause(int $try): int
