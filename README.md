@@ -48,6 +48,8 @@ php artisan migrate
 
 Then set up the queue, SQLite (if you use it), access, the workers and the scheduler: [Installation](docs/installation.md) has each step.
 
+When you upgrade, run `php artisan migrate` after Composer: a release can add a schema migration. [Upgrading](docs/upgrading.md) names the steps of each release.
+
 Open `/orrery` in your browser. In the `local` environment everyone can use it. In other environments, define the gates `viewOrrery` and `operateOrrery` in `app/Providers/OrreryServiceProvider.php` (see [Access](docs/installation.md#access)).
 
 ## Documentation
