@@ -129,7 +129,30 @@ final class TerminateClockTest extends TestCase
     }
 
     /**
-     * Rejects: a calibration for a terminate row that expired long ago and was never deleted (one extra statement per new worker, forever), and a skip that also covers a row that expired a moment ago.
+     * Rejects: a stale prefilter on the uncalibrated local clock with a window shorter than the clock error (a worker clock 45 minutes ahead reads a signal that lives 14 more minutes as expired long ago, and keeps running).
+     * Still passes: a prefilter that never skips calibration (the cost test below catches that).
+     */
+    public function test_a_worker_clock_far_ahead_still_calibrates_for_a_live_signal(): void
+    {
+        $database = DatabaseClock::now(Container::getInstance()->make(PackageSession::class)->mirror());
+        $this->mirror()->table('orrery_signals')->insert([
+            'signal' => 'terminate',
+            'scope' => 'global',
+            'scope_value' => '',
+            'issued_at' => Clock::toDecimal($database - 16 * 60),
+            'expires_at' => SignalState::dateTime($database - 16 * 60 + SignalState::TERMINATE_TTL_MINUTES * 60),
+        ]);
+
+        // The worker started before the signal; its clock runs 45 minutes ahead.
+        $this->hostClock(+2700);
+        $this->clockReads = [];
+
+        self::assertNotNull((new SignalState)->terminateIssuedAfter('database', 'default', Clock::now() - 3600), 'the local clock dropped a live signal before the calibration');
+        self::assertCount(1, $this->clockReads, 'the worker did not calibrate once');
+    }
+
+    /**
+     * Rejects: a calibration for a terminate row that expired more than a day ago and was never deleted (one extra statement per new worker, forever), and a skip that also covers a row that expired a moment ago.
      */
     public function test_a_long_expired_terminate_row_needs_no_calibration(): void
     {
@@ -138,16 +161,16 @@ final class TerminateClockTest extends TestCase
             'signal' => 'terminate',
             'scope' => 'global',
             'scope_value' => '',
-            'issued_at' => Clock::toDecimal($database - 7200),
-            'expires_at' => SignalState::dateTime($database - SignalState::TERMINATE_TTL_MINUTES * 60 - 60),
+            'issued_at' => Clock::toDecimal($database - SignalState::STALE_TERMINATE_SECONDS - 7200),
+            'expires_at' => SignalState::dateTime($database - SignalState::STALE_TERMINATE_SECONDS - 60),
         ]);
         $this->clockReads = [];
 
         self::assertNull((new SignalState)->terminateIssuedAfter('database', 'default', Clock::now() - 60));
-        self::assertSame([], $this->clockReads, 'a worker calibrated for a terminate row that expired more than one TTL ago');
+        self::assertSame([], $this->clockReads, 'a worker calibrated for a terminate row that expired more than a day ago');
 
-        // A row that expired a minute ago may still be live on a calibrated clock: the worker calibrates.
-        $this->mirror()->table('orrery_signals')->update(['expires_at' => SignalState::dateTime($database - 60)]);
+        // A row that expired an hour ago may still be live on a calibrated clock: the worker calibrates.
+        $this->mirror()->table('orrery_signals')->update(['expires_at' => SignalState::dateTime($database - 3600)]);
         SignalState::flushCache();
         self::assertNull((new SignalState)->terminateIssuedAfter('database', 'default', Clock::now() - 60));
         self::assertCount(1, $this->clockReads);
