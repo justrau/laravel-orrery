@@ -17,8 +17,9 @@ use Symfony\Component\Console\Attribute\AsCommand;
  * - `orrery:forget <uuid>` forgets the current occurrence of the job's
  *   mirror row (ForgetService::forget(), source `cli`, actor `cli`).
  * - `orrery:forget --all [--connection=] [--queue=]` forgets every record of
- *   the scope (ForgetAllRecords): each delete is its own autocommit
- *   statement, guarded like a single forget, with no operation row. With
+ *   the scope (ForgetAllRecords): each failed-record delete is its own
+ *   autocommit statement (a mirror row goes with its dependents in one
+ *   package transaction), guarded like a single forget, with no operation row. With
  *   SQL failed records, an exact walk bounded by the largest id at the
  *   preview; with the null failer, a walk of the failed mirror rows bounded
  *   by the largest occurrence id at the preview. `--queue` alone matches

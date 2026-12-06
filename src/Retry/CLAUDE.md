@@ -41,7 +41,7 @@ An error before COMMIT aborts; a COMMIT error gives `uncertain`, and `Publicatio
 
 Refusals; the record; the claim (hold the row, `claimed`, deadlines = now + `WINDOW_SECONDS`, 60); mode `before`: the fenced `DELETE … WHERE id = ? AND uuid = ?`; the mirror delete with its dependents and `done`. A COMMIT error is uncertain, and the runner decides.
 
-`orrery:forget --all` (`ForgetAllRecords`): a keyset walk over the failed table by `id`, bounded by the largest id at its start; each delete is its own autocommit statement; the scope is byte-exact. With the null failer it walks the failed mirror rows by (`failed_at`, `id`), bounded by that key and by the largest `occurrence_id` at the preview (`failed_at` is a worker's clock, so only the occurrence bound keeps a later failure out).
+`orrery:forget --all` (`ForgetAllRecords`): a keyset walk over the failed table by `id`, bounded by the largest id at its start; each delete is its own autocommit statement; the scope is byte-exact. With the null failer it walks the failed mirror rows by (`failed_at`, `id`), bounded by that key and by the largest `occurrence_id` at the preview (`failed_at` is a worker's clock, so only the occurrence bound keeps a later failure out, except the commit-order window in `docs/known-limits.md`). The preview counts by the key bound only (an upper bound, covered by the indexes).
 
 ## The runner and the resolver
 
