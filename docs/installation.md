@@ -34,7 +34,7 @@ Orrery is on [Packagist](https://packagist.org/packages/justrau/laravel-orrery).
 
    - publishes `config/orrery.php` (tag `orrery-config`);
    - publishes `app/Providers/OrreryServiceProvider.php` (tag `orrery-provider`) and adds it to `bootstrap/providers.php`. Without that file, add the provider to your providers list yourself;
-   - publishes the package migration into `database/migrations` (tag `orrery-migrations`);
+   - publishes the package migrations into `database/migrations` (tag `orrery-migrations`): the main migration `2026_09_23_000000_create_orrery_tables.php` and the schema upgrades `*_upgrade_orrery_schema_to_v<N>.php`;
    - writes one fence migration for each other database that needs the fence table `orrery_fences` (see [Retry and forget](operations.md#retry-and-forget));
    - reports the package database, the schema state, the missing fence tables and invalid retention settings. It exits 1 when it refuses the package database (an `orrery.database` on the SQLite file of your queue, failed jobs, batches or cache).
 
@@ -42,7 +42,7 @@ Orrery is on [Packagist](https://packagist.org/packages/justrau/laravel-orrery).
 
    The package migration does nothing when the package tables of this release already exist, so a second `migrate` from another migrations table keeps them.
 
-   **A rollback of the package migration drops every package table and its rows, from whichever database's migrations table it runs.** `migrate:rollback`, `migrate:reset` or `migrate:refresh` on any database that recorded the package migration drops the tables on `ORRERY_CONNECTION`. If you run `migrate` for several databases (a database per tenant), set `ORRERY_LOAD_MIGRATIONS=false`, move the published package migration out of the tenants' migration path, and run it with `--path` on the database of `ORRERY_CONNECTION` only.
+   **A rollback of the package migration drops every package table and its rows, from whichever database's migrations table it runs.** `migrate:rollback`, `migrate:reset` or `migrate:refresh` on any database that recorded the package migration drops the tables on `ORRERY_CONNECTION`. If you run `migrate` for several databases (a database per tenant), set `ORRERY_LOAD_MIGRATIONS=false`, move every published package migration (`*_create_orrery_tables.php` and `*_upgrade_orrery_schema_to_v*.php`) out of the tenants' migration path, and run them with `--path` on the database of `ORRERY_CONNECTION` only. An upgrade migration left in the tenants' path fails a tenant's `migrate` with "holds no Orrery tables".
 
 ## The queue
 
