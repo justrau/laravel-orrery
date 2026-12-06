@@ -85,6 +85,25 @@ final class InstallRetentionReportTest extends TestCase
     }
 
     /**
+     * Rejects: an install that does not warn about an ORRERY_PING_LONG_WAITS value it does not understand (the check
+     * then stays on), or that warns about a known on or off word.
+     */
+    public function test_install_warns_about_an_unknown_long_waits_value(): void
+    {
+        foreach (['on', 'off', 'false', null] as $known) {
+            $this->app['config']->set('orrery.ping.long_waits', $known);
+            self::assertSame(0, Artisan::call('orrery:install'));
+            self::assertStringNotContainsString('ORRERY_PING_LONG_WAITS', Artisan::output());
+        }
+
+        $this->app['config']->set('orrery.ping.long_waits', 'ture');
+        self::assertSame(0, Artisan::call('orrery:install'));
+        $output = Artisan::output();
+        self::assertStringContainsString('ORRERY_PING_LONG_WAITS holds a value Orrery does not understand', $output);
+        self::assertStringNotContainsString('ture', $output);
+    }
+
+    /**
      * Rejects: an install that does not warn about a ping token that is too short (the route stays off), or that
      * warns when no token is set.
      */

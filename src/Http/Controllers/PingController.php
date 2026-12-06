@@ -10,6 +10,7 @@ use Illuminate\Http\Response;
 use Justrau\Orrery\Http\QueryTooLong;
 use Justrau\Orrery\Http\RawQuery;
 use Justrau\Orrery\Monitoring\Ping;
+use Justrau\Orrery\Monitoring\PingLongWaits;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\HostFiles;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
@@ -154,21 +155,28 @@ class PingController
      * `host_sqlite` (the limiter's store writes a host SQLite file, so the
      * limit is skipped), `store_missing` (no such store: the limit is
      * skipped) or `store_not_persistent` (an `array` or `null` store keeps
-     * nothing between requests).
+     * nothing between requests). `long_waits` `on` or `off` is the
+     * `long_waits` check (Monitoring\PingLongWaits::read()), and
+     * `long_waits_invalid` is true when the package did not understand
+     * `ping.long_waits` (the check then stays on). The value itself is left
+     * out: a value that is not one of the words can be anything, also a
+     * secret pasted into the wrong variable.
      *
-     * @return array{token: 'missing'|'too_short'|'set', rate_limit: 'on'|'off'|null, rate_limit_off: 'host_sqlite'|'store_missing'|'store_not_persistent'|null}
+     * @return array{token: 'missing'|'too_short'|'set', rate_limit: 'on'|'off'|null, rate_limit_off: 'host_sqlite'|'store_missing'|'store_not_persistent'|null, long_waits: 'on'|'off', long_waits_invalid: bool}
      */
     public static function state(): array
     {
         $token = self::tokenState(config('orrery.ping.token'));
+        $longWaits = PingLongWaits::read(config('orrery.ping.long_waits'));
+        $longWaits = ['long_waits' => $longWaits['on'] ? 'on' : 'off', 'long_waits_invalid' => $longWaits['invalid']];
 
         if ($token !== 'set') {
-            return ['token' => $token, 'rate_limit' => null, 'rate_limit_off' => null];
+            return ['token' => $token, 'rate_limit' => null, 'rate_limit_off' => null, ...$longWaits];
         }
 
         $off = self::limiterOff();
 
-        return ['token' => $token, 'rate_limit' => $off === null ? 'on' : 'off', 'rate_limit_off' => $off];
+        return ['token' => $token, 'rate_limit' => $off === null ? 'on' : 'off', 'rate_limit_off' => $off, ...$longWaits];
     }
 
     /**

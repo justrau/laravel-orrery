@@ -135,7 +135,10 @@ return [
     // failed token checks in a minute. It fails (503) when the tick is older than
     // tick_max_age seconds, the package database or schema is not usable,
     // observations were dropped, or (long_waits true) a queue that is not
-    // paused is over its long-wait limit.
+    // paused is over its long-wait limit. long_waits takes true, on, yes, 1
+    // or false, off, no, 0, empty (env() also reads null and empty as empty);
+    // any other value keeps the check on, and /orrery/api/health flags it
+    // (ping.long_waits_invalid).
     'ping' => [
         'token' => env('ORRERY_PING_TOKEN'),
         'tick_max_age' => (int) env('ORRERY_PING_TICK_MAX_AGE', 300),
