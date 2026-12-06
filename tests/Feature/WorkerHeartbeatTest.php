@@ -41,14 +41,16 @@ class WorkerHeartbeatTest extends ControllerTest
      */
     public function test_throttle_prevents_repeated_writes_within_the_interval(): void
     {
+        Clock::freezeMonotonicForTesting();
         $start = Carbon::createFromTimestamp(1_790_000_000.5, 'UTC');
         Carbon::setTestNow($start);
         $this->actAsWorker();
         event(new Looping('database', 'default'));
         $firstSeenAt = $this->mirror()->table('orrery_worker_heartbeats')->value('last_seen_at');
 
-        // 14.9 s later: still inside the 15 s interval.
-        Carbon::setTestNow($start->copy()->addMilliseconds(14_900));
+        // 14.5 s later: still inside the 15 s interval.
+        Clock::advanceMonotonicForTesting(14.5);
+        Carbon::setTestNow($start->copy()->addMilliseconds(14_500));
 
         event(new Looping('database', 'default'));
         event(new Looping('database', 'default'));
@@ -62,6 +64,7 @@ class WorkerHeartbeatTest extends ControllerTest
         );
 
         // 15 s after the first write, the next Looping event writes again.
+        Clock::advanceMonotonicForTesting(0.5);
         Carbon::setTestNow($start->copy()->addSeconds(15));
         event(new Looping('database', 'default'));
 
@@ -73,10 +76,53 @@ class WorkerHeartbeatTest extends ControllerTest
     }
 
     /**
+     * Rejects: a throttle that measures the interval on the wall clock. A
+     * wall clock that steps back an hour (a VM resume and an NTP step) then
+     * holds every heartbeat back for an hour, and the dashboard drops a live
+     * worker.
+     */
+    public function test_a_wall_clock_step_back_does_not_hold_the_heartbeat_back(): void
+    {
+        Clock::freezeMonotonicForTesting();
+        $start = Carbon::createFromTimestamp(1_790_000_000.5, 'UTC');
+        Carbon::setTestNow($start);
+        $this->actAsWorker();
+        event(new Looping('database', 'default'));
+
+        Carbon::setTestNow($start->copy()->subSeconds(3600));
+        Clock::advanceMonotonicForTesting(15);
+        event(new Looping('database', 'default'));
+
+        $this->assertSame(
+            Clock::toDecimal(1_789_996_400.5),
+            $this->decimal($this->mirror()->table('orrery_worker_heartbeats')->value('last_seen_at')),
+            'the first Looping event after the interval did not write the new wall time',
+        );
+    }
+
+    /**
+     * Rejects: a throttle whose "never written" state is the time 0.0. A
+     * monotonic clock counts from an arbitrary point (the host's boot), so a
+     * process on a freshly booted host would skip its first heartbeats.
+     */
+    public function test_the_first_write_of_a_process_passes_on_a_monotonic_clock_near_zero(): void
+    {
+        Clock::freezeMonotonicForTesting();
+        // The monotonic clock now reads 1 s: a host that booted a second ago.
+        Clock::advanceMonotonicForTesting(1.0 - Clock::monotonic());
+        $this->actAsWorker();
+
+        event(new Looping('database', 'default'));
+
+        $this->assertSame(1, $this->mirror()->table('orrery_worker_heartbeats')->count(), 'the first write of the process was throttled');
+    }
+
+    /**
      * Rejects: a worker id that changes between two writes of one process, or a worker id from the first write time.
      */
     public function test_one_process_keeps_its_worker_id(): void
     {
+        Clock::freezeMonotonicForTesting();
         $start = Carbon::createFromTimestamp(1_790_000_000.5, 'UTC');
         Carbon::setTestNow($start);
         $this->actAsWorker();
@@ -84,6 +130,7 @@ class WorkerHeartbeatTest extends ControllerTest
         $first = $this->mirror()->table('orrery_worker_heartbeats')->sole();
 
         // A write after the throttle interval updates the same row.
+        Clock::advanceMonotonicForTesting(16);
         Carbon::setTestNow($start->copy()->addSeconds(16));
         event(new Looping('database', 'high'));
 

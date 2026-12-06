@@ -42,9 +42,12 @@ class RecordWorkerHeartbeat implements WatchesItself
     public const DEFAULT_INTERVAL = 15.0;
 
     /**
-     * The throttle: the time of this process's last heartbeat write.
+     * The throttle: the monotonic time (Clock::monotonic(), which needs no
+     * container lookup on the hot path) of this process's last heartbeat
+     * write, or null before the first. A change of the wall clock never
+     * moves it; the row's last_seen_at stays on the wall clock.
      */
-    protected float $lastWrittenAt = 0.0;
+    protected ?float $lastWrittenAt = null;
 
     public function handle(Looping|JobProcessing|WorkerStarting $event): ?bool
     {
@@ -85,9 +88,10 @@ class RecordWorkerHeartbeat implements WatchesItself
      */
     public static function write(string $connection, ?string $queues = null): void
     {
-        $now = Clock::now();
+        $now = Clock::monotonic();
+        $last = self::bound()->lastWrittenAt;
 
-        if ($now - self::bound()->lastWrittenAt < self::interval()) {
+        if ($last !== null && $now - $last < self::interval()) {
             return;
         }
 
@@ -104,7 +108,7 @@ class RecordWorkerHeartbeat implements WatchesItself
      */
     public static function resetThrottle(): void
     {
-        self::bound()->lastWrittenAt = 0.0;
+        self::bound()->lastWrittenAt = null;
     }
 
     /**
