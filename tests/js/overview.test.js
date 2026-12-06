@@ -150,6 +150,17 @@ test('an unknown native state is never Running, and a possible pause is not Paus
     assert.deepEqual(queueState({...known, native_unknown: true, pauses: [cause('queue', 'orrery', {possible: true})], over_limit: true, processes: 3}).pill, {key: 'over', label: 'Over limit'});
 });
 
+// A rollback-mode SQLite file reads neither the backlog nor the pause, as on the Queues screen. Rejects: "Backlog unknown"
+// that hides the possible pause, a possible pause shown as "Paused", and a card that drops the unknown backlog (its gauge).
+// It still passes a pill that names no actor of the possible pause.
+test('a possible pause over an unknown backlog shows as Possibly paused', () => {
+    const state = queueState({...known, native_unknown: true, pauses: [cause('queue', 'orrery', {possible: true})], backlog_unknown: true, over_limit: null, length: null, processes: 2});
+    assert.deepEqual(state.pill, {key: 'unknown', label: 'Possibly paused'});
+    assert.equal(state.backlogUnknown, true, 'the gauge still says the backlog could not be read');
+    assert.equal(state.pause.paused, false);
+    assert.deepEqual(queueState({...known, native_unknown: true, backlog_unknown: true, processes: 2}).pill, {key: 'unknown', label: 'Backlog unknown'});
+});
+
 // Rejects: "No workers" for an unknown worker count, and a throw (or "No workers") for a missing row.
 test('queueState of unknown workers or a missing row is unknown', () => {
     assert.deepEqual(queueState({...known, processes: null}).pill, {key: 'unknown', label: 'Workers unknown'});

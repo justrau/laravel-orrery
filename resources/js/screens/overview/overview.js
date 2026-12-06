@@ -59,7 +59,10 @@ export function aliasesOf(row) {
  * 1. Paused, when a definite cause holds: "Paused", "Paused (connection)",
  *    "Paused (all queues)", "Paused (queue:pause)", "Paused (queue:pause
  *    --all)", or several causes in one label;
- * 2. Backlog unknown (`backlog_unknown`: the backlog read failed);
+ * 2. Backlog unknown (`backlog_unknown`: the backlog read failed), or
+ *    "Possibly paused" while a possible cause holds: a possible pause is
+ *    never hidden behind the unknown backlog (the card's gauge still says
+ *    the backlog could not be read), as on the Queues screen;
  * 3. Over limit (a possible pause never hides it);
  * 4. "Possibly paused" or "Pause state unknown" (the pause is not known off);
  * 5. Workers unknown (no worker count), Workers quiet (every listed
@@ -93,7 +96,8 @@ export function queueState(row) {
     } else if (pause.paused) {
         pill = {key: 'paused', label: pauseLabel(pause)};
     } else if (backlogUnknown) {
-        pill = {key: 'unknown', label: 'Backlog unknown'};
+        // A possible pause is never hidden behind the unknown backlog (rollback-mode SQLite: neither is read).
+        pill = {key: 'unknown', label: pause.possible.length ? pauseLabel(pause) : 'Backlog unknown'};
     } else if (overLimit) {
         pill = {key: 'over', label: 'Over limit'};
     } else if (!pause.knownOff) {
