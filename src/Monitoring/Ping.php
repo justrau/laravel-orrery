@@ -33,8 +33,9 @@ use Justrau\Orrery\Storage\PackageSession;
  *   `ping.tick_max_age` seconds (observations()), else `dropped` with the
  *   sum (`at_least` when more windows match than one read takes).
  * - `long_waits`, only with `ping.long_waits` on (PingLongWaits::read():
- *   an unknown value keeps it on and logs one warning per process): no stored long-wait incident
- *   whose last alerting tick is that recent and whose quiet count is 0,
+ *   an unknown value keeps it on and logs one warning per process): no
+ *   stored long-wait incident whose last alerting tick is that recent and
+ *   whose quiet count is 0,
  *   unless a pause certainly holds its queue; else `over_limit` with the
  *   connection and queue names. It needs a tick in time and a complete
  *   measurement of the long-wait phase within `ping.tick_max_age`

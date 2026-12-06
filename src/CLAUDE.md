@@ -64,7 +64,7 @@ The file documents most keys (the first keys, `name`, `domain`, `path`, `proxy_p
 - `database` (`ORRERY_CONNECTION`): empty means the default connection, and on a SQLite file the sibling file.
 - `guard`: the guard that decides 401 versus 403.
 - `sessions.pooled`, `sessions.statement_timeout_ms` (10000; 0 off).
-- `ping.token` (null: the ping route answers 404), `ping.tick_max_age` (300), `ping.long_waits` (false; `Monitoring\PingLongWaits::read()` is the one rule: an unknown value keeps the check on, `/api/health` flags it in `ping.long_waits_invalid`, and the ping logs one warning per process).
+- `ping.token` (null: the ping route answers 404), `ping.tick_max_age` (300), `ping.long_waits` (false; `Monitoring\PingLongWaits::read()` is the one rule: an unknown value keeps the check on, `/api/health` flags it in `ping.long_waits_invalid`, `orrery:install` warns, and the ping logs one warning per process, so once per ping request under PHP-FPM).
 - `workers.pools`: the declared worker pools (stable names, explicit connection, queues, processes, `queue:work` options) for `orrery:workers`; a later drift check compares them with the live workers by `--name`.
 - `sqlite_automatic_access` (true): D18.
 - `swap_connector` (true): the kill switch of the connector swap.
