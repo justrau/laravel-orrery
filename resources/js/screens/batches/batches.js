@@ -239,13 +239,6 @@ export function batchTiles(batch) {
     ];
 }
 
-/** A count of Laravel's batch columns as text: "1,200", or "—". */
-export function countText(value) {
-    const known = count(value);
-
-    return known === null ? '—' : formatCount(known);
-}
-
 /**
  * The second line of the detail header: the creation time, then the end
  * ("finished …", "cancelled …", "not finished"), each with its zone label.

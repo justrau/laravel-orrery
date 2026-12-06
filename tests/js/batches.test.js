@@ -24,7 +24,6 @@ import {
     cancelVisible,
     contentShown,
     countParts,
-    countText,
     headerTimes,
     leaveDecision,
     listParams,
@@ -126,9 +125,6 @@ test('countParts gives the count line of a row', () => {
     ]);
     assert.deepEqual(countParts(batch({total_jobs: 300, processed_jobs: 96, failed_jobs: 6, pending_jobs: 204, cancelled_at: CREATED})).map(part => part.text), ['96 of 300 processed', '6 failed', 'cancelled']);
     assert.deepEqual(countParts(batch({total_jobs: null, processed_jobs: null, failed_jobs: null, pending_jobs: null})).map(part => part.text), ['— of — processed', '— failed', '— pending']);
-    assert.equal(countText(null), '—');
-    assert.equal(countText(0), '0');
-    assert.equal(countText(1200), '1,200');
 });
 
 // Rejects: an unknown count turned into 0, a Failed tile in danger at 0 or when unknown, and a lost Progress tile.
