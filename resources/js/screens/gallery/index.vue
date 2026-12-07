@@ -5,6 +5,7 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
     import MiniGauge from '../../components/ui/MiniGauge.vue';
     import Notice from '../../components/ui/Notice.vue';
@@ -12,6 +13,7 @@
     import QueueCard from '../../components/ui/QueueCard.vue';
     import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
+    import StaleLine from '../../components/ui/StaleLine.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
     import StatusChip from '../../components/ui/StatusChip.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
@@ -121,7 +123,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, Segmented, Sparkline, StatTiles, StatusChip, ToolbarControls, WaitGauge},
+        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -418,6 +420,35 @@
         <section class="g-section" data-gallery="payload-tree">
             <h2 class="g-heading">PayloadTree</h2>
             <payload-tree :value="payload" />
+        </section>
+
+        <section class="g-section" data-gallery="empty-state">
+            <h2 class="g-heading">EmptyState</h2>
+            <div class="g-label">Card: empty after a complete read, and a failed read with Try again</div>
+            <div class="g-row">
+                <empty-state title="No failed jobs" text="Nothing failed in the kept history." icon="ok" />
+                <empty-state title="The jobs could not be loaded" text="The server did not answer." icon="error" role="alert">
+                    <o-button variant="write">Try again</o-button>
+                </empty-state>
+            </div>
+            <div class="g-label">Plain (inside a pane), dashed, and inline in a list section</div>
+            <div class="g-row">
+                <empty-state title="Choose a batch" text="Its counts, options and members show here." variant="plain" />
+                <empty-state title="No live workers" variant="dashed">
+                    <template #text>Start one with php artisan queue:work.</template>
+                </empty-state>
+                <empty-state title="The jobs of this tag could not be loaded" text="The server did not answer." variant="inline" role="alert">
+                    <o-button size="sm">Try again</o-button>
+                </empty-state>
+            </div>
+        </section>
+
+        <section class="g-section" data-gallery="stale-line">
+            <h2 class="g-heading">StaleLine</h2>
+            <div class="g-label">Box with Retry now, compact, and text only</div>
+            <stale-line text="The last refresh of this list failed. Showing rows from 09:41:07." retry-label="Retry now" />
+            <stale-line text="Stale: the last refresh failed. Showing batches from 09:41:07 UTC." variant="compact" />
+            <stale-line text="Stale: the last read failed; showing the data from before." variant="text" />
         </section>
 
         <section class="g-section" data-gallery="segmented">
