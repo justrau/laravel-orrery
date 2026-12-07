@@ -5,6 +5,7 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import FactList from '../../components/ui/FactList.vue';
     import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
     import GroupRow from '../../components/ui/GroupRow.vue';
@@ -128,7 +129,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FilterBar, GroupRow, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, QueueDepthChart, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, Tabs, ToolbarControls, TopClasses, WaitGauge},
+        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FactList, FilterBar, GroupRow, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, QueueDepthChart, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, Tabs, ToolbarControls, TopClasses, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -209,6 +210,28 @@
                     unknownMinutes: {count: 3, first: 1800000000, last: 1800000120},
                 },
                 topClassesEmpty: {classes: [], truncated: false, unknownMinutes: null},
+                factCopied: null,
+                factsColumns: [
+                    {label: 'UUID', value: '9b2f6c1e-4a7d-4f0e-9c1b-2d3e4f5a6b7c', mono: true, copy: true, copyLabel: 'Copy the uuid'},
+                    {label: 'Queue', value: 'database:emails', to: '/queues/database/emails'},
+                    {label: 'Cycle', value: '2 · started 2026-11-08 09:15', note: 'Retried from the dashboard.'},
+                    {label: 'Attempts', value: '3 in this cycle · retried 1 time'},
+                    {label: 'Pushed', value: '2026-11-08 09:14'},
+                    {label: 'Last reserved', value: null},
+                    {label: 'Runtime', value: '—'},
+                ],
+                factsProps: [
+                    {label: 'Job', value: 'App\\Jobs\\SendInvoice'},
+                    {label: 'Queues', value: 'database:emails, database:invoices'},
+                    {key: 'first', label: 'First in this range', value: '09:14 GMT+0'},
+                    {label: 'Attempts', value: null},
+                ],
+                factsCompact: [
+                    {key: 'completed', label: 'Completed', value: '60 min', source: 'the default'},
+                    {key: 'failed', label: 'Failed', value: '7 d', source: 'orrery.trim.failed for this queue'},
+                    {key: 'unknown', label: 'Unknown', value: null, source: 'an unknown rule'},
+                ],
+                factsHeading: [{label: 'Wait limit', caption: 'Set in config/orrery.php · waits', value: '60 s'}],
                 statTilesAtLeast: [
                     {key: 'progress', label: 'Progress', value: '76%', wide: true},
                     {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
@@ -477,6 +500,20 @@
             <stat-tiles :tiles="statTilesUnknown" />
             <div class="g-label">At least, a wide tile, stale</div>
             <stat-tiles :tiles="statTilesAtLeast" :stale="true" />
+        </section>
+
+        <section class="g-section" data-gallery="fact-list">
+            <h2 class="g-heading">FactList</h2>
+            <div class="g-label">Columns (Job detail): split after 4, a link, a copy button, a note, unknown as "—"</div>
+            <fact-list :facts="factsColumns" look="columns" :split="4" :copied="factCopied" @copy="fact => factCopied = {what: fact.key, ok: true}" />
+            <div class="g-label">Columns, stacked (phone)</div>
+            <fact-list :facts="factsColumns" look="columns" :split="4" stacked />
+            <div class="g-label">Props (an inspector), with a slot after a value</div>
+            <div class="g-card g-card--wide"><fact-list :facts="factsProps" tag="div"><template #first><span class="g-label">a slot</span></template></fact-list></div>
+            <div class="g-label">Compact, with sources</div>
+            <div class="g-card g-card--wide"><fact-list :facts="factsCompact" look="compact" tag="div" /></div>
+            <div class="g-label">Heading row</div>
+            <div class="g-card g-card--wide"><fact-list :facts="factsHeading" look="heading" tag="div" /></div>
         </section>
 
         <section class="g-section" data-gallery="top-classes">
