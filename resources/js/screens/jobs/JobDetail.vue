@@ -1,6 +1,7 @@
 <script>
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
+    import FactList from '../../components/ui/FactList.vue';
     import Notice from '../../components/ui/Notice.vue';
     import StatusChip from '../../components/ui/StatusChip.vue';
     import Tabs from '../../components/ui/Tabs.vue';
@@ -90,7 +91,7 @@
     export default {
         DATA_TABS: [{key: 'command', label: 'Command'}, {key: 'envelope', label: 'Envelope'}, {key: 'context', label: 'Context'}],
 
-        components: {'o-button': Button, ConfirmSheet, Notice, PayloadTree, StatusChip, Tabs},
+        components: {'o-button': Button, ConfirmSheet, FactList, Notice, PayloadTree, StatusChip, Tabs},
 
         props: {
             uuid: {type: String, default: null},
@@ -166,10 +167,6 @@
 
             facts() {
                 return headerFacts(this.detail, this.now);
-            },
-
-            factColumns() {
-                return [this.facts.slice(0, 4), this.facts.slice(4)];
             },
 
             actions() {
@@ -825,23 +822,7 @@
                         <div v-if="layout === 'phone'" class="o-jd__identity" :title="detail.name">{{ detail.name }} · {{ detail.id }}</div>
                         <div v-if="message" class="o-jd__message">{{ message }}</div>
 
-                        <div class="o-jd__facts">
-                            <dl v-for="(column, index) in factColumns" :key="index" class="o-jd__fact-column">
-                                <div v-for="fact in column" :key="fact.label" class="o-jd__fact">
-                                    <dt>{{ fact.label }}</dt>
-                                    <dd :class="{'o-jd__mono': fact.mono}">
-                                        <router-link v-if="fact.to" class="o-jd__link" :to="fact.to">{{ fact.value }}</router-link>
-                                        <template v-else>{{ fact.value }}</template>
-                                        <button v-if="fact.copy" type="button" class="o-jd__copy" :title="copyLabel('uuid', 'Copy the uuid')" @click="copy(fact.value, 'uuid')">
-                                            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" focusable="false"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2" /><path d="M9.5 4.5V3.5A1 1 0 0 0 8.5 2.5h-5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h1" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
-                                            <span class="o-jd__sr">{{ copyLabel('uuid', 'Copy the uuid') }}</span>
-                                        </button>
-                                        <span v-if="fact.copy && copied && copied.what === 'uuid'" class="o-jd__copied" role="status">{{ copyLabel('uuid', '') }}</span>
-                                        <span v-if="fact.note" class="o-jd__fact-note">{{ fact.note }}</span>
-                                    </dd>
-                                </div>
-                            </dl>
-                        </div>
+                        <fact-list :facts="facts" look="columns" :split="4" :stacked="layout === 'phone'" :copied="copied" @copy="fact => copy(fact.value, fact.key)" />
 
                         <p v-if="actions.reason" class="o-jd__read-only">Retry and Forget are not offered. {{ actions.reason }}</p>
                     </section>
@@ -1306,7 +1287,6 @@
     .o-jd__link:focus-visible,
     .o-jd__back:focus-visible,
     .o-jd__link-button:focus-visible,
-    .o-jd__copy:focus-visible,
     .o-jd__icon-button:focus-visible,
     .o-jd__fold:focus-visible,
     .o-jd__history-open:focus-visible,
@@ -1329,8 +1309,7 @@
         padding: 0;
     }
 
-    .o-jd__icon-button,
-    .o-jd__copy {
+    .o-jd__icon-button {
         align-items: center;
         background: none;
         border: none;
@@ -1345,8 +1324,6 @@
         width: 24px;
     }
 
-    .o-jd__copy { margin-left: 4px; vertical-align: middle; }
-    .o-jd__copied { color: var(--color-text-secondary); font-size: var(--text-caption); margin-left: 4px; }
 
     /* Loading and whole-panel states */
     .o-jd__loading { display: flex; flex-direction: column; gap: 12px; }
@@ -1429,40 +1406,6 @@
         padding: 10px 12px;
         white-space: pre-wrap;
     }
-
-    .o-jd__facts {
-        border-bottom: 1px solid var(--color-separator);
-        border-top: 1px solid var(--color-separator);
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    }
-
-    .o-jd__fact-column { margin: 0; min-width: 0; }
-    .o-jd__fact-column + .o-jd__fact-column { border-left: 1px solid var(--color-separator); padding-left: 16px; }
-
-    .o-jd--phone .o-jd__facts { grid-template-columns: minmax(0, 1fr); }
-    .o-jd--phone .o-jd__fact-column + .o-jd__fact-column { border-left: none; border-top: 1px solid var(--color-separator); padding-left: 0; }
-
-    .o-jd__fact {
-        align-items: center;
-        border-bottom: 1px solid var(--color-separator);
-        display: flex;
-        min-height: 30px;
-        padding-block: 6px;
-    }
-
-    .o-jd__fact:last-child { border-bottom: none; }
-
-    .o-jd__fact dt {
-        color: var(--color-text-secondary);
-        flex-shrink: 0;
-        font-size: var(--text-caption);
-        line-height: 16px;
-        width: 96px;
-    }
-
-    .o-jd__fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-    .o-jd__fact-note { color: var(--color-text-secondary); display: block; font-size: var(--text-caption); line-height: 16px; }
 
     .o-jd__read-only { color: var(--color-text-secondary); margin: 0; overflow-wrap: anywhere; }
 

@@ -1,6 +1,7 @@
 <script>
     import BarChart from '../../components/ui/BarChart.vue';
     import Button from '../../components/ui/Button.vue';
+    import FactList from '../../components/ui/FactList.vue';
     import {formatHourMinuteZoned, formatLocal, relativeTime} from '../../support/time';
     import {markerName} from '../../support/markers.js';
     import {
@@ -38,7 +39,7 @@
      * Every text is rendered as text.
      */
     export default {
-        components: {BarChart, 'o-button': Button},
+        components: {BarChart, FactList, 'o-button': Button},
 
         props: {
             groupKey: {type: String, required: true},
@@ -133,6 +134,27 @@
                 return this.group ? markerBefore(this.markers, this.group.first_failed_at, this.window.from) : null;
             },
 
+            /** The properties: job, queues, first in this range (with the marker slot `first`), last seen, attempts. */
+            propFacts() {
+                const group = this.group;
+
+                if (!group) return [];
+
+                return [
+                    {label: 'Job', value: group.job},
+                    {label: (group.queues || []).length > 1 ? 'Queues' : 'Queue', value: groupQueuesText(group), title: groupQueuesText(group), attrs: {'data-inspector-queues': ''}},
+                    {
+                        key: 'first',
+                        label: 'First in this range',
+                        labelTitle: 'The first failure inside the selected range; the group may have failed before it',
+                        value: `${this.timeOf(group.first_failed_at)}${this.startSuffix}`,
+                        title: formatLocal(group.first_failed_at),
+                    },
+                    {label: 'Last seen', value: `${this.timeOf(group.last_failed_at)}, ${relativeTime(group.last_failed_at, this.now)}`, title: formatLocal(group.last_failed_at)},
+                    {label: 'Attempts', value: attemptsText(this.detail.attempts, 'on every job')},
+                ];
+            },
+
             /** The whole group, as the bulk run freezes it: "Retry 37…", or "Retry ≥ 5,000…" (operationLabel()). */
             retryLabel() {
                 return `${operationLabel('Retry', this.count, this.truncated)}…`;
@@ -209,34 +231,14 @@
                           data-inspector-forget @click="$emit('forget')">{{ forgetLabel }}</o-button>
             </div>
 
-            <div class="o-props">
-                <div class="o-props__row">
-                    <span class="o-props__label">Job</span>
-                    <span class="o-props__value">{{ group.job || '—' }}</span>
-                </div>
-                <div class="o-props__row">
-                    <span class="o-props__label">{{ (group.queues || []).length > 1 ? 'Queues' : 'Queue' }}</span>
-                    <span class="o-props__value" :title="groupQueuesText(group)" data-inspector-queues>{{ groupQueuesText(group) }}</span>
-                </div>
-                <div class="o-props__row">
-                    <span class="o-props__label" title="The first failure inside the selected range; the group may have failed before it">First in this range</span>
-                    <span class="o-props__value o-props__value--row" :title="formatLocal(group.first_failed_at)">
-                        {{ timeOf(group.first_failed_at) }}{{ startSuffix }}
-                        <span v-if="firstMarker" class="o-marker-chip" data-marker-chip :title="formatLocal(firstMarker.at)">
-                            <svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="M5 1v10" stroke="var(--color-text-secondary)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="2 1.6" /></svg>
-                            {{ markerName(firstMarker) }} {{ formatHourMinuteZoned(firstMarker.at) }}
-                        </span>
+            <fact-list :facts="propFacts" tag="div">
+                <template #first>
+                    <span v-if="firstMarker" class="o-marker-chip" data-marker-chip :title="formatLocal(firstMarker.at)">
+                        <svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="M5 1v10" stroke="var(--color-text-secondary)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="2 1.6" /></svg>
+                        {{ markerName(firstMarker) }} {{ formatHourMinuteZoned(firstMarker.at) }}
                     </span>
-                </div>
-                <div class="o-props__row">
-                    <span class="o-props__label">Last seen</span>
-                    <span class="o-props__value" :title="formatLocal(group.last_failed_at)">{{ timeOf(group.last_failed_at) }}, {{ relativeTime(group.last_failed_at, now) }}</span>
-                </div>
-                <div class="o-props__row">
-                    <span class="o-props__label">Attempts</span>
-                    <span class="o-props__value">{{ attemptsText(detail.attempts, 'on every job') }}</span>
-                </div>
-            </div>
+                </template>
+            </fact-list>
 
             <div class="o-section" data-occurrences>
                 <div class="o-section__head">
@@ -353,42 +355,6 @@
     .o-inspector__actions {
         align-items: center;
         display: flex;
-        gap: 8px;
-    }
-
-    .o-props {
-        border-top: 1px solid var(--color-separator);
-        display: flex;
-        flex-direction: column;
-    }
-
-    .o-props__row {
-        align-items: center;
-        border-bottom: 1px solid var(--color-separator);
-        display: flex;
-        min-height: 28px;
-        padding-block: 4px;
-    }
-
-    .o-props__label {
-        color: var(--color-text-secondary);
-        flex-shrink: 0;
-        font-size: var(--text-caption);
-        line-height: 16px;
-        width: 84px;
-    }
-
-    .o-props__value {
-        color: var(--color-text);
-        font-size: var(--text-table);
-        line-height: 18px;
-        min-width: 0;
-    }
-
-    .o-props__value--row {
-        align-items: center;
-        display: flex;
-        flex-wrap: wrap;
         gap: 8px;
     }
 
