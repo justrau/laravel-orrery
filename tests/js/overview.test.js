@@ -18,7 +18,6 @@ import {
     globalControlSelection,
     groupCountText,
     groupNeedsAttention,
-    groupQueues,
     groupsSubtitle,
     hasGlobalPause,
     nativeContinueCommands,
@@ -66,13 +65,6 @@ test('groupNeedsAttention: a failure in the last 15 minutes', () => {
     assert.equal(groupNeedsAttention({last_failed_at: String(NOW - 10)}, NOW), true);
     assert.equal(groupNeedsAttention({last_failed_at: NOW - 901}, NOW), false);
     assert.equal(groupNeedsAttention({last_failed_at: null}, NOW), false);
-});
-
-// Rejects: a name repeated for each connection, and an empty string for no queue.
-test('groupQueues lists the distinct queue names', () => {
-    assert.equal(groupQueues({queues: ['database:emails', 'other:emails', 'database:default']}), 'emails, default');
-    assert.equal(groupQueues({queues: []}), '—');
-    assert.equal(groupQueues(null), '—');
 });
 
 function queueRow(name, extra = {}) {

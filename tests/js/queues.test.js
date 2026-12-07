@@ -24,7 +24,6 @@ import {
     failureWindow,
     findRow,
     GROUP_PAGE_SIZE,
-    groupTitle,
     growthSince,
     growthText,
     inOutBars,
@@ -499,15 +498,12 @@ test('mergeFailures merges the scopes newest first and marks an incomplete list'
 });
 
 // Rejects: a capped count without the mark, the old "up to 200" cap of the explicit-list retry (a bulk run takes
-// the whole group), "null" for an unknown count, and the run-together "×≥ 27".
-test('retryLabel and groupTitle mark a lower-bound count', () => {
+// the whole group), and "null" for an unknown count.
+test('retryLabel marks a lower-bound count', () => {
     assert.equal(retryLabel({count: 27, atLeast: false}), 'Retry 27…');
     assert.equal(retryLabel({count: 1027, atLeast: true}), 'Retry ≥ 1,027…');
     assert.equal(retryLabel({count: 1027, atLeast: false}), 'Retry 1,027…');
     assert.equal(retryLabel({count: null}), 'Retry…');
-    assert.equal(groupTitle({exception_class: 'App\\TransportException', count: 27, atLeast: false}), 'TransportException ×27');
-    assert.equal(groupTitle({exception_class: 'E', count: 27, atLeast: true}), 'E × ≥27');
-    assert.equal(groupTitle({exception_class: 'E', count: null}), 'E');
 });
 
 // Rejects: the scan's `truncated` as the count qualifier, and a capped count without "at least".

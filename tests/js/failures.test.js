@@ -14,10 +14,8 @@ import {
     failedView,
     failedViewQuery,
     firstLine,
-    groupCountAtLeast,
     groupDetailRead,
     groupGoneTitle,
-    groupQueuesText,
     groupSinceText,
     groupsSource,
     groupStartUncertain,
@@ -133,14 +131,6 @@ test('stillFailedText shows an unknown count as a dash and a capped count as at 
     assert.equal(subtitleText(null, null), '— still failed');
 });
 
-// Rejects: the list's `truncated` as the count qualifier (it now means only that groups may be missing).
-test('groupCountAtLeast follows the capped count and the inexact group', () => {
-    assert.equal(groupCountAtLeast({count: 5000, count_capped: true, exact: false}), true);
-    assert.equal(groupCountAtLeast({count: 12, count_capped: false, exact: false}), true);
-    assert.equal(groupCountAtLeast({count: 12, count_capped: false, exact: true}), false);
-    assert.equal(groupCountAtLeast(null), false);
-});
-
 // Rejects: "since 09:14" for the first failure of the read range (the group may have failed before it),
 // "or earlier" on every inexact group (a capped keyed count has an exact start), and no qualifier for fallback rows.
 test('groupSinceText names the first failure of the range and qualifies only a truncated fallback scan', () => {
@@ -152,17 +142,6 @@ test('groupSinceText names the first failure of the range and qualifies only a t
     assert.equal(groupSinceText({first_failed_at: String(first), exact: false, count_capped: true}, 'in the last hour'), 'first in the last hour at 09:14 UTC');
     assert.equal(groupSinceText({first_failed_at: first, exact: false, count_capped: false}), 'first in this range at 09:14 UTC or earlier');
     assert.equal(groupSinceText({first_failed_at: null}, 'in the last hour'), 'first in the last hour at an unknown time');
-});
-
-// Rejects: a queue list that hides the queues outside the scanned members, and a repeated name.
-test('groupQueuesText says "and more" for an incomplete queue list', () => {
-    const group = {queues: ['database:emails', 'other:emails', 'database:default'], queues_complete: true};
-
-    assert.equal(groupQueuesText(group, queueName), 'emails, default');
-    assert.equal(groupQueuesText({...group, queues_complete: false}, queueName), 'emails, default and more');
-    assert.equal(groupQueuesText({...group, queues_complete: false}), 'database:emails, other:emails, database:default and more');
-    assert.equal(groupQueuesText({queues: [], queues_complete: false}), 'unknown queues');
-    assert.equal(groupQueuesText(null), '—');
 });
 
 // Rejects: "No failed jobs of this group" after a read that did not reach every failure.

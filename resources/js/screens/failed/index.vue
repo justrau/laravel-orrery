@@ -6,7 +6,7 @@
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
     import Segmented from '../../components/ui/Segmented.vue';
-    import Sparkline from '../../components/ui/Sparkline.vue';
+    import GroupRow from '../../components/ui/GroupRow.vue';
     import Tabs from '../../components/ui/Tabs.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {bodyWith, isShapeError, objectBody} from '../../shell/data.js';
@@ -14,6 +14,7 @@
     import {formatDayMinute, formatLocal, nowSeconds, relativeTime, toSeconds} from '../../support/time';
     import {codeText} from '../../support/wording.js';
     import GroupInspector from './GroupInspector.vue';
+    import {groupCountAtLeast} from '../../support/group-row.js';
     import {markerName} from '../../support/markers.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
@@ -27,18 +28,14 @@
         failedViewQuery,
         atLeastText,
         chartBuckets,
-        countText,
         failedJobsLink,
         firstLine,
-        groupCountAtLeast,
-        groupQueuesText,
         groupsSource,
         liveWindow,
         latestSubtitle,
         peakOf,
         peakText,
         perUnit,
-        queueName,
         queueOptions,
         rangeOf,
         restartSource,
@@ -99,10 +96,10 @@
             BulkRun,
             ConfirmSheet,
             GroupInspector,
+            GroupRow,
             InspectorLayout,
             Notice,
             Segmented,
-            Sparkline,
             Tabs,
             'o-button': Button,
         },
@@ -381,8 +378,6 @@
 
         methods: {
             shortName,
-            queueName,
-            countText,
             atLeastText,
             relativeTime,
             formatDayMinute,
@@ -390,8 +385,6 @@
             latestSubtitle,
             markerName,
             firstLine,
-            groupCountAtLeast,
-            groupQueuesText,
 
             /** A read; `background` for a poll (BACKGROUND_STATUSES), else a user-started read. */
             get(path, params = {}, background = false) {
@@ -820,45 +813,27 @@
             </div>
 
             <div class="o-failed__scroller" data-groups-scroller>
-            <div class="o-table__head">
-                <span class="o-col-check">
+            <group-row head :spark-label="sparkColumn">
+                <template #check>
                     <button v-if="canOperateFailures && groups.length" type="button" class="o-check" :class="{'o-check--on': allChecked}"
                             :aria-pressed="allChecked ? 'true' : 'false'" title="Select every listed group" data-check-all @click="toggleAll"></button>
-                </span>
-                <span class="o-col-exception o-head-cell">Exception</span>
-                <span class="o-col-job o-head-cell">Job</span>
-                <span class="o-col-queue o-head-cell">Queue</span>
-                <span class="o-col-count o-head-cell">Count</span>
-                <span class="o-col-last o-head-cell">Last seen</span>
-                <span class="o-col-spark o-head-cell">{{ sparkColumn }}</span>
-            </div>
+                </template>
+            </group-row>
 
             <div v-if="listLoading" class="o-failed__loading" data-loading>Loading…</div>
 
             <div v-else-if="empty" class="o-failed__empty" data-empty>No failures in this range</div>
 
-            <div v-for="group in groups" :key="group.key" class="o-row" :class="{'o-row--selected': group.key === selectedKey}"
-                 data-group-row :data-key="group.key" role="button" tabindex="0"
-                 @click="openGroup(group.key)" @keydown.enter.self.prevent="openGroup(group.key)">
-                <span class="o-col-check">
+            <group-row v-for="group in groups" :key="group.key" :group="group" :selected="group.key === selectedKey" :now="now"
+                       :spark="{from: span.from, to: span.to, bucketSeconds, retentionFrom: list.retention_from,
+                                label: `${shortName(group.exception_class)} failures ${bucketSeconds === 3600 ? 'per hour' : 'per minute'}`}"
+                       data-group-row :data-key="group.key" @open="openGroup(group.key)">
+                <template #check>
                     <button v-if="canOperateFailures" type="button" class="o-check" :class="{'o-check--on': checked.includes(group.key)}"
                             :aria-pressed="checked.includes(group.key) ? 'true' : 'false'" :aria-label="`Select ${shortName(group.exception_class)}`"
                             data-group-check @click.stop="toggleCheck(group.key)"></button>
-                </span>
-                <span class="o-col-exception">
-                    <span class="o-row__class" :title="group.exception_class">{{ shortName(group.exception_class) }}</span>
-                    <span class="o-row__message" :title="group.message">{{ group.message || 'No message' }}</span>
-                </span>
-                <span class="o-col-job" :title="group.job">{{ shortName(group.job) }}</span>
-                <span class="o-col-queue" :title="groupQueuesText(group)" data-queues>{{ groupQueuesText(group, queueName) }}</span>
-                <span class="o-col-count" data-count>{{ countText(group.count, groupCountAtLeast(group)) }}</span>
-                <span class="o-col-last" :title="formatLocal(group.last_failed_at)">{{ relativeTime(group.last_failed_at, now) }}</span>
-                <span class="o-col-spark">
-                    <sparkline :from="span.from" :to="span.to" :bucket-seconds="bucketSeconds" :buckets="group.buckets"
-                               value-key="count" :retention-from="list.retention_from" :width="88" :height="22"
-                               :label="`${shortName(group.exception_class)} failures ${bucketSeconds === 3600 ? 'per hour' : 'per minute'}`" />
-                </span>
-            </div>
+                </template>
+            </group-row>
 
             </div>
 
@@ -927,20 +902,12 @@
         overflow-x: auto;
     }
 
-    .o-failed__scroller > .o-table__head,
-    .o-failed__scroller > .o-row {
+    .o-failed__scroller > .o-group-row {
         min-width: 680px;
     }
 
     .o-latest__rows.o-failed__scroller > .o-latest__row {
         min-width: 600px;
-    }
-
-    /* A header cell never runs into the next one (the header overlapped "Exception" and "Job"). */
-    .o-head-cell {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
     }
 
     .o-failed__spacer {
@@ -1108,81 +1075,6 @@
         font-size: var(--text-table);
         line-height: 18px;
         padding: 0 0 0 4px;
-    }
-
-    .o-table__head,
-    .o-row {
-        align-items: center;
-        box-sizing: border-box;
-        display: flex;
-        padding-inline: 14px;
-    }
-
-    .o-table__head {
-        border-bottom: 1px solid var(--color-separator);
-        color: var(--color-text-secondary);
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        height: 30px;
-        line-height: 16px;
-    }
-
-    .o-row {
-        border-bottom: 1px solid var(--color-separator);
-        color: var(--color-text);
-        cursor: pointer;
-        font-size: var(--text-table);
-        height: 52px;
-        line-height: 18px;
-    }
-
-    .o-row:last-of-type {
-        border-bottom: none;
-    }
-
-    .o-row:hover {
-        background-color: var(--color-subtle);
-    }
-
-    .o-row--selected,
-    .o-row--selected:hover {
-        background-color: var(--color-accent-tint);
-        box-shadow: var(--color-accent) 3px 0 0 inset;
-    }
-
-    .o-row:focus-visible {
-        outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
-        outline-offset: -2px;
-    }
-
-    .o-col-check { align-items: center; display: flex; flex-shrink: 0; width: 30px; }
-    .o-col-exception { display: flex; flex: 1 1 0%; flex-direction: column; min-width: 0; padding-right: 12px; }
-    .o-table__head .o-col-exception { display: block; }
-    .o-col-job { flex-shrink: 0; overflow: hidden; padding-right: 8px; text-overflow: ellipsis; white-space: nowrap; width: 168px; }
-    .o-col-queue { flex-shrink: 0; overflow: hidden; padding-right: 8px; text-overflow: ellipsis; white-space: nowrap; width: 90px; }
-    .o-col-count { flex-shrink: 0; font-variant-numeric: tabular-nums; text-align: right; width: 64px; }
-    .o-col-last { color: var(--color-text-secondary); flex-shrink: 0; text-align: right; width: 96px; }
-    .o-col-spark { align-items: center; display: flex; flex-shrink: 0; padding-left: 16px; width: 104px; }
-
-    .o-row .o-col-count {
-        font-size: var(--text-body);
-        font-weight: var(--font-weight-semibold);
-    }
-
-    .o-row__class {
-        font-weight: var(--font-weight-semibold);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .o-row__message {
-        color: var(--color-text-secondary);
-        font-size: var(--text-caption);
-        line-height: 16px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
     }
 
     .o-check {
