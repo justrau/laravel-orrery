@@ -31,7 +31,7 @@
 | `control.signal_cache_seconds` | `1` (`ORRERY_SIGNAL_CACHE_SECONDS`) | How long a worker keeps the signals that it read. |
 | `retry.fence_retention_days` | `30` | Days to keep a fence row after its operation ended and its deadline passed. |
 | `retry.publish_timeout` | `60` | Seconds that a retry may take from its claim to its publication. |
-| `operations.retention_days` | `30` | Days to keep a finished retry or forget operation and the bulk-run audit rows. |
+| `operations.retention_days` | `30` | Days to keep a finished retry or forget operation and the bulk-run audit rows, counted from their start (a bulk run at least 1 hour). |
 | `bulk.forget_max` | `10000` (`ORRERY_BULK_FORGET_MAX`) | The largest exact total of a bulk forget, from 1 to 100,000. Another value refuses every bulk forget. |
 | `connections` | `[]` | More queues to measure: `'connection' => ['queue', …]`, or `'connection:queue'` entries. |
 | `schedule` | `true` (`ORRERY_SCHEDULE`) | The package schedules `orrery:tick`. `false` schedules nothing. |
@@ -44,7 +44,7 @@
 | `trim.failed`, `trim.unknown` | `10080`, `10080` | Minutes to keep a failed job in the mirror, and a job with the status `unknown`. |
 | `trim.monitored` | `10080` | Minutes to keep a job with a monitored tag, when this is longer than its state's retention. |
 | `trim_overrides` | `[]` | The retention per connection and queue (see below). |
-| `dashboard.count_cap` | `1000000` | The largest count of `/orrery/api/counts` (the pending, completed and failed counts) and of a batch's failed members; a larger count is "at least". |
+| `dashboard.count_cap` | `1000000` | The largest count of `/orrery/api/counts` (each of the seven tab counts: pending, running, completed, silenced, failed, retrying and unknown) and of a batch's failed members; a larger count is "at least". |
 | `dashboard.group_count_cap` | `5000` | The largest count of a failure group; a larger count is "at least". |
 | `dashboard.measure_cache_seconds` | `5` | How long the dashboard reads share one queue measurement through the default cache store. `0` turns it off. |
 | `dashboard.list_count_cap` | `10000` | The largest Jobs list total (at least 101). |

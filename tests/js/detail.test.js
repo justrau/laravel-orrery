@@ -48,7 +48,6 @@ import {
     retriesBlock,
     retrySheet,
     runNowSheet,
-    statusChip,
     toolbarSubtitle,
     utf8Bytes,
     writeFailure,
@@ -147,18 +146,6 @@ test('listTab and backLink name the Jobs list tab of the row', () => {
     assert.deepEqual(backLink(failedDetail()), {label: 'Failed', to: {path: '/jobs', query: {status: 'failed'}}});
     assert.deepEqual(backLink(failedDetail({status: 'reserved'})), {label: 'Running', to: {path: '/jobs', query: {status: 'running'}}});
     assert.deepEqual(backLink(null), {label: 'Jobs', to: {path: '/jobs'}});
-});
-
-// Rejects: a status chip that reads a missing status as pending, or a running row labelled with the raw code "reserved".
-test('statusChip labels and tones each status', () => {
-    assert.deepEqual(statusChip('failed'), {label: 'Failed', tone: 'danger'});
-    assert.deepEqual(statusChip('reserved'), {label: 'Running', tone: 'accent'});
-    assert.deepEqual(statusChip('completed'), {label: 'Completed', tone: 'success'});
-    assert.deepEqual(statusChip('completed', true), {label: 'Completed · silenced', tone: 'success'});
-    assert.deepEqual(statusChip('retrying'), {label: 'Retrying', tone: 'warning'});
-    assert.deepEqual(statusChip('pending'), {label: 'Pending', tone: 'neutral'});
-    assert.deepEqual(statusChip('unknown'), {label: 'Unknown', tone: 'neutral'});
-    assert.deepEqual(statusChip(null), {label: 'Status unknown', tone: 'neutral'});
 });
 
 // Rejects: a base name that keeps the namespace, and one that fails on an empty or missing name.

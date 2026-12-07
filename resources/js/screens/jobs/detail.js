@@ -97,24 +97,6 @@ export function backLink(detail) {
     return tab ? {label: TAB_LABELS[tab], to: {path: '/jobs', query: {status: tab}}} : {label: 'Jobs', to: {path: '/jobs'}};
 }
 
-const STATUS_CHIPS = {
-    pending: {label: 'Pending', tone: 'neutral'},
-    reserved: {label: 'Running', tone: 'accent'},
-    completed: {label: 'Completed', tone: 'success'},
-    failed: {label: 'Failed', tone: 'danger'},
-    retrying: {label: 'Retrying', tone: 'warning'},
-    unknown: {label: 'Unknown', tone: 'neutral'},
-};
-
-/** The status chip of the header. */
-export function statusChip(status, silenced = false) {
-    const chip = STATUS_CHIPS[status];
-
-    if (!chip) return {label: typeof status === 'string' && status !== '' ? status : 'Status unknown', tone: 'neutral'};
-
-    return status === 'completed' && silenced === true ? {label: 'Completed · silenced', tone: chip.tone} : {...chip};
-}
-
 /** The last segment of a class name: "App\Jobs\SendInvoice" → "SendInvoice". */
 export function baseName(name) {
     if (typeof name !== 'string') return '';

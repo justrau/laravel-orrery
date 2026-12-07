@@ -12,11 +12,13 @@ use Justrau\Orrery\Database\Schema\DeferredIndexes;
 use Justrau\Orrery\Database\Schema\IndexBuild;
 use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Database\Schema\SchemaStatus;
+use Justrau\Orrery\Http\Bulk\BulkRun;
 use Justrau\Orrery\Http\Controllers\HealthController;
 use Justrau\Orrery\Http\Controllers\PingController;
 use Justrau\Orrery\Maintenance\RetentionPolicy;
 use Justrau\Orrery\Retry\Fence;
 use Justrau\Orrery\Retry\FenceTargets;
+use Justrau\Orrery\Retry\Phases\OperationRetentionPhase;
 use Justrau\Orrery\Storage\HostFiles;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Workers\Pools;
@@ -62,7 +64,7 @@ class InstallCommand extends Command
 
         $this->components->info('Orrery scaffolding installed successfully.');
         $this->components->bulletList([
-            'Run "php artisan migrate" to create the orrery_* tables.',
+            PackageSchema::migrationsLoaded() ? 'Run "php artisan migrate" to create the orrery_* tables.' : PackageSchema::MIGRATE_STEP_UNLOADED.' to create the orrery_* tables. '.PackageSchema::KEEP_OUT,
             'On an existing install, run "'.DeferredIndexes::COMMAND.'" after migrate to build the deferred indexes.',
             'Ensure "* * * * * php artisan schedule:run" is wired into cron so the package can tick.',
         ]);
@@ -212,7 +214,8 @@ class InstallCommand extends Command
     {
         /** @var Repository $config */
         $config = $this->laravel->make('config');
-        $retention = self::positive($config->get('orrery.retry.fence_retention_days'), 30);
+        $fenceDays = OperationRetentionPhase::retentionDays($config, 'orrery.retry.fence_retention_days');
+        $operationDays = OperationRetentionPhase::retentionDays($config, 'orrery.operations.retention_days');
         $timeout = self::positive($config->get('orrery.retry.publish_timeout'), 60);
 
         try {
@@ -234,7 +237,11 @@ class InstallCommand extends Command
             $this->components->bulletList($missing);
         }
 
-        $this->components->twoColumnDetail('Fence rows and finished operations are kept', "{$retention} days");
+        // Each from its own key, read as the tick's OperationRetentionPhase reads it.
+        $this->components->twoColumnDetail('Fence rows are kept', $fenceDays.' days');
+        // Counted from the start of an operation or bulk run (created_at); the tick keeps a bulk run at least its hour.
+        $bulkFloor = $operationDays * 86400 < BulkRun::EXPIRY_SECONDS ? ' (bulk runs at least 1 hour)' : '';
+        $this->components->twoColumnDetail('Finished operations and bulk runs are kept from their start', $operationDays.' days'.$bulkFloor);
         $this->components->twoColumnDetail('A package publication times out after', "{$timeout} seconds");
     }
 

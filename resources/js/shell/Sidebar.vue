@@ -1,5 +1,6 @@
 <script>
     import Icon from '../components/ui/Icon.vue';
+    import StatusChip from '../components/ui/StatusChip.vue';
     import {filtersFromQuery} from '../support/lists.js';
     import {pauseLabel, pauseNotes} from '../support/pause.js';
     import {formatCompactCount, formatCount, formatDuration, formatDurationShort} from '../support/time.js';
@@ -25,7 +26,7 @@
      * `navigate` when a link is followed, so the drawer closes.
      */
     export default {
-        components: {Icon},
+        components: {Icon, StatusChip},
 
         props: {
             appName: {type: String, default: null},
@@ -211,12 +212,12 @@
             <router-link to="/overview" class="o-nav-item" :class="{'o-nav-item--active': $route.name === 'overview'}">
                 <icon name="overview" class="o-nav-item__icon" />
                 <span class="o-nav-item__label">Overview</span>
-                <span v-if="attentionBadge" class="o-pill o-pill--warning" :title="attentionTitle">{{ attentionBadge }}</span>
+                <status-chip v-if="attentionBadge" tone="warning" :label="attentionBadge" size="count" :title="attentionTitle" />
             </router-link>
             <router-link to="/failed" class="o-nav-item" :class="{'o-nav-item--active': failureGroupsActive}" :title="groupsTitle" data-nav="failure-groups">
                 <icon name="failed" class="o-nav-item__icon" />
                 <span class="o-nav-item__label">Failure groups</span>
-                <span v-if="groupsBadge" class="o-pill o-pill--danger">{{ groupsBadge }}</span>
+                <status-chip v-if="groupsBadge" tone="danger" :label="groupsBadge" size="count" solid />
                 <span v-else-if="counts.failuresHour === null" class="o-nav-item__count">—</span>
             </router-link>
 
@@ -246,10 +247,8 @@
                         <icon name="paused-small" :size="12" />
                         <span>Paused</span>
                     </span>
-                    <span v-else-if="queue.state === 'over'" class="o-pill o-pill--warning o-pill--icon">
-                        <icon name="warning-small" :size="10" class="o-pill__icon" />
-                        <span>{{ shortDuration(queue.oldestAge) }}{{ queue.pause.knownOff ? '' : '?' }}</span>
-                    </span>
+                    <status-chip v-else-if="queue.state === 'over'" tone="warning" :label="`${shortDuration(queue.oldestAge)}${queue.pause.knownOff ? '' : '?'}`"
+                                 size="count" :icon="{name: 'warning-small', size: 10}" />
                     <span v-else-if="queue.backlogUnknown" class="o-nav-item__count">unknown</span>
                     <span v-else-if="queue.state === 'unknown'" class="o-nav-item__count">{{ queue.ready === null ? '—' : formatCountValue(queue.ready) }} ?</span>
                     <span v-else class="o-nav-item__count">{{ queue.ready === null ? '—' : formatCountValue(queue.ready) }}</span>
@@ -432,41 +431,6 @@
 
     .o-nav-item__state .o-icon {
         color: var(--color-paused);
-    }
-
-    .o-pill {
-        align-items: center;
-        border-radius: 9px;
-        display: flex;
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        gap: 4px;
-        height: 18px;
-        justify-content: center;
-        line-height: 16px;
-        min-width: 20px;
-        padding-inline: 6px;
-        white-space: nowrap;
-    }
-
-    .o-pill--warning {
-        background-color: var(--color-warning-tint);
-        color: var(--color-warning-text);
-    }
-
-    .o-pill--icon {
-        padding-left: 6px;
-        padding-right: 7px;
-    }
-
-    .o-pill__icon {
-        color: var(--color-warning);
-    }
-
-    .o-pill--danger {
-        background-color: var(--color-danger);
-        color: var(--color-on-accent);
-        padding-inline: 7px;
     }
 
     .o-nav-section {
