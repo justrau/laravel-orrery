@@ -102,7 +102,7 @@ export default {
         // 1,000. Vite counts UTF-16 code units and the check counts
         // bytes: the check is the authority, and Vite stays silent up to the
         // difference that non-ASCII characters make.
-        chunkSizeWarningLimit: 650,
+        chunkSizeWarningLimit: 700,
         rolldownOptions: {
             input: ['resources/js/app.js'],
             output: {
