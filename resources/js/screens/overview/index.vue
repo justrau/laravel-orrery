@@ -22,7 +22,7 @@
         queueName,
         shortName,
     } from '../failed/failures';
-    import QueueCard from './QueueCard.vue';
+    import QueueCard from '../../components/ui/QueueCard.vue';
     import {
         GROUP_RANGE_SECONDS,
         overviewRequests,

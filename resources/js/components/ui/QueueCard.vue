@@ -1,9 +1,9 @@
 <script>
-    import Button from '../../components/ui/Button.vue';
-    import Icon from '../../components/ui/Icon.vue';
-    import WaitGauge from '../../components/ui/WaitGauge.vue';
+    import Button from './Button.vue';
+    import Icon from './Icon.vue';
+    import WaitGauge from './WaitGauge.vue';
     import {gaugePause, queueContinueApplies} from '../../support/pause.js';
-    import {countOf, limitFooter, num, queueState} from './overview';
+    import {countOf, limitFooter, num, queueState} from '../../screens/overview/overview';
 
     /**
      * One queue card of the Overview:
