@@ -60,11 +60,13 @@ export function tableCells(columns, row) {
     });
 }
 
-/** A row's key: its field `key`, or the result of the function `key`; else its index. */
+/**
+ * A row's key: its field `key`, or the result of the function `key`; else
+ * `#` and its index, so a row without a key never takes another row's real
+ * numeric key.
+ */
 export function tableRowKey(row, key, index) {
-    if (!row) return index;
+    const value = !row ? null : typeof key === 'function' ? key(row) : row[key];
 
-    const value = typeof key === 'function' ? key(row) : row[key];
-
-    return value === undefined || value === null || value === '' ? index : value;
+    return value === undefined || value === null || value === '' ? `#${index}` : value;
 }

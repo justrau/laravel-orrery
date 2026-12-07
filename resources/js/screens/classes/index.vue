@@ -339,7 +339,7 @@
             focusRow(name) {
                 if (!this.$el || typeof this.$el.querySelectorAll !== 'function') return;
 
-                const row = Array.from(this.$el.querySelectorAll('[data-key]')).find(element => element.dataset.key === name);
+                const row = Array.from(this.$el.querySelectorAll('.o-table__row[data-key]')).find(element => element.dataset.key === name);
 
                 if (row) row.focus();
             },
@@ -406,6 +406,7 @@
 
                 <section v-if="!shown.classes.length" class="o-classes__empty" data-empty>{{ emptyText(shown, window) }}</section>
 
+                <!-- min-width: the name keeps 160 px; below that the table scrolls inside its own container. -->
                 <data-table v-else :rows="shown.classes" :columns="columns" row-key="name" :row-label="rowLabel" label="Job classes" selectable :selected="selected"
                             dense :stacked="narrow" :min-width="598" @open="row => toggle(row.name)">
                     <template #extra="{row}">

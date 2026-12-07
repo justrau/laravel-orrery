@@ -20,8 +20,8 @@
      *   `selectable` one is a group of `role="button"` rows (its head
      *   hidden from screen readers): a click, Enter or Space emits `open`
      *   with the row; the row whose key is `selected` is pressed and marked.
-     * - `dense`: 30 px head and 40 px rows; `minWidth` (px, dense only) keeps
-     *   the rows that wide, the table scrolls; `stacked`: no head, each row
+     * - `dense`: 30 px head and 40 px rows; `minWidth` (px, not when stacked)
+     *   keeps the rows that wide, the table scrolls; `stacked`: no head, each row
      *   shows its first cell and `extra`.
      */
     export default {
@@ -95,7 +95,9 @@
 </template>
 
 <style scoped>
+    /* No shrink: in a fixed-height pane the table keeps its rows and the pane scrolls. */
     .o-table {
+        flex-shrink: 0;
         border: 1px solid var(--color-separator);
         border-radius: var(--radius-card);
         font-family: var(--font-sans);
