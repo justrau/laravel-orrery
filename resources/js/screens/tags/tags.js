@@ -18,7 +18,7 @@ import {failureKind} from '../../errors.js';
 import {cappedCount, isUuid, phpTrim} from '../../support/lists.js';
 import {pastTheEnd, timeCell} from '../jobs/jobs.js';
 import {timesInNote} from '../../support/time.js';
-import {statusChip} from '../jobs/detail.js';
+import {jobStatusChip} from '../../support/chips.js';
 import {codeText} from '../../support/wording.js';
 import {tagLocation} from './tag-links.js';
 
@@ -99,20 +99,20 @@ export function monitoredNotes(response, canOperate) {
 }
 
 /**
- * The monitor state of the tag view (the `lookup` of GET /api/tags?tag=)
- * and the write it offers: Stop monitoring for a monitored tag, Monitor for
+ * The monitor state of the tag view (the `lookup` of GET /api/tags?tag=),
+ * its chip tone and the write it offers: Stop monitoring for a monitored tag, Monitor for
  * another one, nothing for an unknown state or a viewer.
  */
 export function monitorChip(lookup, canOperate) {
     const monitored = lookup && typeof lookup.monitored === 'boolean' ? lookup.monitored : null;
 
-    if (monitored === null) return {state: 'unknown', label: 'Monitor state unknown', action: null};
+    if (monitored === null) return {state: 'unknown', label: 'Monitor state unknown', tone: 'warning', action: null};
 
     const writable = canOperate === true;
 
     return monitored
-        ? {state: 'monitored', label: 'Monitored', action: writable ? 'stop' : null}
-        : {state: 'not_monitored', label: 'Not monitored', action: writable ? 'monitor' : null};
+        ? {state: 'monitored', label: 'Monitored', tone: 'accent', action: writable ? 'stop' : null}
+        : {state: 'not_monitored', label: 'Not monitored', tone: 'neutral', action: writable ? 'monitor' : null};
 }
 
 /** The problem of a typed tag before a write or a lookup, or null. */
@@ -246,7 +246,7 @@ export function tabItems(active, allTotal, failedTotal) {
 export function tagRow(row, tab, now) {
     const chip = row.status === 'completed' && row.silenced === true
         ? {label: 'Silenced', tone: 'neutral'}
-        : statusChip(row.status);
+        : jobStatusChip(row.status);
 
     return {
         chip: {label: chip.label, tone: chip.tone},

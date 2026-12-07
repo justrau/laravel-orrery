@@ -96,10 +96,10 @@ test('monitoredNotes() names the truncation and the empty state per ability', ()
 // never a definite answer), and a write button offered for an unknown state
 // or to a viewer.
 test('monitorChip() says monitored, not monitored or unknown, and which write applies', () => {
-    assert.deepEqual(monitorChip({tag: 't', monitored: true}, true), {state: 'monitored', label: 'Monitored', action: 'stop'});
-    assert.deepEqual(monitorChip({tag: 't', monitored: false}, true), {state: 'not_monitored', label: 'Not monitored', action: 'monitor'});
-    assert.deepEqual(monitorChip({tag: 't', monitored: null}, true), {state: 'unknown', label: 'Monitor state unknown', action: null});
-    assert.deepEqual(monitorChip(null, true), {state: 'unknown', label: 'Monitor state unknown', action: null});
+    assert.deepEqual(monitorChip({tag: 't', monitored: true}, true), {state: 'monitored', label: 'Monitored', tone: 'accent', action: 'stop'});
+    assert.deepEqual(monitorChip({tag: 't', monitored: false}, true), {state: 'not_monitored', label: 'Not monitored', tone: 'neutral', action: 'monitor'});
+    assert.deepEqual(monitorChip({tag: 't', monitored: null}, true), {state: 'unknown', label: 'Monitor state unknown', tone: 'warning', action: null});
+    assert.deepEqual(monitorChip(null, true), {state: 'unknown', label: 'Monitor state unknown', tone: 'warning', action: null});
     assert.equal(monitorChip({tag: 't', monitored: true}, false).action, null);
 });
 
@@ -240,7 +240,7 @@ test('readFailure() words a failed read through the operator wording', () => {
 // button) while the new tag's lookup loads or after it fails, and one that
 // compares with lookup.tag (a long tag comes back cut to its stored form).
 test('viewLookup() keeps a lookup only for the tag it was asked for', () => {
-    assert.deepEqual(monitorChip(viewLookup({lookup: {tag: 'A', monitored: true}}, 'A', 'B'), true), {state: 'unknown', label: 'Monitor state unknown', action: null});
+    assert.deepEqual(monitorChip(viewLookup({lookup: {tag: 'A', monitored: true}}, 'A', 'B'), true), {state: 'unknown', label: 'Monitor state unknown', tone: 'warning', action: null});
     assert.deepEqual(viewLookup({lookup: {tag: 'A', monitored: true}}, 'A', 'A'), {tag: 'A', monitored: true});
     assert.deepEqual(viewLookup({lookup: {tag: 'cut…a1b2', monitored: false}}, 'long', 'long'), {tag: 'cut…a1b2', monitored: false});
     assert.equal(viewLookup({lookup: null}, 'A', 'A'), null);

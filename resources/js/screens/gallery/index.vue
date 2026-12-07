@@ -9,11 +9,13 @@
     import QueueDepthChart from '../../components/ui/QueueDepthChart.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
     import {setToolbar} from '../../shell/store';
     import {findDip, findPeak} from '../../support/series';
+    import {jobStatusChip, queueStateChip} from '../../support/chips.js';
     import {filtersFromQuery, pageRows} from '../../support/lists.js';
     import {formatCount, formatHourMinute, nowSeconds} from '../../support/time';
     import {depthHistory} from '../../support/queue-depth.js';
@@ -116,7 +118,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, QueueDepthChart, Sparkline, StatTiles, ToolbarControls, WaitGauge},
+        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, QueueDepthChart, Sparkline, StatTiles, StatusChip, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -143,6 +145,15 @@
                     {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
                     {key: 'failed', label: 'Failed', value: 1000, atLeast: true, tone: 'danger'},
                 ],
+                jobChips: ['pending', 'reserved', 'completed', 'failed', 'retrying', 'unknown', null].map(status => ({key: String(status), ...jobStatusChip(status)})),
+                queueChips: [
+                    {key: 'running', label: 'Running'},
+                    {key: 'quiet', label: 'Workers quiet'},
+                    {key: 'over', label: 'Over limit'},
+                    {key: 'paused', label: 'Paused'},
+                    {key: 'unknown', label: 'Workers unknown'},
+                    {key: 'idle', label: 'No workers'},
+                ].map(pill => ({key: pill.key, ...queueStateChip(pill)})),
                 from,
                 to,
                 sheet: {open: false, tone: 'primary'},
@@ -376,6 +387,30 @@
             <h2 class="g-heading">QueueDepthChart</h2>
             <div class="g-label">Three queues, one with a gap, one failed read, and queues not drawn</div>
             <div class="g-card g-card--wide"><queue-depth-chart :series="depthSeries" :more="3" /></div>
+        </section>
+
+        <section class="g-section" data-gallery="status-chip">
+            <h2 class="g-heading">StatusChip</h2>
+            <div class="g-label">Job statuses (md, with a dot)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in jobChips" :key="chip.key" :tone="chip.tone" :label="chip.label" dot />
+            </div>
+            <div class="g-label">Without a dot, and small in a table row</div>
+            <div class="g-row g-row--center">
+                <status-chip tone="accent" label="Monitored" />
+                <status-chip tone="warning" label="Monitor state unknown" />
+                <status-chip v-for="chip in jobChips" :key="`sm-${chip.key}`" :tone="chip.tone" :label="chip.label" size="sm" />
+            </div>
+            <div class="g-label">Queue states (compact; unknown is never running)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in queueChips" :key="chip.key" v-bind="chip" size="compact" />
+            </div>
+            <div class="g-label">Sidebar counts</div>
+            <div class="g-row g-row--center">
+                <status-chip tone="warning" label="3+" size="count" />
+                <status-chip tone="danger" label="12" size="count" solid />
+                <status-chip tone="warning" label="4m?" size="count" :icon="{name: 'warning-small', size: 10}" />
+            </div>
         </section>
 
         <section class="g-section" data-gallery="gauges">

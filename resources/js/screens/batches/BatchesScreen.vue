@@ -5,6 +5,7 @@
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import {bodyWith, objectBody} from '../../shell/data.js';
     import {setToolbar} from '../../shell/store';
     import {nowSeconds, timeZoneLabel} from '../../support/time.js';
@@ -84,7 +85,7 @@
      * - Escape in the detail closes it and returns the focus to its row.
      */
     export default {
-        components: {BulkRun, ConfirmSheet, Notice, 'o-button': Button, StatTiles},
+        components: {BulkRun, ConfirmSheet, Notice, 'o-button': Button, StatTiles, StatusChip},
 
         props: {
             batchId: {type: String, default: null},
@@ -638,9 +639,7 @@
                     <div class="o-batches__heading">
                         <div class="o-batches__title-line">
                             <h2 class="o-batches__title" :class="{'o-batches__unnamed': title.unnamed}" :title="title.text">{{ title.text }}</h2>
-                            <span class="o-batches__chip" :class="`o-batches__chip--${chip.tone}`">
-                                <span class="o-batches__chip-dot" aria-hidden="true"></span>{{ chip.label }}
-                            </span>
+                            <status-chip :tone="chip.tone" :label="chip.label" dot />
                         </div>
                         <div class="o-batches__meta">
                             <span class="o-batches__mono o-batches__id" :title="batch.id">{{ batch.id }}</span>
@@ -1119,34 +1118,6 @@
         max-width: 100%;
         overflow-wrap: anywhere;
     }
-
-    .o-batches__chip {
-        align-items: center;
-        border-radius: 10px;
-        display: inline-flex;
-        flex-shrink: 0;
-        font-size: var(--text-table);
-        font-weight: var(--font-weight-semibold);
-        gap: 5px;
-        height: 22px;
-        line-height: 18px;
-        padding-inline: 9px;
-    }
-
-    .o-batches__chip-dot {
-        border-radius: 50%;
-        height: 7px;
-        width: 7px;
-    }
-
-    .o-batches__chip--accent { background-color: var(--color-accent-tint); color: var(--color-accent); }
-    .o-batches__chip--accent .o-batches__chip-dot { background-color: var(--color-accent); }
-    .o-batches__chip--success { background-color: var(--color-success-tint); color: var(--color-success-text); }
-    .o-batches__chip--success .o-batches__chip-dot { background-color: var(--color-success); }
-    .o-batches__chip--neutral { background-color: var(--color-sidebar); color: var(--color-text-secondary); }
-    .o-batches__chip--neutral .o-batches__chip-dot { background-color: var(--color-paused); }
-    .o-batches__chip--warning { background-color: var(--color-warning-tint); color: var(--color-warning-text); }
-    .o-batches__chip--warning .o-batches__chip-dot { background-color: var(--color-warning); }
 
     .o-batches__meta {
         align-items: center;
