@@ -159,6 +159,9 @@
 
     .o-facts--columns .o-facts__row:last-child { border-bottom: none; }
 
+    /* A dt is semibold in base.css; every look sets its own weight. */
+    .o-facts__label { font-weight: var(--font-weight-regular); }
+
     .o-facts--columns .o-facts__label {
         color: var(--color-text-secondary);
         flex-shrink: 0;

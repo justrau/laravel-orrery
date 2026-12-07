@@ -88,3 +88,39 @@ test('copyState says Copied or Copy failed only for the copied fact', () => {
     assert.deepEqual(copyState(fact, {what: 'UUID', ok: true}), {label: 'Copied', status: 'Copied'});
     assert.deepEqual(copyState(fact, {what: 'UUID', ok: false}), {label: 'Copy failed', status: 'Copy failed'});
 });
+
+// Rejects: a factItems() that drops or resets a field (caption, title, labelTitle, mono, note, source, hint, attrs, to), so a screen loses its caption, monospace value or tooltip.
+test('factItems keeps every field of a fact', () => {
+    const [item] = factItems([{
+        key: 'limit',
+        label: 'Wait limit',
+        value: '2m',
+        to: '/queues/database/default',
+        copy: true,
+        copyLabel: 'Copy the limit',
+        note: 'Set in config/orrery.php',
+        caption: 'waits',
+        source: 'config',
+        mono: true,
+        title: 'The longest wait before an alert',
+        labelTitle: 'May have failed before it',
+        hint: 'per queue',
+        attrs: {'data-wait-limit': ''},
+    }]);
+
+    assert.deepEqual(item, {
+        key: 'limit',
+        label: 'Wait limit',
+        value: '2m',
+        to: '/queues/database/default',
+        copy: 'Copy the limit',
+        note: 'Set in config/orrery.php',
+        caption: 'waits',
+        source: 'config',
+        mono: true,
+        title: 'The longest wait before an alert',
+        labelTitle: 'May have failed before it',
+        hint: 'per queue',
+        attrs: {'data-wait-limit': ''},
+    });
+});
