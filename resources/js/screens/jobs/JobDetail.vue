@@ -888,7 +888,7 @@
                         <div v-if="worker" class="o-jd__worker">
                             <span class="o-jd__caps">Worker</span>
                             <span class="o-jd__mono">{{ worker.worker || '—' }}</span>
-                            <status-chip :tone="worker.tone" :label="worker.label" dot size="compact" data-liveness />
+                            <status-chip :tone="worker.tone" :label="worker.label" :title="worker.label" dot size="compact" data-liveness />
                             <span class="o-jd__muted">{{ worker.lease }}</span>
                         </div>
                         <div class="o-jd__signals">
