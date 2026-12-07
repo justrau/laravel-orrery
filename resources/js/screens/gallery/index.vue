@@ -1,4 +1,5 @@
 <script>
+    import BacklogChart from '../../components/ui/BacklogChart.vue';
     import BarChart from '../../components/ui/BarChart.vue';
     import BulkRun from '../../components/ui/BulkRun.vue';
     import Button from '../../components/ui/Button.vue';
@@ -6,7 +7,10 @@
     import CursorPager from '../../components/ui/CursorPager.vue';
     import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
+    import MiniGauge from '../../components/ui/MiniGauge.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import PayloadTree from '../../components/ui/PayloadTree.vue';
+    import QueueCard from '../../components/ui/QueueCard.vue';
     import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import StaleLine from '../../components/ui/StaleLine.vue';
@@ -119,7 +123,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, Notice, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, ToolbarControls, WaitGauge},
+        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -127,8 +131,28 @@
             const to = now;
             const from = Math.floor(to / 60) * 60 - 59 * 60;
 
+            const queueRow = {
+                name: 'emails', connection: 'database', connections: ['database'], length: 12, wait: 40, processes: 2, quiet_processes: 0,
+                unknown_state_processes: 0, split_queues: null, oldest_age: 40, threshold: 60, over_limit: false, running: 1,
+                in_per_min: 3, out_per_min: 3, rates_from: now - 300, rates_to: now, pauses: [], paused_unknown: false,
+                queue_cause_unknown: false, native_unknown: false, native_hint: null, backlog_unknown: false, instrumented: true,
+                over_limit_since: null, over_limit_since_censored: false,
+            };
+
             return {
                 now,
+                queueCards: [
+                    {key: 'running', label: 'emails', row: queueRow},
+                    {key: 'over', label: 'imports', row: {...queueRow, name: 'imports', oldest_age: 134, over_limit: true, over_limit_since: now - 74}},
+                    {key: 'idle', label: 'reports', row: {...queueRow, name: 'reports', length: 0, oldest_age: null, processes: 0, running: 0}},
+                    {key: 'unknown', label: 'webhooks', row: {...queueRow, name: 'webhooks', backlog_unknown: true, length: null, oldest_age: null}},
+                ],
+                backlogWindow: {from, to, retentionFrom: from},
+                backlogBuckets: Array.from({length: 60}, (_, index) => ({at: from + index * 60, ready: index >= 20 && index < 24 ? null : Math.round(8 + 6 * Math.sin(index / 6))})),
+                payload: {
+                    job: 'App\\Jobs\\SendInvoice',
+                    data: {invoice: 1042, customer: {id: 77, email: '[redacted]'}, lines: [{sku: 'A-1', quantity: 2}, {sku: 'B-7', quantity: 1}], notify: true, note: null},
+                },
                 statTiles: [
                     {key: 'total', label: 'Total', value: 12480},
                     {key: 'processed', label: 'Processed', value: 12016},
@@ -369,6 +393,35 @@
             <stat-tiles :tiles="statTilesAtLeast" :stale="true" />
         </section>
 
+        <section class="g-section" data-gallery="queue-card">
+            <h2 class="g-heading">QueueCard</h2>
+            <div class="g-row">
+                <div v-for="card in queueCards" :key="card.key" class="g-fixed"><queue-card :row="card.row" :label="card.label" :now="now" /></div>
+            </div>
+        </section>
+
+        <section class="g-section" data-gallery="mini-gauge">
+            <h2 class="g-heading">MiniGauge</h2>
+            <div class="g-row g-row--center">
+                <mini-gauge :oldest-age="12" :threshold="60" />
+                <mini-gauge :oldest-age="134" :threshold="60" :over-limit="true" />
+                <mini-gauge :oldest-age="45" :threshold="0" />
+                <mini-gauge :oldest-age="0" :threshold="60" :paused="true" />
+                <mini-gauge :oldest-age="null" :threshold="60" />
+            </div>
+        </section>
+
+        <section class="g-section" data-gallery="backlog-chart">
+            <h2 class="g-heading">BacklogChart</h2>
+            <div class="g-label">The past hour; four unknown minutes break the line</div>
+            <backlog-chart :window="backlogWindow" :buckets="backlogBuckets" :max="20" :markers="[{at: from + 40 * 60, kind: 'deploy', label: 'v2'}]" />
+        </section>
+
+        <section class="g-section" data-gallery="payload-tree">
+            <h2 class="g-heading">PayloadTree</h2>
+            <payload-tree :value="payload" />
+        </section>
+
         <section class="g-section" data-gallery="empty-state">
             <h2 class="g-heading">EmptyState</h2>
             <div class="g-label">Card: empty after a complete read, and a failed read with Try again</div>
@@ -584,6 +637,7 @@
     .g-section { display: flex; flex-direction: column; gap: 12px; font-family: var(--font-sans); }
     .g-heading { color: var(--color-text); font-size: var(--text-section); font-weight: 600; letter-spacing: -0.01em; line-height: 22px; margin: 0; }
     .g-row { display: flex; flex-wrap: wrap; gap: 16px; }
+    .g-fixed { width: 300px; }
     .g-row--center { align-items: center; }
     .g-card { border: 1px solid var(--color-separator); border-radius: var(--radius-card); display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 16px; }
     .g-card--over { border-color: color-mix(in srgb, var(--color-warning) 65%, transparent); box-shadow: color-mix(in srgb, var(--color-warning) 12%, transparent) 0 0 0 3px; }

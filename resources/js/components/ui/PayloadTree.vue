@@ -1,5 +1,5 @@
 <script>
-    import {treeNode, treeSummary, visibleChildren} from './detail.js';
+    import {treeNode, treeSummary, visibleChildren} from '../../screens/jobs/detail.js';
 
     /** The children of a container that one "Show more" adds. */
     const PAGE = 200;

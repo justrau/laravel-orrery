@@ -13,9 +13,9 @@
     import {codeText} from '../../support/wording.js';
     import {GROUPS_BULK_STORAGE_KEY, countText, groupQueuesText, groupsSource, markerBefore} from '../failed/failures';
     import {nativeContinueCommands} from '../overview/overview';
-    import BacklogChart from './BacklogChart.vue';
+    import BacklogChart from '../../components/ui/BacklogChart.vue';
     import {BACKLOG_RANGES, BACKLOG_SCALES, backlogMarkersRequest, backlogPollSeconds, backlogRange, backlogScale, backlogSlots, cardTitle, historyRowsOf, rangeLabel, readBacklogChoice, slotSecondsFor, writeBacklogChoice} from './backlog.js';
-    import MiniGauge from './MiniGauge.vue';
+    import MiniGauge from '../../components/ui/MiniGauge.vue';
     import QueueInspector from './QueueInspector.vue';
     import {
         CARD_PAGE,
