@@ -2,6 +2,7 @@
     import BarChart from '../../components/ui/BarChart.vue';
     import Button from '../../components/ui/Button.vue';
     import {formatHourMinuteZoned, formatLocal, relativeTime} from '../../support/time';
+    import {markerName} from '../../support/markers.js';
     import {
         attemptsText,
         countText,
@@ -10,7 +11,6 @@
         groupQueuesText,
         groupStartUncertain,
         markerBefore,
-        markerName,
         operationLabel,
         peakOf,
         peakText,

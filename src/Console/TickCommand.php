@@ -5,6 +5,7 @@ namespace Justrau\Orrery\Console;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
 use Justrau\Orrery\Database\Models\Setting;
+use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Maintenance\TickOutcome;
 use Justrau\Orrery\Maintenance\TickPhase;
 use Justrau\Orrery\Maintenance\TickRunner;
@@ -74,7 +75,8 @@ class TickCommand extends Command
 
         if ($missing !== []) {
             Degradation::error('tick:missing_tables', 'Missing package tables: '.implode(', ', $missing));
-            $this->warn('orrery:tick found no '.implode(' or ', $missing).' table on the mirror connection. Run "php artisan migrate".');
+            $this->warn('orrery:tick found no '.implode(' or ', $missing).' table on the mirror connection. '
+                .(PackageSchema::migrationsLoaded() ? 'Run "php artisan migrate".' : PackageSchema::MIGRATE_STEP_UNLOADED.'.'));
             Degradation::flush();
 
             return self::SUCCESS;

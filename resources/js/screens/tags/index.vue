@@ -3,7 +3,10 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import StaleLine from '../../components/ui/StaleLine.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import {setToolbar} from '../../shell/store';
     import {pageRows, phpTrim} from '../../support/lists.js';
     import {nowSeconds} from '../../support/time.js';
@@ -71,7 +74,7 @@
      *   says "Stale"; a failed first read shows a retry.
      */
     export default {
-        components: {ConfirmSheet, CursorPager, Notice, 'o-button': Button},
+        components: {'o-button': Button, ConfirmSheet, CursorPager, EmptyState, Notice, StaleLine, StatusChip},
 
         data() {
             return {
@@ -504,18 +507,16 @@
                 <template #actions><o-button size="sm" @click="dismissNotice">Dismiss</o-button></template>
             </notice>
 
-            <div v-if="tags.loading && !tags.response && !tags.failure" class="o-tags__state">Loading the monitored tags…</div>
+            <empty-state v-if="tags.loading && !tags.response && !tags.failure" text="Loading the monitored tags…" variant="inline" />
 
-            <div v-else-if="tags.failure && !tags.response" class="o-tags__state o-tags__state--error" role="alert">
-                <div class="o-tags__state-title">The monitored tags could not be loaded</div>
-                <div>{{ tags.failure }}</div>
+            <empty-state v-else-if="tags.failure && !tags.response" title="The monitored tags could not be loaded" :text="tags.failure" variant="inline" role="alert">
                 <o-button size="sm" @click="retryTags">Try again</o-button>
-            </div>
+            </empty-state>
 
             <template v-else-if="tags.response">
-                <div v-if="tags.stale" class="o-tags__stale" role="status">Stale: the last read failed; showing the data from before.</div>
+                <stale-line v-if="tags.stale" text="Stale: the last read failed; showing the data from before." variant="text" role="status" />
 
-                <div v-if="notes.empty" class="o-tags__state">{{ notes.empty }}</div>
+                <empty-state v-if="notes.empty" :text="notes.empty" variant="inline" />
 
                 <div v-else class="o-tags__table" role="table" aria-label="Monitored tags">
                     <div class="o-tags__head" role="row">
@@ -559,10 +560,7 @@
                 <div>Open a monitored tag, or look up any tag: every tag of every retained job can be viewed.</div>
             </div>
 
-            <div v-else-if="!selected.valid" class="o-tags__state o-tags__state--error" role="alert">
-                <div class="o-tags__state-title">This is not a tag</div>
-                <div>A tag is not blank and has no NUL character. Look up the tag again.</div>
-            </div>
+            <empty-state v-else-if="!selected.valid" title="This is not a tag" text="A tag is not blank and has no NUL character. Look up the tag again." variant="inline" role="alert" />
 
             <template v-else>
                 <div class="o-tags__header">
@@ -571,7 +569,7 @@
                         <circle cx="5.4" cy="5.4" r="1" />
                     </svg>
                     <h2 class="o-tags__title">{{ tag }}</h2>
-                    <span class="o-tags__chip" :class="`o-tags__chip--${chip.state}`">{{ chip.label }}</span>
+                    <status-chip :tone="chip.tone" :label="chip.label" />
                     <span class="o-tags__grow"></span>
                     <o-button v-if="chip.action === 'stop'" class="o-tags__stop" size="sm" operate :busy="writing" @click="openStop(tag, 'view')">Stop monitoring…</o-button>
                     <o-button v-if="chip.action === 'monitor'" variant="primary" size="sm" operate :busy="writing" @click="monitorSelected">Monitor</o-button>
@@ -597,16 +595,14 @@
                     </span>
                 </div>
 
-                <div v-if="view.loading && !view.response && !view.failure" class="o-tags__state">Loading the jobs of this tag…</div>
+                <empty-state v-if="view.loading && !view.response && !view.failure" text="Loading the jobs of this tag…" variant="inline" />
 
-                <div v-else-if="view.failure && !view.response" class="o-tags__state o-tags__state--error" role="alert">
-                    <div class="o-tags__state-title">The jobs of this tag could not be loaded</div>
-                    <div>{{ view.failure }}</div>
+                <empty-state v-else-if="view.failure && !view.response" title="The jobs of this tag could not be loaded" :text="view.failure" variant="inline" role="alert">
                     <o-button size="sm" @click="retryView">Try again</o-button>
-                </div>
+                </empty-state>
 
                 <template v-else-if="view.response">
-                    <div v-if="!jobRows.length" class="o-tags__state">{{ tagRowsEmpty(tab) }}</div>
+                    <empty-state v-if="!jobRows.length" :text="tagRowsEmpty(tab)" variant="inline" />
 
                     <div v-else class="o-tags__jobs" role="table" :aria-label="tab === 'failed' ? 'Failed jobs with this tag' : 'Jobs with this tag'">
                         <div class="o-tags__jobs-head" role="row">
@@ -617,7 +613,7 @@
                         </div>
                         <component :is="row.link ? 'router-link' : 'div'" v-for="(row, index) in jobRows" :key="index" :to="row.link || undefined"
                                    class="o-tags__job" role="row">
-                            <span class="o-tags__col-status" role="cell"><span class="o-tags__status" :class="`o-tags__status--${row.chip.tone}`">{{ row.chip.label }}</span></span>
+                            <span class="o-tags__col-status" role="cell"><status-chip :tone="row.chip.tone" :label="row.chip.label" size="sm" /></span>
                             <span class="o-tags__col-job" role="cell" :title="row.name">{{ row.name }}</span>
                             <span class="o-tags__col-queue" role="cell" :title="row.queueTitle">{{ row.queue }}</span>
                             <span class="o-tags__col-time" role="cell" :title="row.time.title">{{ row.time.primary }}</span>
@@ -854,21 +850,8 @@
     .o-tags__menu-item:hover,
     .o-tags__menu-item:focus-visible { background: var(--color-danger-tint); }
 
-    .o-tags__state {
-        color: var(--color-text-secondary);
-        display: flex;
-        flex-direction: column;
-        font-size: var(--text-table);
-        gap: 8px;
-        line-height: 18px;
-        padding: 12px 0;
-    }
-
-    .o-tags__state--error { color: var(--color-text); }
-    .o-tags__state--error > :deep(.o-button) { align-self: flex-start; }
     .o-tags__state-title { color: var(--color-text); font-size: var(--text-body); font-weight: var(--font-weight-semibold); }
 
-    .o-tags__stale,
     .o-tags__stale-inline { color: var(--color-warning-text); }
 
     .o-tags__placeholder {
@@ -916,22 +899,6 @@
         min-width: 0;
         white-space: pre-wrap;
     }
-
-    .o-tags__chip {
-        align-items: center;
-        border-radius: 10px;
-        display: inline-flex;
-        flex-shrink: 0;
-        font-size: var(--text-table);
-        font-weight: var(--font-weight-semibold);
-        height: 22px;
-        line-height: 18px;
-        padding: 0 9px;
-    }
-
-    .o-tags__chip--monitored { background: var(--color-accent-tint); color: var(--color-accent); }
-    .o-tags__chip--not_monitored { background: var(--color-sidebar); color: var(--color-text-secondary); }
-    .o-tags__chip--unknown { background: var(--color-warning-tint); color: var(--color-warning-text); }
 
     .o-tags__grow { flex: 1 1 0%; }
 
@@ -1002,19 +969,6 @@
     .o-tags__jobs-head .o-tags__col-job { font-weight: var(--font-weight-semibold); }
     .o-tags__jobs-head .o-tags__col-time { color: var(--color-text); }
 
-    .o-tags__status {
-        border-radius: 4px;
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        line-height: 16px;
-        padding: 0 6px;
-    }
-
-    .o-tags__status--neutral { background: var(--color-sidebar); color: var(--color-text-secondary); }
-    .o-tags__status--accent { background: var(--color-accent-tint); color: var(--color-accent); }
-    .o-tags__status--success { background: var(--color-success-tint); color: var(--color-success-text); }
-    .o-tags__status--danger { background: var(--color-danger-tint); color: var(--color-danger-text); }
-    .o-tags__status--warning { background: var(--color-warning-tint); color: var(--color-warning-text); }
 
     .o-tags__sr {
         clip: rect(0 0 0 0);

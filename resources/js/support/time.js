@@ -343,6 +343,16 @@ export function formatClockZoned(epoch) {
     return `${formatClock(epoch)} ${timeZoneLabel(epoch)}`;
 }
 
+/** "09:32:07 GMT+3", or "2026-09-27 09:32:07 GMT+3" for a time of an earlier display day than now. */
+export function formatDayClockZoned(epoch, now = nowSeconds()) {
+    epoch = toSeconds(epoch);
+    if (epoch === null) return '—';
+
+    const time = formatClockZoned(epoch);
+
+    return isSameDisplayDay(epoch, now) ? time : `${formatDate(epoch)} ${time}`;
+}
+
 /** "2026-09-28 09:32 GMT+3": the date and minute in the display zone with its label. */
 export function formatDateTimeZoned(epoch) {
     epoch = toSeconds(epoch);
@@ -454,6 +464,21 @@ export function formatDuration(seconds) {
     const rest = Math.floor((total % 86400) / 3600);
 
     return rest ? `${Math.floor(total / 86400)} d ${rest} h` : `${Math.floor(total / 86400)} d`;
+}
+
+/** An average runtime in milliseconds: "340 ms", "1.2 s", "4 min 12 s", or "—" without a run. */
+export function formatRuntimeMs(ms) {
+    const value = toSeconds(ms);
+
+    if (value === null || value < 0) return '—';
+    if (Math.round(value) < 1000) return `${Math.round(value)} ms`;
+
+    // Rounded to a tenth: 999.6 ms is "1.0 s", and 59,999 ms is "1 min" as 60,000 ms is, never "1000 ms" or "60.0 s".
+    const seconds = (value / 1000).toFixed(1);
+
+    if (value < 60000) return seconds === '60.0' ? formatDuration(60) : `${seconds} s`;
+
+    return formatDuration(value / 1000);
 }
 
 /** A compact duration for a badge: "45s", "2m 14s", "1h 5m", "3d 4h". */
