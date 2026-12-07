@@ -19,7 +19,7 @@
      * - `window` ({ from, to, retentionFrom }) and `buckets` ({ at, ready })
      *   from historyBuckets(); a window longer than two hours is drawn in
      *   slots of several minutes, each at its peak (support/backlog-chart.js
-     *   backlogSlots(), at most 120 slots);
+     *   slotSecondsFor() and backlogSlots(), at most 120 slots);
      * - a slot without a known minute is unknown: the line breaks and a
      *   dotted baseline marks the gap, never a zero; a wide slot with some
      *   unknown minutes is shaded, and its value reads "at least"
