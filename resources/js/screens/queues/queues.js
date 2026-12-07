@@ -606,15 +606,6 @@ export function normalizeMarkers(data) {
         .sort((a, b) => a.at - b.at);
 }
 
-/** The name of a marker: "Restart requested", or "Deploy" plus its label. */
-export function markerName(marker) {
-    if (!marker) return '';
-
-    return marker.kind === 'deploy'
-        ? ['Deploy', marker.label].filter(value => typeof value === 'string' && value !== '').join(' ')
-        : 'Restart requested';
-}
-
 /** The markers inside the window [from, to). */
 export function markersIn(markers, window) {
     if (!window) return [];

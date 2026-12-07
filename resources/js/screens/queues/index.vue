@@ -13,9 +13,11 @@
     import {GROUPS_BULK_STORAGE_KEY, countText, groupQueuesText, groupsSource, markerBefore} from '../failed/failures';
     import {nativeContinueCommands} from '../overview/overview';
     import BacklogChart from '../../components/ui/BacklogChart.vue';
-    import {BACKLOG_RANGES, BACKLOG_SCALES, backlogMarkersRequest, backlogPollSeconds, backlogRange, backlogScale, backlogSlots, cardTitle, historyRowsOf, rangeLabel, readBacklogChoice, slotSecondsFor, writeBacklogChoice} from './backlog.js';
+    import {backlogSlots, slotSecondsFor} from '../../support/backlog-chart.js';
+    import {BACKLOG_RANGES, BACKLOG_SCALES, backlogMarkersRequest, backlogPollSeconds, backlogRange, backlogScale, cardTitle, historyRowsOf, rangeLabel, readBacklogChoice, writeBacklogChoice} from './backlog.js';
     import MiniGauge from '../../components/ui/MiniGauge.vue';
     import QueueInspector from './QueueInspector.vue';
+    import {markerName} from '../../support/markers.js';
     import {
         CARD_PAGE,
         FAILURE_ROWS,
@@ -41,7 +43,6 @@
         historyWindow,
         inOutText,
         limitText,
-        markerName,
         markersIn,
         mergeFailures,
         normalizeMarkers,
