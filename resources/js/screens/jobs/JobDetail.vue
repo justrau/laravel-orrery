@@ -888,7 +888,7 @@
                         <div v-if="worker" class="o-jd__worker">
                             <span class="o-jd__caps">Worker</span>
                             <span class="o-jd__mono">{{ worker.worker || '—' }}</span>
-                            <span class="o-jd__liveness" :class="`o-jd__liveness--${worker.tone}`"><span class="o-jd__chip-dot"></span>{{ worker.label }}</span>
+                            <status-chip :tone="worker.tone" :label="worker.label" :title="worker.label" dot size="compact" data-liveness />
                             <span class="o-jd__muted">{{ worker.lease }}</span>
                         </div>
                         <div class="o-jd__signals">
@@ -1404,25 +1404,6 @@
         min-width: 0;
     }
 
-    .o-jd__liveness {
-        align-items: center;
-        border-radius: 10px;
-        display: inline-flex;
-        flex-shrink: 0;
-        font-weight: var(--font-weight-semibold);
-        gap: 5px;
-        height: 22px;
-        padding-inline: 9px;
-    }
-
-    .o-jd__chip-dot {
-        background-color: currentColor;
-        border-radius: 50%;
-        flex-shrink: 0;
-        height: 7px;
-        width: 7px;
-    }
-
     .o-jd__title {
         font-size: var(--text-title);
         font-weight: var(--font-weight-semibold);
@@ -1557,10 +1538,6 @@
 
     .o-jd__worker { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
     .o-jd__worker .o-jd__mono { overflow-wrap: anywhere; }
-    .o-jd__liveness { font-size: var(--text-caption); height: 20px; padding-inline: 8px; }
-    .o-jd__liveness--success { background-color: var(--color-success-tint); color: var(--color-success-text); }
-    .o-jd__liveness--warning { background-color: var(--color-warning-tint); color: var(--color-warning-text); }
-    .o-jd__liveness--unknown { background-color: var(--color-sidebar); color: var(--color-text-secondary); }
     .o-jd__signals, .o-jd__rule-now { display: flex; flex-direction: column; gap: 6px; }
     .o-jd__signal-list { margin: 0; padding-left: 18px; }
     .o-jd__signal-list li { color: var(--color-warning-text); overflow-wrap: anywhere; }

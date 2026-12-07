@@ -18,6 +18,8 @@
      *   on a card).
      * - `solid`: the tone's strong colour as the fill, with white text (the
      *   sidebar's failure count).
+     * - `filled`: a light fill of the tone's strong colour, with the body
+     *   text colour (the queue inspector's Running).
      */
     export default {
         components: {Icon},
@@ -30,6 +32,7 @@
             size: {type: String, default: 'md', validator: value => ['md', 'sm', 'compact', 'count'].includes(value)},
             plain: {type: Boolean, default: false},
             solid: {type: Boolean, default: false},
+            filled: {type: Boolean, default: false},
         },
 
         computed: {
@@ -40,6 +43,7 @@
                     {
                         'o-status-chip--plain': this.plain,
                         'o-status-chip--solid': this.solid,
+                        'o-status-chip--filled': this.filled,
                         'o-status-chip--has-icon': this.icon !== null,
                     },
                 ];
@@ -165,6 +169,12 @@
     .o-status-chip--plain.o-status-chip--success {
         color: var(--color-text-secondary);
         font-weight: var(--font-weight-regular, 400);
+    }
+
+    /* filled: a light fill of the strong colour, with the body text colour. */
+    .o-status-chip--filled.o-status-chip--success {
+        background-color: color-mix(in srgb, var(--color-success) 14%, transparent);
+        color: var(--color-text);
     }
 
     /* solid: the strong colour as the fill. */
