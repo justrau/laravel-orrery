@@ -72,8 +72,9 @@ export function aliasesOf(row) {
  *    workers.
  *
  * `hint` names what Orrery's actions cannot lift (Laravel's global pause:
- * "Resume with php artisan queue:continue --all") and the notes of an
- * unknown part, else null. Unknown is never "not paused", "Running" or "No
+ * "Resume with php artisan queue:continue --all"), "possibly paused" and
+ * "pause state unknown" when the pill does not name the pause (Backlog
+ * unknown, Over limit), and the notes of an unknown part, else null. Unknown is never "not paused", "Running" or "No
  * workers"; a missing row is "Unknown".
  */
 export function queueState(row) {
@@ -83,12 +84,6 @@ export function queueState(row) {
     const workers = num(row && row.processes);
     const quiet = num(row && row.quiet_processes);
     const unknownState = num(row && row.unknown_state_processes);
-    const hints = [
-        ...pauseCommands(pause).map(command => `Resume with ${command}`),
-        ...pauseNotes(pause).filter(note => note !== 'pause state unknown' && note !== 'possibly paused (queue:pause)'),
-    ];
-    const hint = row && hints.length ? hints.join(' · ') : null;
-
     let pill;
 
     if (!row) {
@@ -113,6 +108,15 @@ export function queueState(row) {
     } else {
         pill = {key: 'idle', label: 'No workers'};
     }
+
+    // A pill that does not name the pause (Backlog unknown, Over limit) leaves it to the hint, as the Queues detail does.
+    const pillHidesPause = row && !pause.knownOff && (pill.key === 'over' || pill.label === 'Backlog unknown');
+    const hints = [
+        ...pauseCommands(pause).map(command => `Resume with ${command}`),
+        ...(pillHidesPause ? [pause.possible.length ? 'possibly paused' : null, pause.pausedUnknown ? 'pause state unknown' : null] : []).filter(Boolean),
+        ...pauseNotes(pause).filter(note => note !== 'pause state unknown' && note !== 'possibly paused (queue:pause)'),
+    ];
+    const hint = row && hints.length ? hints.join(' · ') : null;
 
     return {pause, backlogUnknown, overLimit, pill, hint};
 }
