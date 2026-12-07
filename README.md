@@ -70,7 +70,7 @@ The [documentation index](docs/README.md) also links the architecture docs for c
 ## Status and stability
 
 - The package is on [Packagist](https://packagist.org/packages/justrau/laravel-orrery) as `justrau/laravel-orrery`.
-- **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events (`LongWaitDetected`, `StuckJobDetected`, `JobFailed`), the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. [CHANGELOG.md](CHANGELOG.md) names each change. A stability promise waits for 1.0.
+- **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events (`LongWaitDetected`, `LongWaitRecovered`, `StuckJobDetected`, `JobFailed`, `OperatorActionPerformed`), the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. [CHANGELOG.md](CHANGELOG.md) names each change. A stability promise waits for 1.0.
 
 ## Contributing and security
 
