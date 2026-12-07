@@ -189,9 +189,9 @@ use Throwable;
  *   schema version (the marker orrery_schema) against PackageSchema::VERSION,
  *   read on each request: `{installed, expected, hint}` (Database\Schema\
  *   SchemaStatus has the rule). On a server mirror `installed` is null when
- *   the marker is missing; `hint` is PackageSchema::UPGRADE_HINT (the
+ *   the marker is missing; `hint` is PackageSchema::upgradeHint() (the
  *   pre-v0.1 path) for a missing marker with package tables or a marker
- *   below BASELINE, INSTALL_HINT without any package table, MIGRATE_HINT
+ *   below BASELINE, installHint() without any package table, migrateHint()
  *   for a marker from BASELINE up to below VERSION, the downgrade hint for a
  *   newer marker, else null. A sibling that the package refuses gives
  *   `{installed: null, expected, hint: <the refusal's message>}`; it and a
@@ -287,7 +287,7 @@ class HealthController extends Controller
         // `migrate`) answers like a refused mirror, with INSTALL_HINT, instead of reading tables
         // that do not exist.
         $schema = $refusal === null ? ($siblingRefusal ?? $this->schema($sessions)) : null;
-        $uninstalled = $schema !== null && $schema['installed'] === null && $schema['hint'] === PackageSchema::INSTALL_HINT;
+        $uninstalled = $schema !== null && $schema['installed'] === null && in_array($schema['hint'], [PackageSchema::INSTALL_HINT, PackageSchema::INSTALL_HINT_UNLOADED], true);
         $report = $targets->report($fence, $files);
         $fenceHint = $report['missing'] === [] ? null : self::FENCE_HINT;
 

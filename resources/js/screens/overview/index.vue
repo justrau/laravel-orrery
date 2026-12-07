@@ -14,18 +14,18 @@
     import {formatHourMinuteZoned, formatLocal, nowSeconds, relativeTime} from '../../support/time';
     import {TOP_CLASSES_POLL_SECONDS} from '../../support/top-classes.js';
     import {codeText} from '../../support/wording.js';
+    import {markerName} from '../../support/markers.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
         countText,
         groupCountAtLeast,
         groupsSource,
         liveWindow,
-        markerName,
         queueName,
         shortName,
     } from '../failed/failures';
     import {normalizeClasses} from '../classes/classes.js';
-    import QueueCard from './QueueCard.vue';
+    import QueueCard from '../../components/ui/QueueCard.vue';
     import {
         GROUP_RANGE_SECONDS,
         overviewRequests,
@@ -47,7 +47,6 @@
         groupsSubtitle,
         hasGlobalPause,
         nativeContinueCommands,
-        num,
         overviewAttention,
         queueControlSelection,
         queuesSubtitle,
@@ -56,6 +55,7 @@
         throughputBuckets,
         throughputSubtitle,
     } from './overview';
+    import {num} from '../../support/queue-card.js';
 
     /** The screen polls every this many seconds. */
     const POLL_SECONDS = 10;

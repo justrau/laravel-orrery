@@ -8,6 +8,7 @@ import {
     formatClock,
     formatClockDuration,
     formatClockZoned,
+    formatDayClockZoned,
     formatDateTimeZoned,
     displayTimeZone,
     formatCompactCount,
@@ -305,6 +306,19 @@ test('the formatter of a zone is cached per zone name', () => {
     assert.notEqual(zoneFormatter('Asia/Tokyo'), zoneFormatter('Europe/Vilnius'));
     assert.equal(zoneFormatter('Not/AZone'), null);
     assert.equal(zoneFormatter('Not/AZone'), null);
+});
+
+// Rejects: a time of an earlier day shown without its date, a date on a time of the same display day,
+// a missing zone label, and a label for an unknown time.
+test('formatDayClockZoned adds the date for an earlier day and always the zone', () => {
+    assert.equal(formatDayClockZoned(EPOCH, EPOCH + 60), '09:32:07 UTC');
+    assert.equal(formatDayClockZoned(EPOCH, EPOCH + 86400), '2026-09-28 09:32:07 UTC');
+    assert.equal(formatDayClockZoned(null, EPOCH), '—');
+
+    withZone('Asia/Tokyo', () => {
+        assert.equal(formatDayClockZoned(String(EPOCH), EPOCH + 3600), '18:32:07 GMT+9');
+        assert.equal(formatDayClockZoned(EPOCH, EPOCH + 6 * 3600), '2026-09-28 18:32:07 GMT+9');
+    });
 });
 
 // Rejects: a bare "09:32" without the zone (spec 5.4: absolute times show the zone abbreviation), the

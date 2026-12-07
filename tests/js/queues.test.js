@@ -11,9 +11,9 @@ import {
     clearSheet,
     connectionSections,
     controlBodies,
-    controlNotice,
     controlConfirmLabel,
     controlMessage,
+    controlNotice,
     controlTitle,
     currentJob,
     diffText,
@@ -27,13 +27,11 @@ import {
     groupTitle,
     growthSince,
     growthText,
-    historyBuckets,
-    historyWindow,
     inOutBars,
     inOutText,
-    queueRequest,
+    isPaused,
+    keptFor,
     limitText,
-    markerName,
     markersIn,
     mergeFailures,
     MIN_DIFF,
@@ -41,17 +39,15 @@ import {
     normalizeRow,
     normalizeWorkload,
     num,
-    isPaused,
     pausedFrom,
     pausedTitle,
-    keptFor,
-    retentionText,
-    queueJobsLinks,
     pauseHint,
+    queueJobsLinks,
+    queueRequest,
     queueState,
     rateText,
+    retentionText,
     retryLabel,
-    runLimited,
     runtimeText,
     sectionPausedBroadly,
     sectionWorkersText,
@@ -70,42 +66,6 @@ const NOW = 1790586000;
 function row(name, extra = {}) {
     return normalizeRow({name, connection: 'database', length: 10, processes: 1, oldest_age: 5, threshold: 60, pauses: [], paused_unknown: false, ...extra});
 }
-
-// Rejects: more tasks in flight than the limit, results out of order, and a rejection that stops the rest.
-test('runLimited keeps the limit and settles in order', async () => {
-    let inFlight = 0;
-    let peak = 0;
-    const task = (value, fail = false) => async () => {
-        inFlight++;
-        peak = Math.max(peak, inFlight);
-        await new Promise(resolve => setTimeout(resolve, 5));
-        inFlight--;
-
-        if (fail) throw new Error(`fail ${value}`);
-
-        return value;
-    };
-
-    const results = await runLimited([task(1), task(2, true), task(3), task(4), task(5)], 2);
-
-    assert.equal(peak, 2);
-    assert.deepEqual(results.map(result => result.status), ['fulfilled', 'rejected', 'fulfilled', 'fulfilled', 'fulfilled']);
-    assert.deepEqual(results.filter(result => result.value).map(result => result.value), [1, 3, 4, 5]);
-    assert.equal(results[1].reason.message, 'fail 2');
-});
-
-// Rejects: tasks that still start after stop() is true.
-test('runLimited skips the tasks after a stop', async () => {
-    let started = 0;
-    let stopped = false;
-    const task = () => async () => { started++; stopped = true; return started; };
-
-    const results = await runLimited([task(), task(), task()], 1, () => stopped);
-
-    assert.equal(started, 1);
-    assert.deepEqual(results.map(result => result.status), ['fulfilled', 'rejected', 'rejected']);
-    assert.deepEqual(await runLimited([], 4), []);
-});
 
 // Rejects: Number(), which turns '' into 0.
 test('num reads numbers and numeric strings only', () => {
@@ -460,43 +420,6 @@ test('workersHeader names the freshest heartbeat', () => {
     assert.equal(workersHeader([{seconds_ago: -2, last_seen_at: NOW + 2}], 'emails', NOW), '1 serve emails · heartbeat 0 s ago');
 });
 
-// Rejects: a null ready count turned into 0 (a gap is unknown, never zero).
-test('historyBuckets keeps a null ready count as a gap', () => {
-    assert.deepEqual(historyBuckets({buckets: [{at: 60, ready: null}, {at: 120, ready: 'x'}]}), [
-        {at: 60, ready: null, partial: false},
-        {at: 120, ready: null, partial: false},
-    ]);
-});
-
-// Rejects: a string time or count that is lost, and a bucket without a start that is kept at 0.
-test('historyBuckets coerces numbers and drops buckets without a start', () => {
-    assert.deepEqual(historyBuckets({buckets: [
-        {at: '60', ready: '12', partial: true},
-        {at: null, ready: 5},
-        {ready: 5},
-        null,
-        {at: 180, ready: 0},
-    ]}), [
-        {at: 60, ready: 12, partial: true},
-        {at: 180, ready: 0, partial: false},
-    ]);
-});
-
-// Rejects: a throw on a response without buckets.
-test('historyBuckets of a response without buckets is empty', () => {
-    assert.deepEqual(historyBuckets(null), []);
-    assert.deepEqual(historyBuckets({buckets: 'x'}), []);
-});
-
-// Rejects: a window with to <= from, and 0 for a missing from.
-test('historyWindow needs a valid window', () => {
-    assert.deepEqual(historyWindow({from: '0', to: 3600, retention_from: null}), {from: 0, to: 3600, retentionFrom: null});
-    assert.deepEqual(historyWindow({from: 0, to: 3600, retention_from: '10'}), {from: 0, to: 3600, retentionFrom: 10});
-    assert.equal(historyWindow({from: 3600, to: 3600}), null);
-    assert.equal(historyWindow({from: null, to: 3600}), null);
-    assert.equal(historyWindow(null), null);
-});
-
 // Rejects: newest first, and markers of an unknown kind or without a time.
 test('normalizeMarkers keeps known kinds, oldest first', () => {
     assert.deepEqual(normalizeMarkers({markers: [
@@ -512,11 +435,7 @@ test('normalizeMarkers keeps known kinds, oldest first', () => {
 });
 
 // Rejects: a closed window that keeps a marker at `to`.
-test('markerName and markersIn', () => {
-    assert.equal(markerName({kind: 'deploy', label: 'v2'}), 'Deploy v2');
-    assert.equal(markerName({kind: 'restart'}), 'Restart requested');
-    assert.equal(markerName(null), '');
-
+test('markersIn keeps the markers inside the window', () => {
     const markers = [{at: 0}, {at: 60}, {at: 120}];
     assert.deepEqual(markersIn(markers, {from: 0, to: 120}).map(marker => marker.at), [0, 60]);
     assert.deepEqual(markersIn(markers, null), []);

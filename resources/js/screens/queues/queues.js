@@ -30,43 +30,8 @@ import {
 /** The table and the failures poll every this many seconds. */
 export const POLL_SECONDS = 10;
 
-/** At most this many history requests are in flight at once. */
-export const HISTORY_CONCURRENCY = 4;
-
 /** The backlog cards shown (and read) at first; "Show more" adds this many. */
 export const CARD_PAGE = 24;
-
-/** A change of the queue set loads the new cards after this delay (ms), so a row that drops for one poll costs nothing. */
-export const HISTORY_DEBOUNCE_MS = 1500;
-
-/**
- * Run the task functions with at most `limit` in flight, and resolve with
- * their settled results in order (as Promise.allSettled). A task that
- * `stop()` rejects before it starts is skipped as rejected.
- */
-export function runLimited(tasks, limit, stop = () => false) {
-    const results = new Array(tasks.length);
-    let next = 0;
-
-    const worker = () => {
-        if (next >= tasks.length) return Promise.resolve();
-
-        const index = next++;
-
-        if (stop()) {
-            results[index] = {status: 'rejected', reason: new Error('stopped')};
-
-            return worker();
-        }
-
-        return Promise.resolve()
-            .then(tasks[index])
-            .then(value => { results[index] = {status: 'fulfilled', value}; }, reason => { results[index] = {status: 'rejected', reason}; })
-            .then(worker);
-    };
-
-    return Promise.all(Array.from({length: Math.min(limit, tasks.length)}, worker)).then(() => results);
-}
 
 /** The failures window: the live past hour. */
 export const FAILURE_WINDOW_SECONDS = 3600;
@@ -563,17 +528,6 @@ export function workersHeader(workers, queue, now = nowSeconds()) {
 }
 
 /**
- * The buckets of a history response with numbers coerced: { at, ready,
- * partial }. A null or non-numeric `ready` stays null (a gap), and a
- * bucket without a valid `at` is dropped (absent, so unknown).
- */
-export function historyBuckets(data) {
-    return (data && Array.isArray(data.buckets) ? data.buckets : [])
-        .map(bucket => ({at: num(bucket && bucket.at), ready: num(bucket && bucket.ready), partial: !!(bucket && bucket.partial)}))
-        .filter(bucket => bucket.at !== null);
-}
-
-/**
  * The state of a queue's backlog chart from its history read ({window,
  * buckets, error}): `loading` before the first answer, `failed` when no
  * read succeeded, `stale` when the last read failed and the chart shows an
@@ -586,33 +540,12 @@ export function backlogStatus(history) {
     return history.error ? 'stale' : 'ok';
 }
 
-/**
- * The history window of a response, { from, to, retentionFrom }, or null.
- */
-export function historyWindow(data) {
-    const from = num(data && data.from);
-    const to = num(data && data.to);
-
-    if (from === null || to === null || to <= from) return null;
-
-    return {from, to, retentionFrom: num(data.retention_from)};
-}
-
 /** The markers of a `GET /api/markers` response with `at` coerced, oldest first. */
 export function normalizeMarkers(data) {
     return (data && Array.isArray(data.markers) ? data.markers : [])
         .map(marker => ({kind: marker && marker.kind, at: num(marker && marker.at), label: marker && typeof marker.label === 'string' ? marker.label : null}))
         .filter(marker => marker.at !== null && (marker.kind === 'restart' || marker.kind === 'deploy'))
         .sort((a, b) => a.at - b.at);
-}
-
-/** The name of a marker: "Restart requested", or "Deploy" plus its label. */
-export function markerName(marker) {
-    if (!marker) return '';
-
-    return marker.kind === 'deploy'
-        ? ['Deploy', marker.label].filter(value => typeof value === 'string' && value !== '').join(' ')
-        : 'Restart requested';
 }
 
 /** The markers inside the window [from, to). */
