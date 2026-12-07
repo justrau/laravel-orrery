@@ -1,4 +1,5 @@
 <script>
+    import DataTable from '../../components/ui/DataTable.vue';
     import EmptyState from '../../components/ui/EmptyState.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {heartbeatAge, workerState, workerStateNote} from '../../shell/data.js';
@@ -20,7 +21,7 @@
      * with no global alert on every poll.
      */
     export default {
-        components: {EmptyState, InspectorLayout},
+        components: {DataTable, EmptyState, InspectorLayout},
 
         data() {
             return {
@@ -45,6 +46,17 @@
 
             hasCurrentJob() {
                 return this.workers.some(worker => worker && Object.prototype.hasOwnProperty.call(worker, 'current_job'));
+            },
+
+            columns() {
+                return [
+                    {key: 'worker', label: 'Worker', flex: '2 1 0%'},
+                    {key: 'connection', label: 'Connection', flex: '1 1 0%', tone: 'muted'},
+                    {key: 'queues', label: 'Queues', flex: '1.5 1 0%', text: worker => this.queues(worker)},
+                    ...(this.hasCurrentJob ? [{key: 'job', label: 'Current job', flex: '2 1 0%'}] : []),
+                    {key: 'started', label: 'Running for', flex: '0 0 96px', align: 'end', tone: 'muted', text: worker => this.started(worker), title: worker => this.startedTitle(worker)},
+                    {key: 'seen', label: 'Last heartbeat', flex: '0 0 112px', align: 'end', tone: 'muted', text: worker => this.lastSeen(worker)},
+                ];
             },
 
             hosts() {
@@ -135,18 +147,9 @@
             </template>
         </empty-state>
 
-        <div v-else-if="ready" class="o-table" role="table" aria-label="Live workers">
-            <div class="o-table__head" role="row">
-                <div class="o-col o-col--worker" role="columnheader">Worker</div>
-                <div class="o-col o-col--connection" role="columnheader">Connection</div>
-                <div class="o-col o-col--queues" role="columnheader">Queues</div>
-                <div v-if="hasCurrentJob" class="o-col o-col--job" role="columnheader">Current job</div>
-                <div class="o-col o-col--started" role="columnheader">Running for</div>
-                <div class="o-col o-col--seen" role="columnheader">Last heartbeat</div>
-            </div>
-
-            <div v-for="worker in workers" :key="worker.worker_id || worker.name" class="o-table__row" role="row">
-                <div class="o-col o-col--worker" role="cell">
+        <data-table v-else-if="ready" :rows="workers" :columns="columns" :row-key="worker => worker.worker_id || worker.name" label="Live workers">
+            <template #worker="{row: worker}">
+                <div class="o-worker">
                     <span v-if="state(worker).key === 'quiet'" class="o-dot o-dot--quiet" aria-hidden="true" data-worker-state></span>
                     <span v-else class="o-dot" :class="`o-dot--${state(worker).key}`" role="img"
                           :aria-label="state(worker).label" :title="state(worker).label" data-worker-state></span>
@@ -154,67 +157,20 @@
                     <span v-if="state(worker).key === 'quiet'" class="o-quiet" data-worker-quiet>{{ state(worker).label }}</span>
                     <span v-if="worker.children && worker.children.length > 1" class="o-muted">{{ worker.children.length }} subprocesses seen</span>
                 </div>
-                <div class="o-col o-col--connection o-muted" role="cell">{{ worker.connection }}</div>
-                <div class="o-col o-col--queues" role="cell">{{ queues(worker) }}</div>
-                <div v-if="hasCurrentJob" class="o-col o-col--job" role="cell">
-                    <template v-if="currentJob(worker)">
-                        <span :title="currentJob(worker).fullName">{{ currentJob(worker).name }}</span>
-                        <span v-if="currentJob(worker).running" class="o-muted"> · {{ currentJob(worker).running }}</span>
-                    </template>
-                    <span v-else class="o-muted" title="Unknown: the current job is known only with the connector swap on">—</span>
-                </div>
-                <div class="o-col o-col--started o-muted" role="cell" :title="startedTitle(worker)">{{ started(worker) }}</div>
-                <div class="o-col o-col--seen o-muted" role="cell">{{ lastSeen(worker) }}</div>
-            </div>
-        </div>
+            </template>
+            <template #job="{row: worker}">
+                <template v-if="currentJob(worker)">
+                    <span :title="currentJob(worker).fullName">{{ currentJob(worker).name }}</span>
+                    <span v-if="currentJob(worker).running" class="o-muted"> · {{ currentJob(worker).running }}</span>
+                </template>
+                <span v-else class="o-muted" title="Unknown: the current job is known only with the connector swap on">—</span>
+            </template>
+        </data-table>
     </inspector-layout>
 </template>
 
 <style scoped>
-    .o-table {
-        border: 1px solid var(--color-separator);
-        border-radius: var(--radius-card);
-        font-family: var(--font-sans);
-        overflow: hidden;
-    }
-
-    .o-table__head,
-    .o-table__row {
-        align-items: center;
-        display: flex;
-        gap: 16px;
-        padding-inline: 14px;
-    }
-
-    .o-table__head {
-        background-color: var(--color-subtle);
-        border-bottom: 1px solid var(--color-separator);
-        color: var(--color-text-secondary);
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-medium);
-        height: 32px;
-        line-height: 16px;
-    }
-
-    .o-table__row {
-        color: var(--color-text);
-        font-size: var(--text-table);
-        line-height: 18px;
-        min-height: 44px;
-        padding-block: 10px;
-    }
-
-    .o-table__row + .o-table__row {
-        border-top: 1px solid var(--color-separator);
-    }
-
-    .o-col { min-width: 0; overflow-wrap: anywhere; }
-    .o-col--worker { align-items: center; display: flex; flex: 2 1 0%; gap: 8px; flex-wrap: wrap; }
-    .o-col--connection { flex: 1 1 0%; }
-    .o-col--queues { flex: 1.5 1 0%; }
-    .o-col--job { flex: 2 1 0%; }
-    .o-col--started { flex: 0 0 96px; text-align: right; }
-    .o-col--seen { flex: 0 0 112px; text-align: right; }
+    .o-worker { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
 
     .o-mono {
         font-family: var(--font-mono);

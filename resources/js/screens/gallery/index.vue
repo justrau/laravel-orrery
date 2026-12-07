@@ -5,6 +5,7 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import DataTable from '../../components/ui/DataTable.vue';
     import FactList from '../../components/ui/FactList.vue';
     import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
@@ -128,7 +129,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FactList, FilterBar, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, QueueDepthChart, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, Tabs, ToolbarControls, TopClasses, WaitGauge},
+        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, DataTable, EmptyState, FactList, FilterBar, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, QueueDepthChart, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, Tabs, ToolbarControls, TopClasses, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -491,6 +492,12 @@
             <stat-tiles :tiles="statTilesUnknown" />
             <div class="g-label">At least, a wide tile, stale</div>
             <stat-tiles :tiles="statTilesAtLeast" :stale="true" />
+        </section>
+
+        <section class="g-section" data-gallery="data-table">
+            <h2 class="g-heading">DataTable</h2>
+            <div class="g-label">Selectable, dense, unknown as "—"; the second row selected</div>
+            <data-table :rows="[{id: 'A', n: 3}, {id: 'B', n: null}]" :columns="[{key: 'id', label: 'Job', flex: '1 1 0%'}, {key: 'n', label: 'Failed', flex: '0 0 90px', numeric: true}]" row-key="id" selectable selected="B" dense />
         </section>
 
         <section class="g-section" data-gallery="fact-list">

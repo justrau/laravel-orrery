@@ -2,6 +2,7 @@
     import {ANY_ERROR_STATUS, BACKGROUND_FAILURES} from '../../errors.js';
     import BarChart from '../../components/ui/BarChart.vue';
     import Button from '../../components/ui/Button.vue';
+    import DataTable from '../../components/ui/DataTable.vue';
     import Icon from '../../components/ui/Icon.vue';
     import Notice from '../../components/ui/Notice.vue';
     import Segmented from '../../components/ui/Segmented.vue';
@@ -68,7 +69,7 @@
      *   the Jobs list) are in classes.js.
      */
     export default {
-        components: {BarChart, Icon, InspectorLayout, Notice, Segmented, Sparkline, ToolbarControls, 'o-button': Button},
+        components: {BarChart, DataTable, Icon, InspectorLayout, Notice, Segmented, Sparkline, ToolbarControls, 'o-button': Button},
 
         data() {
             return {
@@ -150,6 +151,22 @@
                 return jobsLink(this.selected, this.shownSeries || this.shown);
             },
 
+            /** The table's columns (classes.js says what each cell says). */
+            columns() {
+                const count = (key, label, width) => ({key, label, flex: `0 0 ${width}px`, numeric: true,
+                    text: row => countText(row[key], row.complete), title: row => countTitle(row[key], row.complete, key)});
+
+                return [
+                    {key: 'name', label: 'Class', note: '· busiest first by completed + failed ▾', flex: '1 1 0%', clip: true, strong: true, title: row => row.name},
+                    count('completed', 'Completed', 110),
+                    {...count('failed', 'Failed', 90), tone: row => (row.failed > 0 ? 'danger' : null)},
+                    {key: 'in', label: 'In', flex: '0 0 100px', numeric: true, text: row => inText(row.pushed),
+                        tone: row => (row.pushed === null ? 'unknown' : null), title: row => (row.pushed === null ? 'Arrivals unknown for a minute of the window' : null)},
+                    {key: 'runtime', label: 'Avg runtime', flex: '0 0 110px', numeric: true, text: row => formatRuntimeMs(row.runtimeAvgMs),
+                        tone: row => (row.runtimeAvgMs === null ? 'unknown' : null)},
+                ];
+            },
+
             shortSelected() {
                 if (this.selected === null) return null;
 
@@ -197,8 +214,6 @@
         },
 
         methods: {
-            countText,
-            countTitle,
             compactParts,
             emptyText,
             inText,
@@ -324,7 +339,7 @@
             focusRow(name) {
                 if (!this.$el || typeof this.$el.querySelectorAll !== 'function') return;
 
-                const row = Array.from(this.$el.querySelectorAll('[data-class-row]')).find(element => element.dataset.name === name);
+                const row = Array.from(this.$el.querySelectorAll('[data-key]')).find(element => element.dataset.key === name);
 
                 if (row) row.focus();
             },
@@ -391,34 +406,14 @@
 
                 <section v-if="!shown.classes.length" class="o-classes__empty" data-empty>{{ emptyText(shown, window) }}</section>
 
-                <div v-else class="o-classes__table" aria-label="Job classes" role="group">
-                    <div class="o-classes__row o-classes__row--head" aria-hidden="true">
-                        <span class="o-classes__name">Class <span class="o-classes__sort">· busiest first by completed + failed ▾</span></span>
-                        <span class="o-classes__num o-classes__num--completed">Completed</span>
-                        <span class="o-classes__num o-classes__num--failed">Failed</span>
-                        <span class="o-classes__num o-classes__num--in">In</span>
-                        <span class="o-classes__num o-classes__num--runtime">Avg runtime</span>
-                    </div>
-
-                    <div v-for="row in shown.classes" :key="row.name" class="o-classes__item">
-                        <div class="o-classes__row" :class="{'o-classes__row--selected': row.name === selected}" role="button"
-                             tabindex="0" :aria-pressed="row.name === selected ? 'true' : 'false'" :aria-label="rowLabel(row)"
-                             data-class-row :data-name="row.name"
-                             @click="toggle(row.name)" @keydown.enter.self.prevent="toggle(row.name)" @keydown.space.self.prevent="toggle(row.name)">
-                            <span class="o-classes__name" :title="row.name" data-name-cell>{{ row.name }}</span>
-                            <span class="o-classes__num o-classes__num--completed" :title="countTitle(row.completed, row.complete, 'completed')"
-                                  data-completed>{{ countText(row.completed, row.complete) }}</span>
-                            <span class="o-classes__num o-classes__num--failed" :class="{'o-classes__num--danger': row.failed > 0}"
-                                  :title="countTitle(row.failed, row.complete, 'failed')" data-failed>{{ countText(row.failed, row.complete) }}</span>
-                            <span class="o-classes__num o-classes__num--in" :class="{'o-classes__num--unknown': row.pushed === null}"
-                                  :title="row.pushed === null ? 'Arrivals unknown for a minute of the window' : null" data-in>{{ inText(row.pushed) }}</span>
-                            <span class="o-classes__num o-classes__num--runtime" :class="{'o-classes__num--unknown': row.runtimeAvgMs === null}"
-                                  data-runtime>{{ formatRuntimeMs(row.runtimeAvgMs) }}</span>
-                            <span class="o-classes__compact" data-compact>
-                                <span v-for="part in compactParts(row)" :key="part.key" :class="{'o-classes__compact--danger': part.tone === 'danger'}">{{ part.text }}</span>
-                            </span>
-                        </div>
-
+                <data-table v-else :rows="shown.classes" :columns="columns" row-key="name" :row-label="rowLabel" label="Job classes" selectable :selected="selected"
+                            dense :stacked="narrow" :min-width="598" @open="row => toggle(row.name)">
+                    <template #extra="{row}">
+                        <span class="o-classes__compact">
+                            <span v-for="part in compactParts(row)" :key="part.key" :class="{'o-classes__compact--danger': part.tone === 'danger'}">{{ part.text }}</span>
+                        </span>
+                    </template>
+                    <template #after="{row}">
                         <div v-if="narrow && row.name === selected" class="o-classes__inline" data-inline>
                             <notice v-if="seriesError && !shownSeries" tone="danger" title="The chart could not be loaded" :detail="seriesError">
                                 <template #actions>
@@ -433,8 +428,8 @@
                                 <router-link :to="jobsTarget" class="o-classes__link" data-jobs-link>Open in Jobs ›</router-link>
                             </div>
                         </div>
-                    </div>
-                </div>
+                    </template>
+                </data-table>
 
                 <p class="o-classes__footnote">"In" counts pushes. Avg runtime is "—" when no run finished in the window. Silenced jobs count as completed.</p>
             </template>
@@ -554,81 +549,6 @@
         padding: 0 6px;
     }
 
-    .o-classes__table {
-        border: 1px solid var(--color-separator);
-        border-radius: var(--radius-card);
-        display: flex;
-        flex-direction: column;
-        overflow-x: auto;
-    }
-
-    .o-classes__item + .o-classes__item {
-        border-top: 1px solid var(--color-separator);
-    }
-
-    .o-classes__row {
-        align-items: center;
-        box-sizing: border-box;
-        cursor: pointer;
-        display: flex;
-        min-height: 40px;
-        /* The name keeps 160 px; below that the table scrolls inside its own container. */
-        min-width: 598px;
-        padding: 0 14px;
-    }
-
-    .o-classes__row:focus-visible {
-        outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
-        outline-offset: -2px;
-    }
-
-    .o-classes__row--head {
-        background-color: var(--color-subtle);
-        border-bottom: 1px solid var(--color-separator);
-        color: var(--color-text-secondary);
-        cursor: default;
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        line-height: 16px;
-        min-height: 30px;
-    }
-
-    .o-classes__row--selected {
-        background-color: var(--color-accent-tint);
-        box-shadow: inset 3px 0 0 var(--color-accent);
-    }
-
-    .o-classes__name {
-        flex: 1 1 0%;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .o-classes__row:not(.o-classes__row--head) .o-classes__name {
-        color: var(--color-text);
-        font-size: var(--text-table);
-        font-weight: var(--font-weight-semibold);
-        line-height: var(--leading-table);
-    }
-
-    .o-classes__num {
-        flex-shrink: 0;
-        font-variant-numeric: tabular-nums;
-        text-align: right;
-    }
-
-    .o-classes__row:not(.o-classes__row--head) .o-classes__num {
-        color: var(--color-text);
-        font-size: var(--text-table);
-        line-height: var(--leading-table);
-    }
-
-    .o-classes__sort {
-        font-weight: var(--font-weight-regular);
-    }
-
     .o-classes__unknown {
         align-items: flex-start;
         background-color: var(--color-warning-tint);
@@ -658,30 +578,18 @@
         width: 1px;
     }
 
-    .o-classes__num--completed,
-    .o-classes__num--runtime {
-        width: 110px;
+    .o-classes__compact {
+        color: var(--color-text-secondary);
+        column-gap: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        font-size: var(--text-caption);
+        line-height: 16px;
     }
 
-    .o-classes__num--failed {
-        width: 90px;
-    }
-
-    .o-classes__num--in {
-        width: 100px;
-    }
-
-    .o-classes__row:not(.o-classes__row--head) .o-classes__num--danger {
+    .o-classes__compact--danger {
         color: var(--color-danger-text);
         font-weight: var(--font-weight-semibold);
-    }
-
-    .o-classes__row:not(.o-classes__row--head) .o-classes__num--unknown {
-        color: var(--color-text-tertiary);
-    }
-
-    .o-classes__compact {
-        display: none;
     }
 
     .o-classes__footnote {
@@ -827,41 +735,5 @@
         color: var(--color-text-secondary);
         font-size: var(--text-caption);
         line-height: 16px;
-    }
-
-    @media (max-width: 767px) {
-        .o-classes__row--head {
-            display: none;
-        }
-
-        .o-classes__row:not(.o-classes__row--head) {
-            align-items: flex-start;
-            min-width: 0;
-            flex-direction: column;
-            gap: 4px;
-            padding: 10px 14px;
-        }
-
-        .o-classes__row:not(.o-classes__row--head) .o-classes__num {
-            display: none;
-        }
-
-        .o-classes__name {
-            width: 100%;
-        }
-
-        .o-classes__compact {
-            color: var(--color-text-secondary);
-            column-gap: 14px;
-            display: flex;
-            flex-wrap: wrap;
-            font-size: var(--text-caption);
-            line-height: 16px;
-        }
-
-        .o-classes__compact--danger {
-            color: var(--color-danger-text);
-            font-weight: var(--font-weight-semibold);
-        }
     }
 </style>
