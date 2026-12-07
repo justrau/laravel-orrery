@@ -188,6 +188,7 @@ test('headerFacts lists the identity and the times, unknown as "—"', () => {
 
     assert.equal(byLabel.UUID.value, UUID);
     assert.equal(byLabel.UUID.copy, true);
+    assert.equal(byLabel.UUID.copyLabel, 'Copy the uuid');
     assert.equal(byLabel.Queue.value, 'database:emails');
     assert.deepEqual(byLabel.Queue.to, '/queues/database/emails');
     assert.equal(byLabel.Cycle.value, '2 · started 2026-11-08 09:15:24 UTC');

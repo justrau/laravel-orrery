@@ -183,7 +183,7 @@ export function headerFacts(detail, now) {
 
     const current = currentCycle(detail);
     const facts = [
-        {label: 'UUID', value: detail.id, mono: true, copy: true},
+        {label: 'UUID', value: detail.id, mono: true, copy: true, copyLabel: 'Copy the uuid'},
         {label: 'Queue', value: `${detail.connection}:${detail.queue}`, to: queuePath(detail.connection, detail.queue)},
         {
             label: 'Cycle',
