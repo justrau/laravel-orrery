@@ -64,7 +64,7 @@ class InstallCommand extends Command
 
         $this->components->info('Orrery scaffolding installed successfully.');
         $this->components->bulletList([
-            'Run "php artisan migrate" to create the orrery_* tables.',
+            PackageSchema::migrationsLoaded() ? 'Run "php artisan migrate" to create the orrery_* tables.' : PackageSchema::MIGRATE_STEP_UNLOADED.' to create the orrery_* tables. '.PackageSchema::KEEP_OUT,
             'On an existing install, run "'.DeferredIndexes::COMMAND.'" after migrate to build the deferred indexes.',
             'Ensure "* * * * * php artisan schedule:run" is wired into cron so the package can tick.',
         ]);
