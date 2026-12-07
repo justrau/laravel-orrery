@@ -144,18 +144,15 @@
                 over_limit_since: null, over_limit_since_censored: false,
             };
 
-            const failureBuckets = peak => Array.from({length: 60}, (_, index) => ({at: from + index * 60, count: index > 44 ? Math.round(peak * Math.abs(Math.sin(index / 3))) : 0}));
+            const failureBuckets = peak => Array.from({length: 60}, (_, index) => ({at: from + index * 60, count: index > 44 ? index % peak : 0}));
 
             return {
                 now,
-                failureSpark: {from, to, bucketSeconds: 60, retentionFrom: from, label: 'Failures per minute'},
+                failureSpark: {from, to, bucketSeconds: 60, retentionFrom: from},
                 failureGroups: [
-                    {key: 'g1', exception_class: 'Illuminate\\Http\\Client\\ConnectionException', message: 'cURL error 28: Operation timed out after 30001 ms', job: 'App\\Jobs\\SyncInventory',
-                     queues: ['database:default', 'database:sync'], queues_complete: true, count: 27, count_capped: false, exact: true, last_failed_at: now - 40, buckets: failureBuckets(4)},
-                    {key: 'g2', exception_class: 'App\\Exceptions\\MailboxFull', message: 'The mailbox of the recipient is full.', job: 'App\\Jobs\\SendInvoice',
-                     queues: ['database:emails'], queues_complete: false, count: 5000, count_capped: true, exact: false, last_failed_at: now - 1500, buckets: failureBuckets(9)},
-                    {key: 'g3', exception_class: 'RuntimeException', message: '', job: 'App\\Jobs\\BuildReport',
-                     queues: [], queues_complete: false, count: null, count_capped: false, exact: true, last_failed_at: now - 3000, buckets: []},
+                    {key: 'g1', exception_class: 'App\\TimeoutException', message: 'Timed out after 30 s', job: 'App\\Jobs\\Sync', queues: ['database:default'], count: 27, last_failed_at: now - 40, buckets: failureBuckets(4)},
+                    {key: 'g2', exception_class: 'MailboxFull', message: 'The mailbox is full.', job: 'SendInvoice', queues: ['database:emails'], queues_complete: false, count: 5000, count_capped: true, last_failed_at: now - 1500, buckets: failureBuckets(9)},
+                    {key: 'g3', exception_class: 'RuntimeException', job: 'BuildReport', queues: [], queues_complete: false, count: null, last_failed_at: now - 3000},
                 ],
                 queueCards: [
                     {key: 'running', label: 'emails', row: queueRow},
@@ -496,23 +493,23 @@
 
         <section class="g-section" data-gallery="group-row">
             <h2 class="g-heading">GroupRow</h2>
-            <div class="g-label">full: the Failure groups table (head, a selected row, "≥" for a lower bound, "—" for an unknown count)</div>
+            <div class="g-label">full (Failure groups): head, selected, "≥ N", unknown "—"</div>
             <div class="g-list">
                 <group-row head spark-label="Per minute" />
                 <group-row v-for="(group, index) in failureGroups" :key="group.key" :group="group" :now="now" :selected="index === 0" :spark="failureSpark">
                     <template #check><span class="g-check"></span></template>
                 </group-row>
             </div>
-            <div class="g-label">compact with columns: the Overview list (a red dot for a recent failure)</div>
+            <div class="g-label">compact (Overview)</div>
             <div class="g-list">
                 <group-row variant="compact" head />
                 <group-row v-for="(group, index) in failureGroups" :key="group.key" variant="compact" :group="group" :now="now" :attention="index === 0" :spark="failureSpark" />
             </div>
-            <div class="g-label">compact without columns: the Queues screen's recent failures, with a meta and an action slot</div>
+            <div class="g-label">compact, no columns (Queues): meta and action slots</div>
             <div class="g-list g-list--inset">
                 <group-row v-for="(group, index) in failureGroups" :key="group.key" variant="compact" :columns="false" :group="group" :now="now"
                            :attention="index === 0" :queues="index === 1 ? null : 'database:default'" :spark="failureSpark">
-                    <template v-if="index === 0" #meta><span class="g-chip">Deploy v2.4 09:12</span></template>
+                    <template v-if="index === 0" #meta><span class="g-chip">Deploy 09:12</span></template>
                     <template #action><o-button variant="write" icon="retry">Retry…</o-button></template>
                 </group-row>
             </div>

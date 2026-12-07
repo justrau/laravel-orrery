@@ -51,6 +51,36 @@
             name() {
                 return groupShortName(this.group && this.group.exception_class);
             },
+
+            full() {
+                return this.variant === 'full';
+            },
+
+            /** The Queues form: compact without columns. */
+            list() {
+                return !this.full && !this.columns;
+            },
+
+            /** A full row (not the head) is a button that opens the group. */
+            button() {
+                return this.full && !this.head;
+            },
+
+            /** A compact row with columns (not the head) is a link. */
+            link() {
+                return !this.full && this.columns && !this.head;
+            },
+
+            rootClass() {
+                return {
+                    'o-group-row--full': this.full,
+                    'o-group-row--compact': !this.full,
+                    'o-group-row--head': this.head && !this.list,
+                    'o-group-row--link': this.link,
+                    'o-group-row--list': this.list,
+                    'o-group-row--selected': this.button && this.selected,
+                };
+            },
         },
 
         methods: {
@@ -63,66 +93,38 @@
             groupSubText,
             groupTimesTitle,
             relativeTime,
+
+            /** Enter on the row itself (not on its check) opens the group. */
+            onKeydown(event) {
+                if (event.key !== 'Enter' || event.target !== event.currentTarget) return;
+
+                event.preventDefault();
+                this.$emit('open');
+            },
         },
     };
 </script>
 
 <template>
-    <div v-if="variant === 'full' && head" class="o-group-row o-group-row--full o-group-row--head">
-        <span class="o-group-row__check"><slot name="check"></slot></span>
-        <span class="o-group-row__exception o-group-row__head-cell">Exception</span>
-        <span class="o-group-row__job o-group-row__head-cell">Job</span>
-        <span class="o-group-row__queue o-group-row__head-cell">Queue</span>
-        <span class="o-group-row__count o-group-row__head-cell">Count</span>
-        <span class="o-group-row__last o-group-row__head-cell">Last seen</span>
-        <span class="o-group-row__spark o-group-row__head-cell">{{ sparkLabel }}</span>
-    </div>
+    <component :is="link ? 'router-link' : 'div'" :to="link ? to : null" class="o-group-row" :class="rootClass"
+               :role="button ? 'button' : null" :tabindex="button ? 0 : null"
+               v-on="button ? {click: () => $emit('open'), keydown: onKeydown} : {}">
+        <span v-if="full" class="o-group-row__check"><slot name="check"></slot></span>
 
-    <div v-else-if="variant === 'full'" class="o-group-row o-group-row--full" :class="{'o-group-row--selected': selected}"
-         role="button" tabindex="0" @click="$emit('open')" @keydown.enter.self.prevent="$emit('open')">
-        <span class="o-group-row__check"><slot name="check"></slot></span>
-        <span class="o-group-row__exception">
-            <span class="o-group-row__class" :title="group.exception_class">{{ name }}</span>
-            <span class="o-group-row__message" :title="group.message">{{ group.message || 'No message' }}</span>
-        </span>
-        <span class="o-group-row__job" :title="group.job">{{ groupShortName(group.job) }}</span>
-        <span class="o-group-row__queue" :title="groupQueuesText(group)" data-queues>{{ groupQueueNames(group) }}</span>
-        <span class="o-group-row__count" data-count>{{ groupCountText(group) }}</span>
-        <span class="o-group-row__last" :title="formatLocal(group.last_failed_at)">{{ relativeTime(group.last_failed_at, now) }}</span>
-        <span class="o-group-row__spark">
-            <sparkline v-if="spark" :from="spark.from" :to="spark.to" :bucket-seconds="spark.bucketSeconds" :buckets="spark.buckets || group.buckets"
-                       value-key="count" :retention-from="spark.retentionFrom" :width="88" :height="22" :label="spark.label" />
-        </span>
-    </div>
-
-    <div v-else-if="columns && head" class="o-group-row o-group-row--compact o-group-row--head">
-        <span class="o-group-row__name">Exception · job · queue</span>
-        <span class="o-group-row__spark">{{ sparkLabel }}</span>
-        <span class="o-group-row__count">Count</span>
-        <span class="o-group-row__last">Last seen</span>
-        <span class="o-group-row__chevron"></span>
-    </div>
-
-    <router-link v-else-if="columns" :to="to" class="o-group-row o-group-row--compact o-group-row--link">
-        <span class="o-group-row__name">
-            <span class="o-group-row__line">
-                <span class="o-group-row__dot" :class="{'o-group-row__dot--on': attention}" data-group-dot></span>
+        <template v-if="full && head">
+            <span class="o-group-row__exception o-group-row__head-cell">Exception</span>
+            <span class="o-group-row__job o-group-row__head-cell">Job</span>
+            <span class="o-group-row__queue o-group-row__head-cell">Queue</span>
+        </template>
+        <template v-else-if="full">
+            <span class="o-group-row__exception">
                 <span class="o-group-row__class" :title="group.exception_class">{{ name }}</span>
                 <span class="o-group-row__message" :title="group.message">{{ group.message || 'No message' }}</span>
             </span>
-            <span class="o-group-row__sub" :title="group.job">{{ groupSubText(group) }}</span>
-        </span>
-        <span class="o-group-row__spark">
-            <sparkline v-if="spark" :from="spark.from" :to="spark.to" :bucket-seconds="spark.bucketSeconds" :buckets="spark.buckets || group.buckets"
-                       value-key="count" :retention-from="spark.retentionFrom" :width="88" :height="22" :label="spark.label" />
-        </span>
-        <span class="o-group-row__count" :class="{'o-group-row__count--attention': attention}" data-count>{{ groupCountText(group) }}</span>
-        <span class="o-group-row__last" :title="formatLocal(group.last_failed_at)">{{ relativeTime(group.last_failed_at, now) }}</span>
-        <span class="o-group-row__chevron"><icon name="chevron" :size="12" /></span>
-    </router-link>
-
-    <div v-else class="o-group-row o-group-row--compact o-group-row--list">
-        <div class="o-group-row__main">
+            <span class="o-group-row__job" :title="group.job">{{ groupShortName(group.job) }}</span>
+            <span class="o-group-row__queue" :title="groupQueuesText(group)" data-queues>{{ groupQueueNames(group) }}</span>
+        </template>
+        <div v-else-if="list" class="o-group-row__main">
             <div class="o-group-row__title-row">
                 <span class="o-group-row__dot" :class="{'o-group-row__dot--on': attention}"></span>
                 <span class="o-group-row__title" :title="group.exception_class" data-failure-title>{{ groupTimesTitle(group) }}</span>
@@ -131,13 +133,39 @@
             </div>
             <div class="o-group-row__line" :title="group.message" data-failure-line>{{ groupLineText(group, queues) }}</div>
         </div>
-        <span class="o-group-row__spark">
-            <sparkline v-if="spark" :from="spark.from" :to="spark.to" :bucket-seconds="spark.bucketSeconds" :buckets="spark.buckets || group.buckets"
+        <span v-else-if="head" class="o-group-row__name">Exception · job · queue</span>
+        <span v-else class="o-group-row__name">
+            <span class="o-group-row__line">
+                <span class="o-group-row__dot" :class="{'o-group-row__dot--on': attention}" data-group-dot></span>
+                <span class="o-group-row__class" :title="group.exception_class">{{ name }}</span>
+                <span class="o-group-row__message" :title="group.message">{{ group.message || 'No message' }}</span>
+            </span>
+            <span class="o-group-row__sub" :title="group.job">{{ groupSubText(group) }}</span>
+        </span>
+
+        <span v-if="!full" class="o-group-row__spark">
+            <template v-if="head">{{ sparkLabel }}</template>
+            <sparkline v-else-if="spark" :from="spark.from" :to="spark.to" :bucket-seconds="spark.bucketSeconds" :buckets="spark.buckets || group.buckets"
                        value-key="count" :retention-from="spark.retentionFrom" :width="88" :height="22" :label="spark.label" />
         </span>
-        <slot name="action"></slot>
-        <router-link :to="to" class="o-group-row__chevron" :aria-label="`${name} in Failed jobs`">›</router-link>
-    </div>
+        <template v-if="head">
+            <span class="o-group-row__count" :class="{'o-group-row__head-cell': full}">Count</span>
+            <span class="o-group-row__last" :class="{'o-group-row__head-cell': full}">Last seen</span>
+        </template>
+        <template v-else-if="!list">
+            <span class="o-group-row__count" :class="{'o-group-row__count--attention': attention && !full}" data-count>{{ groupCountText(group) }}</span>
+            <span class="o-group-row__last" :title="formatLocal(group.last_failed_at)">{{ relativeTime(group.last_failed_at, now) }}</span>
+        </template>
+        <span v-if="full" class="o-group-row__spark" :class="{'o-group-row__head-cell': head}">
+            <template v-if="head">{{ sparkLabel }}</template>
+            <sparkline v-else-if="spark" :from="spark.from" :to="spark.to" :bucket-seconds="spark.bucketSeconds" :buckets="spark.buckets || group.buckets"
+                       value-key="count" :retention-from="spark.retentionFrom" :width="88" :height="22" :label="spark.label" />
+        </span>
+
+        <slot v-if="list" name="action"></slot>
+        <router-link v-if="list" :to="to" class="o-group-row__chevron" :aria-label="`${name} in Failed jobs`">›</router-link>
+        <span v-else-if="!full" class="o-group-row__chevron"><icon v-if="link" name="chevron" :size="12" /></span>
+    </component>
 </template>
 
 <style scoped>
