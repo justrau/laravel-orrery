@@ -11,7 +11,7 @@
     import {listSource} from '../../support/bulk.js';
     import {mergeQuery} from '../../support/filters.js';
     import {filterKey, filtersFromQuery, pageRows, queryProblem, searchLimitedText} from '../../support/lists.js';
-    import {formatClock, nowSeconds, timeZoneLabel} from '../../support/time.js';
+    import {nowSeconds, timeZoneLabel} from '../../support/time.js';
     import {codeText, unknownReasonLabel, unknownReasonText} from '../../support/wording.js';
     import {
         autoLoadApplies,
@@ -33,6 +33,7 @@
         listFailure,
         JOBS_PER_PAGE,
         listOrder,
+        listStaleText,
         markedText,
         mergeBarChange,
         mismatchAction,
@@ -594,13 +595,13 @@
                 }
             },
 
-            formatClock,
             attemptsText,
             availableText,
             compactLine,
             enforcedRuleText,
             jobLink,
             leaseCell,
+            listStaleText,
             markedText,
             operationCell,
             pagerShown,
@@ -728,7 +729,7 @@
 
             <div v-if="stale && response" class="o-jobs__stale" role="status">
                 <span class="o-jobs__stale-dot" aria-hidden="true"></span>
-                <span class="o-jobs__stale-text">The last refresh of this list failed. Showing rows from {{ formatClock(updatedAt) }}.</span>
+                <span class="o-jobs__stale-text">{{ listStaleText(updatedAt) }}</span>
                 <button type="button" class="o-jobs__link" @click="retryNow">Retry now</button>
             </div>
 
