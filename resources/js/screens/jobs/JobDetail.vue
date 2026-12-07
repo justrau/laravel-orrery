@@ -51,7 +51,7 @@
         writeRequest,
     } from './detail.js';
     import {enforcedRuleText, livenessText, signalText, signalsEmptyText} from './rules.js';
-    import PayloadTree from './PayloadTree.vue';
+    import PayloadTree from '../../components/ui/PayloadTree.vue';
 
     /** The detail polls every 10 s, as the shell does. */
     const POLL_SECONDS = 10;

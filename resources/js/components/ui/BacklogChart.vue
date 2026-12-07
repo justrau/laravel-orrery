@@ -1,7 +1,7 @@
 <script>
     import {formatCompactCount, formatDayMinuteZoned, formatDayRangeZoned, nowSeconds, zoneOffset} from '../../support/time';
-    import {backlogDescription, backlogGaps, backlogSegments, backlogSlots, backlogTicks, nearestSlot, partialSlots, slotSecondsFor, slotTip, stepSlot} from './backlog.js';
-    import {markerName} from './queues';
+    import {backlogDescription, backlogGaps, backlogSegments, backlogSlots, backlogTicks, nearestSlot, partialSlots, slotSecondsFor, slotTip, stepSlot} from '../../support/backlog-chart.js';
+    import {markerName} from '../../support/markers.js';
 
     /** The drawing width of the view box; the SVG stretches to its container. */
     const WIDTH = 300;

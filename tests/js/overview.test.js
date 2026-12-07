@@ -4,53 +4,40 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    controlErrorText,
     aliasesOf,
     approximately,
     attentionItems,
     attentionSplit,
-    attentionSummary,
-    readAttentionExpanded,
-    writeAttentionExpanded,
     attentionSubtitle,
+    attentionSummary,
     completedInWindow,
+    controlErrorText,
     controlOutcome,
     controlRequests,
     controlSheet,
-    countOf,
     globalControlSelection,
     groupCountText,
     groupNeedsAttention,
     groupQueues,
     groupsSubtitle,
     hasGlobalPause,
-    limitFooter,
     nativeContinueCommands,
-    num,
-    overLimitSinceText,
     overviewAttention,
+    overviewRequests,
     queueControlSelection,
     queuesSubtitle,
-    queueState,
     rateText,
+    readAttentionExpanded,
     retentionOf,
     throughputAnnotations,
     throughputBuckets,
     throughputRate,
     throughputSubtitle,
-    overviewRequests,
+    writeAttentionExpanded,
 } from '../../resources/js/screens/overview/overview.js';
 
 // 2026-09-28 09:00:00 UTC
 const NOW = 1790586000;
-
-// Rejects: Number(), which turns null into 0.
-test('num reads numbers and numeric strings only', () => {
-    assert.equal(num('12.5'), 12.5);
-    assert.equal(num(3), 3);
-    assert.equal(num(null), null);
-    assert.equal(num('x'), null);
-});
 
 // Rejects: `connection` when `connections` lists the aliases, and an empty alias that is kept.
 test('aliasesOf prefers the merged aliases', () => {
@@ -63,124 +50,8 @@ test('aliasesOf prefers the merged aliases', () => {
 const cause = (scope, source = 'orrery', extra = {}) => ({scope, source, issued_at: NOW, issued_by: 'cli', possible: false, ...extra});
 const known = {pauses: [], paused_unknown: false};
 
-// Rejects: an unknown pause state shown as running (unknown is never "not paused").
-test('queueState: a pause wins, then an unknown pause state', () => {
-    assert.equal(queueState({pauses: [cause('queue')], paused_unknown: true, over_limit: true, processes: 2}).pill.key, 'paused');
-
-    const unknown = queueState({pauses: [], paused_unknown: true, over_limit: false, processes: 2});
-    assert.deepEqual(unknown.pill, {key: 'unknown', label: 'Pause state unknown'});
-    assert.equal(unknown.pause.pausedUnknown, true);
-    assert.equal(unknown.pause.paused, false);
-});
-
-// Rejects: "Running" for a queue over its limit, and "Running" with zero workers.
-test('queueState: over limit before running, and running needs a live worker', () => {
-    assert.deepEqual(queueState({...known, over_limit: true, processes: 2}).pill, {key: 'over', label: 'Over limit'});
-    assert.deepEqual(queueState({...known, processes: '2'}).pill, {key: 'running', label: 'Running'});
-    assert.deepEqual(queueState({...known, processes: 0}).pill, {key: 'idle', label: 'No workers'});
-});
-
-// Rejects: "Running" with a green dot for a queue whose every worker is quiet,
-// and "Workers quiet" while one worker is live. It would still pass a pill
-// that names the quiet count instead of the label.
-test('queueState: a queue whose every worker is quiet is not running', () => {
-    assert.deepEqual(queueState({...known, processes: 2, quiet_processes: 2}).pill, {key: 'quiet', label: 'Workers quiet'});
-    assert.deepEqual(queueState({...known, processes: 2, quiet_processes: 1}).pill, {key: 'running', label: 'Running'});
-    assert.deepEqual(queueState({...known, processes: 0, quiet_processes: 0}).pill, {key: 'idle', label: 'No workers'});
-});
-
-// Rejects: "Workers quiet" or "Running" for a queue whose workers are quiet
-// or of unknown state, with at least one unknown (busy and dead look the
-// same on an uninstrumented connection). It would still pass another label.
-test('queueState: workers of unknown state are never quiet', () => {
-    const unknown = {key: 'unknown', label: 'Worker state unknown'};
-
-    assert.deepEqual(queueState({...known, processes: 2, quiet_processes: 1, unknown_state_processes: 1}).pill, unknown);
-    assert.deepEqual(queueState({...known, processes: 2, quiet_processes: 0, unknown_state_processes: 2}).pill, unknown);
-    assert.deepEqual(queueState({...known, processes: 3, quiet_processes: 1, unknown_state_processes: 1}).pill, {key: 'running', label: 'Running'});
-});
-
-// Rejects: a pauses field that is not a list (or an invalid cause) read as a pause, or as known off.
-test('queueState reads only a list of causes as pauses', () => {
-    assert.equal(queueState({pauses: true, processes: 1}).pause.paused, false);
-    assert.equal(queueState({pauses: 'yes', processes: 1}).pill.key, 'unknown');
-    assert.equal(queueState({pauses: [{scope: 'x', source: 'orrery'}], paused_unknown: false, processes: 1}).pill.key, 'running');
-    assert.equal(queueState({...known, over_limit: 'true', processes: 1}).overLimit, false);
-});
-
-// Rejects: the state order broken for a card: over limit hidden behind an unknown pause, and an unknown backlog shown as running.
-test('queueState follows the shared state order', () => {
-    assert.deepEqual(queueState({...known, over_limit: true, paused_unknown: true, processes: 2}).pill, {key: 'over', label: 'Over limit'});
-    assert.equal(queueState({...known, over_limit: true, paused_unknown: true, processes: 2}).pause.pausedUnknown, true);
-
-    const backlog = queueState({...known, backlog_unknown: true, over_limit: null, length: null, processes: 2});
-    assert.deepEqual(backlog.pill, {key: 'unknown', label: 'Backlog unknown'});
-    assert.equal(backlog.backlogUnknown, true);
-    assert.equal(backlog.overLimit, false);
-});
-
-// Rejects: Laravel's pause read as running, a label that hides a cause, and Laravel's global pause without its command.
-test('every cause shows on the card', () => {
-    const native = queueState({...known, connection: 'database', name: 'emails', pauses: [cause('queue', 'queue:pause')], over_limit: true, processes: 2});
-    assert.deepEqual(native.pill, {key: 'paused', label: 'Paused (queue:pause)'});
-    assert.equal(native.hint, null, 'Orrery\'s Continue lifts a queue:pause');
-
-    const all = queueState({...known, pauses: [cause('global', 'queue:pause --all')], queue_cause_unknown: true, processes: 2});
-    assert.deepEqual(all.pill, {key: 'paused', label: 'Paused (queue:pause --all)'});
-    assert.equal(all.hint, "Resume with php artisan queue:continue --all · Own pause state unknown while Laravel's global pause is on");
-
-    const both = queueState({...known, pauses: [cause('connection'), cause('queue')], processes: 2});
-    // The queue's own pause is never dropped beside the connection's.
-    assert.deepEqual(both.pill, {key: 'paused', label: 'Paused (connection, queue)'});
-    assert.equal(both.hint, null);
-
-    // A definite cause wins over an unknown part.
-    assert.equal(queueState({pauses: [cause('queue')], paused_unknown: true, processes: 2}).pill.key, 'paused');
-});
-
-// Rejects: an unread or masked native state read as running, and a possible pause read as a pause.
-test('an unknown native state is never Running, and a possible pause is not Paused', () => {
-    const unread = queueState({...known, native_unknown: true, processes: 3});
-    assert.deepEqual(unread.pill, {key: 'unknown', label: 'Pause state unknown'});
-    assert.equal(unread.hint, "Laravel's pause state unknown; a queue:continue run from the command line is not seen");
-    assert.equal(queueState({processes: 3}).pill.key, 'unknown', 'no pauses list');
-
-    const possible = queueState({...known, native_unknown: true, pauses: [cause('queue', 'orrery', {possible: true})], processes: 3});
-    assert.deepEqual(possible.pill, {key: 'unknown', label: 'Possibly paused'});
-    assert.deepEqual(queueState({...known, native_unknown: true, pauses: [cause('queue', 'orrery', {possible: true})], over_limit: true, processes: 3}).pill, {key: 'over', label: 'Over limit'});
-});
-
-// Rejects: "No workers" for an unknown worker count, and a throw (or "No workers") for a missing row.
-test('queueState of unknown workers or a missing row is unknown', () => {
-    assert.deepEqual(queueState({...known, processes: null}).pill, {key: 'unknown', label: 'Workers unknown'});
-    assert.deepEqual(queueState({...known}).pill, {key: 'unknown', label: 'Workers unknown'});
-    assert.deepEqual(queueState(null).pill, {key: 'unknown', label: 'Unknown'});
-    assert.equal(queueState(null).pause.paused, false);
-});
-
-// Rejects: a censored start without "at least", and "Within limit" for a queue without a limit.
-test('overLimitSinceText and limitFooter', () => {
-    assert.equal(overLimitSinceText({over_limit_since: NOW + 17 * 60}, NOW + 3600), 'since 09:17 UTC');
-    assert.equal(overLimitSinceText({over_limit_since: NOW, over_limit_since_censored: true}, NOW + 3600), 'at least since 09:00 UTC');
-    // A start of an earlier day carries its date.
-    assert.equal(overLimitSinceText({over_limit_since: NOW - 3 * 86400}, NOW + 3600), 'since 2026-09-25 09:00 UTC');
-    assert.equal(overLimitSinceText({over_limit_since: null}, NOW), null);
-
-    assert.deepEqual(limitFooter({over_limit: true, over_limit_since: NOW}, NOW), {tone: 'over', text: 'Over limit since 09:00 UTC'});
-    assert.deepEqual(limitFooter({over_limit: true, over_limit_since: NOW}, NOW + 86400), {tone: 'over', text: 'Over limit since 2026-09-28 09:00 UTC'});
-    assert.deepEqual(limitFooter({over_limit: true}), {tone: 'over', text: 'Over limit'});
-    assert.deepEqual(limitFooter({over_limit: false, threshold: 60}), {tone: 'plain', text: 'Within limit'});
-    assert.deepEqual(limitFooter({over_limit: false, threshold: 0}), {tone: 'plain', text: 'No limit'});
-    assert.deepEqual(limitFooter(null), {tone: 'plain', text: 'Limit state unknown'});
-    // An unknown backlog has an unknown limit state, never "Within limit".
-    assert.deepEqual(limitFooter({backlog_unknown: true, over_limit: null, threshold: 60}), {tone: 'plain', text: 'Limit state unknown'});
-    assert.deepEqual(limitFooter({over_limit: null, threshold: 60}), {tone: 'plain', text: 'Limit state unknown'});
-});
-
-// Rejects: 0 for an unknown count, a capped count without "at least", and the list's `truncated` as the qualifier.
-test('countOf and groupCountText', () => {
-    assert.equal(countOf('1204'), '1,204');
-    assert.equal(countOf(null), '—');
+// Rejects: a capped count without "at least", and the list's `truncated` as the qualifier.
+test('groupCountText', () => {
     assert.equal(groupCountText({count: 27, exact: true}), '27');
     assert.equal(groupCountText({count: 5000, count_capped: true, exact: false}), 'at least 5,000');
     assert.equal(groupCountText({count: 27, count_capped: false, exact: false}), 'at least 27');

@@ -5,6 +5,7 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {bodyWith, isShapeError, objectBody} from '../../shell/data.js';
@@ -12,6 +13,7 @@
     import {formatDayMinute, formatLocal, nowSeconds, relativeTime, toSeconds} from '../../support/time';
     import {codeText} from '../../support/wording.js';
     import GroupInspector from './GroupInspector.vue';
+    import {markerName} from '../../support/markers.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
         LATEST_ROWS,
@@ -31,7 +33,6 @@
         groupQueuesText,
         groupsSource,
         liveWindow,
-        markerName,
         latestSubtitle,
         peakOf,
         peakText,
@@ -97,6 +98,7 @@
             GroupInspector,
             InspectorLayout,
             Notice,
+            Segmented,
             Sparkline,
             'o-button': Button,
         },
@@ -754,11 +756,7 @@
                 </select>
             </label>
 
-            <div class="o-segmented" role="group" aria-label="Range">
-                <button v-for="entry in ranges" :key="entry.key" type="button" class="o-segmented__item"
-                        :class="{'o-segmented__item--active': entry.key === range}" :aria-pressed="entry.key === range ? 'true' : 'false'"
-                        :data-range="entry.key" @click="setRange(entry.key)">{{ entry.label }}</button>
-            </div>
+            <segmented :options="ranges" :model-value="range" label="Range" data-key="range" @update:model-value="setRange" />
 
             <div class="o-failed__spacer"></div>
 
