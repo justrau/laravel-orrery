@@ -6,20 +6,18 @@
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Icon from '../../components/ui/Icon.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import GroupRow from '../../components/ui/GroupRow.vue';
     import QueueDepthChart from '../../components/ui/QueueDepthChart.vue';
-    import Sparkline from '../../components/ui/Sparkline.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {failureGroups, groupsIncomplete, sidebarQueues} from '../../shell/data';
     import {live, liveWatcherHealth, requestLiveRefresh, setToolbar} from '../../shell/store';
     import {HISTORY_CONCURRENCY, HISTORY_DEBOUNCE_MS, runLimited} from '../../support/history.js';
-    import {formatHourMinuteZoned, formatLocal, nowSeconds, relativeTime, timesInNote} from '../../support/time';
+    import {formatHourMinuteZoned, nowSeconds, timesInNote} from '../../support/time';
     import {DEPTH_POLL_SECONDS, depthErrorText, depthHistory, depthRequest, depthTargets} from '../../support/queue-depth.js';
     import {codeText} from '../../support/wording.js';
     import {markerName} from '../../support/markers.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
-        countText,
-        groupCountAtLeast,
         groupsSource,
         liveWindow,
         queueName,
@@ -43,7 +41,6 @@
         groupNeedsAttention,
         readAttentionExpanded,
         writeAttentionExpanded,
-        groupQueues,
         groupsSubtitle,
         hasGlobalPause,
         nativeContinueCommands,
@@ -130,12 +127,12 @@
             BarChart,
             BulkRun,
             ConfirmSheet,
+            GroupRow,
             Icon,
             InspectorLayout,
             Notice,
             QueueCard,
             QueueDepthChart,
-            Sparkline,
             'o-button': Button,
         },
 
@@ -464,13 +461,8 @@
             controlErrorText,
             shortName,
             queueName,
-            countText,
-            relativeTime,
-            formatLocal,
             formatHourMinuteZoned,
             markerName,
-            groupQueues,
-            groupCountAtLeast,
             nativeContinueCommands,
             num,
 
@@ -834,36 +826,16 @@
                     <o-button variant="link" to="/failed" data-show-all>Show all</o-button>
                 </div>
                 <div class="o-card o-groups">
-                    <div class="o-groups__head">
-                        <span class="o-groups__name">Exception · job · queue</span>
-                        <span class="o-groups__spark">Past hour</span>
-                        <span class="o-groups__count">Count</span>
-                        <span class="o-groups__last">Last seen</span>
-                        <span class="o-groups__chevron"></span>
-                    </div>
+                    <group-row variant="compact" head />
                     <div v-if="sectionErrors.groups" class="o-overview__error o-groups__message" data-section-error="groups">{{ groupsErrorText }}</div>
                     <div v-if="!sectionLoaded.groups" class="o-overview__loading o-groups__message" data-loading="groups">Loading…</div>
                     <div v-else-if="groups && !groupRows.length" class="o-overview__empty o-groups__message" data-empty="groups">
                         {{ groupsTruncated ? 'No failure groups could be read' : 'No failures in the past hour' }}
                     </div>
-                    <router-link v-for="group in groupRows" :key="group.key" to="/failed" class="o-groups__row" data-group-row :data-key="group.key">
-                        <span class="o-groups__name">
-                            <span class="o-groups__line">
-                                <span class="o-groups__dot" :class="{'o-groups__dot--on': groupAttention(group)}" data-group-dot></span>
-                                <span class="o-groups__class" :title="group.exception_class">{{ shortName(group.exception_class) }}</span>
-                                <span class="o-groups__message-text" :title="group.message">{{ group.message || 'No message' }}</span>
-                            </span>
-                            <span class="o-groups__sub" :title="group.job">{{ shortName(group.job) }} · {{ groupQueues(group) }}</span>
-                        </span>
-                        <span class="o-groups__spark">
-                            <sparkline v-if="groupsWindow" :from="groupsWindow.from" :to="groupsWindow.to" :bucket-seconds="num(groups.bucket_seconds) || 60"
-                                       :buckets="group.buckets" value-key="count" :retention-from="num(groups.retention_from)" :width="88" :height="22"
-                                       :label="`${shortName(group.exception_class)} failures per minute`" />
-                        </span>
-                        <span class="o-groups__count" :class="{'o-groups__count--attention': groupAttention(group)}" data-count>{{ countText(num(group.count), groupCountAtLeast(group)) }}</span>
-                        <span class="o-groups__last" :title="formatLocal(group.last_failed_at)">{{ relativeTime(group.last_failed_at, now) }}</span>
-                        <span class="o-groups__chevron"><icon name="chevron" :size="12" /></span>
-                    </router-link>
+                    <group-row v-for="group in groupRows" :key="group.key" variant="compact" :group="group" :now="now" :attention="groupAttention(group)"
+                               :spark="groupsWindow ? {from: groupsWindow.from, to: groupsWindow.to, bucketSeconds: num(groups.bucket_seconds) || 60,
+                                                       retentionFrom: num(groups.retention_from), label: `${shortName(group.exception_class)} failures per minute`} : null"
+                               to="/failed" data-group-row :data-key="group.key" />
                 </div>
             </section>
         </div>
@@ -1069,147 +1041,8 @@
         overflow: hidden;
     }
 
-    .o-groups__head,
-    .o-groups__row {
-        align-items: center;
-        box-sizing: border-box;
-        display: flex;
-        flex-shrink: 0;
-        padding-inline: 14px;
-    }
-
-    .o-groups__head {
-        background-color: var(--color-subtle);
-        border-bottom: 1px solid var(--color-separator);
-        color: var(--color-text-secondary);
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        height: 32px;
-        line-height: 16px;
-    }
-
-    .o-groups__row {
-        border-bottom: 1px solid var(--color-separator);
-        color: inherit;
-        height: 56px;
-        text-decoration: none;
-    }
-
-    .o-groups__row:last-child {
-        border-bottom: none;
-    }
-
-    .o-groups__row:hover {
-        background-color: var(--color-subtle);
-    }
-
     .o-groups__message {
         padding: 14px;
-    }
-
-    .o-groups__name {
-        display: flex;
-        flex: 1 1 0%;
-        flex-direction: column;
-        gap: 1px;
-        min-width: 0;
-        padding-right: 12px;
-    }
-
-    .o-groups__line {
-        align-items: center;
-        display: flex;
-        gap: 7px;
-        min-width: 0;
-    }
-
-    .o-groups__dot {
-        border-radius: 50%;
-        flex-shrink: 0;
-        height: 7px;
-        width: 7px;
-    }
-
-    .o-groups__dot--on {
-        background-color: var(--color-danger);
-    }
-
-    .o-groups__class {
-        color: var(--color-text);
-        flex-shrink: 0;
-        font-size: var(--text-body);
-        font-weight: var(--font-weight-semibold);
-        line-height: 18px;
-        max-width: 60%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .o-groups__message-text {
-        color: var(--color-text-secondary);
-        font-size: var(--text-table);
-        line-height: 18px;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .o-groups__sub {
-        color: var(--color-text-secondary);
-        font-size: var(--text-table);
-        line-height: 18px;
-        overflow: hidden;
-        padding-left: 14px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .o-groups__spark {
-        display: flex;
-        flex-shrink: 0;
-        width: 100px;
-    }
-
-    .o-groups__count {
-        color: var(--color-text);
-        flex-shrink: 0;
-        font-size: var(--text-body);
-        font-variant-numeric: tabular-nums;
-        font-weight: var(--font-weight-semibold);
-        line-height: 18px;
-        text-align: right;
-        width: 60px;
-    }
-
-    .o-groups__head .o-groups__count {
-        font-size: var(--text-caption);
-    }
-
-    .o-groups__count--attention {
-        color: var(--color-danger-text);
-    }
-
-    .o-groups__last {
-        color: var(--color-text-secondary);
-        flex-shrink: 0;
-        font-size: var(--text-table);
-        line-height: 18px;
-        text-align: right;
-        width: 92px;
-    }
-
-    .o-groups__head .o-groups__last {
-        font-size: var(--text-caption);
-    }
-
-    .o-groups__chevron {
-        color: var(--color-text-tertiary);
-        display: flex;
-        flex-shrink: 0;
-        justify-content: flex-end;
-        width: 22px;
     }
 
     .o-sheet-summary {
