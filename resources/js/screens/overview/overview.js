@@ -12,9 +12,8 @@ import {queuePath} from '../../support/redirects.js';
 import {readStored, removeStored, writeStored} from '../../support/storage.js';
 import {slotStarts, slotValue} from '../../support/series.js';
 import {formatCount, formatDuration, formatHourMinuteZoned, formatLimit, formatTimeRangeZoned, relativeTime} from '../../support/time.js';
+import {groupCountAtLeast, groupQueuesText} from '../../support/group-row.js';
 import {
-    groupCountAtLeast,
-    groupQueuesText,
     groupSinceText,
     markerBefore,
     operationLabel,

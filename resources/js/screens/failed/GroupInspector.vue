@@ -2,13 +2,12 @@
     import BarChart from '../../components/ui/BarChart.vue';
     import Button from '../../components/ui/Button.vue';
     import {formatHourMinuteZoned, formatLocal, relativeTime} from '../../support/time';
+    import {groupCountAtLeast, groupQueuesText} from '../../support/group-row.js';
     import {markerName} from '../../support/markers.js';
     import {
         attemptsText,
         countText,
-        groupCountAtLeast,
         groupGoneTitle,
-        groupQueuesText,
         groupStartUncertain,
         markerBefore,
         operationLabel,

@@ -5,13 +5,14 @@
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
     import Segmented from '../../components/ui/Segmented.vue';
-    import Sparkline from '../../components/ui/Sparkline.vue';
+    import GroupRow from '../../components/ui/GroupRow.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {live, requestLiveRefresh, revealInspector, setToolbar} from '../../shell/store';
-    import {formatCount, formatHourMinuteZoned, formatLocal, nowSeconds, relativeTime, timesInNote} from '../../support/time';
+    import {formatCount, formatHourMinuteZoned, nowSeconds, timesInNote} from '../../support/time';
     import {queuePath} from '../../support/redirects.js';
     import {codeText} from '../../support/wording.js';
-    import {GROUPS_BULK_STORAGE_KEY, countText, groupQueuesText, groupsSource, markerBefore} from '../failed/failures';
+    import {GROUPS_BULK_STORAGE_KEY, countText, groupsSource, markerBefore} from '../failed/failures';
+    import {groupQueuesText} from '../../support/group-row.js';
     import {nativeContinueCommands} from '../overview/overview';
     import BacklogChart from '../../components/ui/BacklogChart.vue';
     import {backlogSlots, slotSecondsFor} from '../../support/backlog-chart.js';
@@ -38,7 +39,6 @@
         failureWindow,
         failuresFooter,
         findRow,
-        groupTitle,
         inOutText,
         limitText,
         markersIn,
@@ -118,12 +118,12 @@
             BacklogChart,
             BulkRun,
             ConfirmSheet,
+            GroupRow,
             InspectorLayout,
             MiniGauge,
             Notice,
             QueueInspector,
             Segmented,
-            Sparkline,
             'o-button': Button,
         },
 
@@ -408,14 +408,11 @@
             pausedTitle,
             formatCount,
             formatHourMinuteZoned,
-            formatLocal,
-            relativeTime,
             shortName,
             limitText,
             waitText,
             inOutText,
             retryLabel,
-            groupTitle,
             markerName,
             queueState,
             sectionPausedBroadly,
@@ -888,14 +885,11 @@
                 return markerBefore(this.markers, group.first_failed_at, this.failuresWindow ? this.failuresWindow.from : null);
             },
 
-            groupLine(group) {
-                const parts = [group.message || 'No message', shortName(group.job)];
+            /** The queue part of a failure row's line: none when the selected queue is on one connection. */
+            groupLineQueues(group) {
+                if (this.selectedRow && this.selectedRow.connections.length <= 1) return null;
 
-                if (!this.selectedRow || this.selectedRow.connections.length > 1) {
-                    parts.push(group.scopeQueue || groupQueuesText(group));
-                }
-
-                return parts.filter(Boolean).join(' · ');
+                return group.scopeQueue || groupQueuesText(group);
             },
 
             groupBuckets(group) {
@@ -1040,24 +1034,18 @@
                 <notice v-if="failuresError" tone="danger" title="Could not load the failure groups." :detail="`${failuresError}.`" data-failures-error />
                 <div v-if="failuresLoading && !failuresError" class="o-queues__loading" data-failures-loading>Loading…</div>
 
-                <div v-for="group in shownGroups" :key="group.rowKey" class="o-failure" data-failure-row :data-scope="group.scopeQueue || ''">
-                    <div class="o-failure__main">
-                        <div class="o-failure__title-row">
-                            <span class="o-failure__dot" :class="{'o-failure__dot--recent': groupRecent(group)}"></span>
-                            <span class="o-failure__title" :title="group.exception_class" data-failure-title>{{ groupTitle(group) }}</span>
-                            <span class="o-failure__last" :title="formatLocal(group.last_failed_at)">· last {{ relativeTime(group.last_failed_at, now) }}</span>
-                            <span v-if="groupMarker(group)" class="o-chip" data-marker-chip>{{ markerName(groupMarker(group)) }} {{ formatHourMinuteZoned(groupMarker(group).at) }}</span>
-                        </div>
-                        <div class="o-failure__line" :title="group.message" data-failure-line>{{ groupLine(group) }}</div>
-                    </div>
-                    <span class="o-failure__spark">
-                        <sparkline v-if="failuresWindow" :from="failuresWindow.from" :to="failuresWindow.to" :bucket-seconds="group.bucketSeconds"
-                                   :buckets="groupBuckets(group)" value-key="count" :retention-from="group.retentionFrom" :width="88" :height="22"
-                                   :label="`${shortName(group.exception_class)} failures per minute`" />
-                    </span>
-                    <o-button v-if="!failedReadOnly" variant="write" icon="retry" operate data-retry @click="openRetry(group)">{{ retryLabel(group) }}</o-button>
-                    <router-link to="/failed" class="o-failure__chevron" :aria-label="`${shortName(group.exception_class)} in Failed jobs`">›</router-link>
-                </div>
+                <group-row v-for="group in shownGroups" :key="group.rowKey" variant="compact" :columns="false" :group="group" :now="now"
+                           :attention="groupRecent(group)" :queues="groupLineQueues(group)" to="/failed"
+                           :spark="failuresWindow ? {from: failuresWindow.from, to: failuresWindow.to, bucketSeconds: group.bucketSeconds, buckets: groupBuckets(group),
+                                                     retentionFrom: group.retentionFrom, label: `${shortName(group.exception_class)} failures per minute`} : null"
+                           data-failure-row :data-scope="group.scopeQueue || ''">
+                    <template #meta>
+                        <span v-if="groupMarker(group)" class="o-chip" data-marker-chip>{{ markerName(groupMarker(group)) }} {{ formatHourMinuteZoned(groupMarker(group).at) }}</span>
+                    </template>
+                    <template #action>
+                        <o-button v-if="!failedReadOnly" variant="write" icon="retry" operate data-retry @click="openRetry(group)">{{ retryLabel(group) }}</o-button>
+                    </template>
+                </group-row>
 
                 <div v-if="hiddenGroups" class="o-failures__more">
                     <o-button variant="link" to="/failed">{{ failuresIncomplete ? 'at least ' : '' }}{{ hiddenGroups }} more {{ hiddenGroups === 1 ? 'group' : 'groups' }} in Failed jobs</o-button>
@@ -1428,79 +1416,6 @@
         border-top: 1px solid var(--color-separator);
         display: flex;
         flex-direction: column;
-    }
-
-    .o-failure {
-        align-items: center;
-        border-bottom: 1px solid var(--color-separator);
-        display: flex;
-        gap: 16px;
-        min-height: 60px;
-    }
-
-    .o-failure__main {
-        display: flex;
-        flex: 1 1 0%;
-        flex-direction: column;
-        gap: 2px;
-        min-width: 0;
-    }
-
-    .o-failure__title-row {
-        align-items: center;
-        display: flex;
-        gap: 7px;
-        min-width: 0;
-    }
-
-    .o-failure__dot {
-        background-color: var(--color-paused);
-        border-radius: 50%;
-        flex-shrink: 0;
-        height: 7px;
-        width: 7px;
-    }
-
-    .o-failure__dot--recent { background-color: var(--color-danger); }
-
-    .o-failure__title {
-        color: var(--color-text);
-        font-size: var(--text-body);
-        font-weight: var(--font-weight-semibold);
-        line-height: 20px;
-        white-space: nowrap;
-    }
-
-    .o-failure__last {
-        color: var(--color-text-secondary);
-        font-size: var(--text-table);
-        line-height: 18px;
-        white-space: nowrap;
-    }
-
-    .o-failure__line {
-        color: var(--color-text-secondary);
-        font-size: var(--text-table);
-        line-height: 18px;
-        overflow: hidden;
-        padding-left: 14px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .o-failure__spark {
-        display: flex;
-        flex-shrink: 0;
-        width: 100px;
-    }
-
-    .o-failure__chevron {
-        color: var(--color-text-tertiary);
-        flex-shrink: 0;
-        font-size: 18px;
-        text-align: right;
-        text-decoration: none;
-        width: 16px;
     }
 
     .o-failures__footer,

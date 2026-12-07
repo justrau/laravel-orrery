@@ -463,15 +463,6 @@ export function markerBefore(markers, firstFailedAt, rangeFrom = null) {
 }
 
 /**
- * Whether a group's count is a lower bound: the keyed
- * count passed the cap (`count_capped`), or the group holds rows of a
- * truncated fallback scan (`exact: false`).
- */
-export function groupCountAtLeast(group) {
-    return !!group && (group.count_capped === true || group.exact === false);
-}
-
-/**
  * Whether a group's start may be earlier than its `first_failed_at`: only a
  * group with rows of a truncated fallback scan. A capped keyed count still
  * has an exact start (a MIN over the key), so it has no qualifier.
@@ -492,22 +483,6 @@ export function groupSinceText(group, range = 'in this range') {
     if (first === null) return `first ${range} at an unknown time`;
 
     return `first ${range} at ${formatHourMinuteZoned(first)}${groupStartUncertain(group) ? ' or earlier' : ''}`;
-}
-
-/**
- * The queues of a group as text: "emails, default", or "emails and more"
- * when the scanned members do not cover the whole group (`queues_complete:
- * false`). `name` maps each "connection:queue" entry (the full entry by
- * default). Repeated names are listed once.
- */
-export function groupQueuesText(group, name = entry => entry) {
-    const queues = group && Array.isArray(group.queues) ? group.queues.filter(entry => typeof entry === 'string') : [];
-    const names = [...new Set(queues.map(name))];
-    const more = !!group && group.queues_complete === false;
-
-    if (!names.length) return more ? 'unknown queues' : '—';
-
-    return `${names.join(', ')}${more ? ' and more' : ''}`;
 }
 
 /**
