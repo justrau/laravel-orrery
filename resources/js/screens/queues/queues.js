@@ -12,7 +12,8 @@
 import {formatCount, formatDayMinuteZoned, formatDuration, formatHourMinuteZoned, formatLimit, nowSeconds, relativeTime, toSeconds} from '../../support/time.js';
 import {codeText} from '../../support/wording.js';
 import {heartbeatAge} from '../../shell/data.js';
-import {groupCountAtLeast, operationLabel, timesText} from '../failed/failures.js';
+import {groupCountAtLeast} from '../../support/group-row.js';
+import {operationLabel} from '../failed/failures.js';
 import {
     broaderCauses,
     causesText,
@@ -649,13 +650,6 @@ export function mergeFailures(responses) {
 /** "Retry 27…", or "Retry ≥ 1,027…" for a lower bound (operationLabel()): the bulk run freezes the whole group. */
 export function retryLabel(group) {
     return `${operationLabel('Retry', group.count, group.atLeast)}…`;
-}
-
-/** "TransportException ×27", or "E × ≥5,000" for a lower-bound count (timesText()). */
-export function groupTitle(group) {
-    const count = timesText(group.count, group.atLeast);
-
-    return `${shortName(group.exception_class)}${count ? ` ${count}` : ''}`;
 }
 
 /**
