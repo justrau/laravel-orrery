@@ -4,7 +4,7 @@
     import WaitGauge from './WaitGauge.vue';
     import {queueStateChip} from '../../support/chips.js';
     import {gaugePause, queueContinueApplies} from '../../support/pause.js';
-    import {countOf, limitFooter, num, queueState} from '../../screens/overview/overview';
+    import {countOf, limitFooter, num, queueState} from '../../support/queue-card.js';
 
     /**
      * One queue card of the Overview:

@@ -462,15 +462,6 @@ export function markerBefore(markers, firstFailedAt, rangeFrom = null) {
     return candidates[0] || null;
 }
 
-/** The name of a marker: "Restart requested", or "Deploy" plus its label. */
-export function markerName(marker) {
-    if (!marker) return '';
-
-    return marker.kind === 'deploy'
-        ? ['Deploy', marker.label].filter(value => typeof value === 'string' && value !== '').join(' ')
-        : 'Restart requested';
-}
-
 /**
  * Whether a group's count is a lower bound: the keyed
  * count passed the cap (`count_capped`), or the group holds rows of a

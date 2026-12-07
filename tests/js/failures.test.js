@@ -4,51 +4,50 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    failedView,
-    failedViewQuery,
     atLeastText,
     attemptsText,
     chartBuckets,
     countText,
+    failedFirstRequests,
     failedJobsLink,
-    groupsSource,
-    restartSource,
-    latestParams,
-    LATEST_PATH,
-    MAX_GROUP_KEYS,
+    failedReads,
+    failedView,
+    failedViewQuery,
     firstLine,
     groupCountAtLeast,
+    groupDetailRead,
     groupGoneTitle,
     groupQueuesText,
     groupSinceText,
+    groupsSource,
     groupStartUncertain,
+    groupWindowParams,
+    LATEST_PATH,
+    LATEST_ROWS,
+    latestParams,
+    latestSubtitle,
     liveWindow,
     MARKER_LEAD_SECONDS,
     markerBefore,
-    markerName,
+    MAX_GROUP_KEYS,
     operationLabel,
     peakOf,
-    latestSubtitle,
     peakText,
     perUnit,
-    seenTimeText,
     queueName,
     queueOptions,
     rangeOf,
+    restartSource,
     retentionDays,
     rowInGroup,
+    seenTimeText,
     shortName,
     stillFailedText,
     subtitleText,
+    timesText,
     TRACE_SEARCH_CHARS,
     traceLocation,
     traceText,
-    timesText,
-    LATEST_ROWS,
-    failedFirstRequests,
-    groupWindowParams,
-    failedReads,
-    groupDetailRead,
 } from '../../resources/js/screens/failed/failures.js';
 
 // Rejects: an unknown range key that gives undefined, and a lookup by label instead of key.
@@ -298,14 +297,6 @@ test('markerBefore picks the nearest marker within the lead', () => {
     assert.equal(markerBefore([{at: first - MARKER_LEAD_SECONDS}], first).at, first - MARKER_LEAD_SECONDS);
     assert.equal(markerBefore([markers[0], markers[3]], first), null);
     assert.equal(markerBefore(markers, null), null);
-});
-
-// Rejects: "Deploy null" for a deploy without a label.
-test('markerName names a deploy with its label and every other marker as a restart', () => {
-    assert.equal(markerName({kind: 'deploy', label: 'v1.2'}), 'Deploy v1.2');
-    assert.equal(markerName({kind: 'deploy', label: null}), 'Deploy');
-    assert.equal(markerName({kind: 'restart'}), 'Restart requested');
-    assert.equal(markerName(null), '');
 });
 
 // Rejects: an omitted trace shown as "[object Object]" or as raw JSON, and an unknown shape shown as a trace.

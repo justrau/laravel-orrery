@@ -12,13 +12,13 @@
     import {live, liveWatcherHealth, requestLiveRefresh, setToolbar} from '../../shell/store';
     import {formatHourMinuteZoned, formatLocal, nowSeconds, relativeTime} from '../../support/time';
     import {codeText} from '../../support/wording.js';
+    import {markerName} from '../../support/markers.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
         countText,
         groupCountAtLeast,
         groupsSource,
         liveWindow,
-        markerName,
         queueName,
         shortName,
     } from '../failed/failures';
@@ -44,7 +44,6 @@
         groupsSubtitle,
         hasGlobalPause,
         nativeContinueCommands,
-        num,
         overviewAttention,
         queueControlSelection,
         queuesSubtitle,
@@ -53,6 +52,7 @@
         throughputBuckets,
         throughputSubtitle,
     } from './overview';
+    import {num} from '../../support/queue-card.js';
 
     /** The screen polls every this many seconds. */
     const POLL_SECONDS = 10;

@@ -13,6 +13,7 @@
     import {formatDayMinute, formatLocal, nowSeconds, relativeTime, toSeconds} from '../../support/time';
     import {codeText} from '../../support/wording.js';
     import GroupInspector from './GroupInspector.vue';
+    import {markerName} from '../../support/markers.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
         LATEST_ROWS,
@@ -32,7 +33,6 @@
         groupQueuesText,
         groupsSource,
         liveWindow,
-        markerName,
         latestSubtitle,
         peakOf,
         peakText,
