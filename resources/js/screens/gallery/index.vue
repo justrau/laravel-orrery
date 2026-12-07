@@ -14,7 +14,7 @@
     import ToolbarControls from '../../shell/ToolbarControls.vue';
     import {setToolbar} from '../../shell/store';
     import {findDip, findPeak} from '../../support/series';
-    import {jobStatusChip, queueStateChip} from '../../support/chips.js';
+    import {inspectorStateChip, jobStatusChip, queueStateChip} from '../../support/chips.js';
     import {filtersFromQuery, pageRows} from '../../support/lists.js';
     import {formatCount, formatHourMinute, nowSeconds} from '../../support/time';
 
@@ -144,6 +144,19 @@
                     {key: 'failed', label: 'Failed', value: 1000, atLeast: true, tone: 'danger'},
                 ],
                 jobChips: ['pending', 'reserved', 'completed', 'failed', 'retrying', 'unknown', null].map(status => ({key: String(status), ...jobStatusChip(status)})),
+                inspectorChips: [
+                    {kind: 'running', label: 'Running'},
+                    {kind: 'quiet', label: 'Workers quiet'},
+                    {kind: 'over', label: 'Over limit'},
+                    {kind: 'paused', label: 'Paused (queue)'},
+                    {kind: 'idle', label: 'No workers'},
+                    {kind: 'unknown', label: 'Workers unknown'},
+                ].map(state => ({key: state.kind, ...inspectorStateChip(state)})),
+                livenessChips: [
+                    {key: 'live', tone: 'success', label: 'live'},
+                    {key: 'silent', tone: 'warning', label: 'silent since 09:14:02'},
+                    {key: 'unknown', tone: 'unknown', label: 'liveness unknown'},
+                ],
                 queueChips: [
                     {key: 'running', label: 'Running'},
                     {key: 'quiet', label: 'Workers quiet'},
@@ -377,6 +390,14 @@
             <div class="g-label">Queue states (compact; unknown is never running)</div>
             <div class="g-row g-row--center">
                 <status-chip v-for="chip in queueChips" :key="chip.key" v-bind="chip" size="compact" />
+            </div>
+            <div class="g-label">Queue inspector states (compact; Running filled)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in inspectorChips" :key="chip.key" :tone="chip.tone" :label="chip.label" :filled="chip.filled" size="compact" />
+            </div>
+            <div class="g-label">Worker liveness on the Job detail (compact, with a dot)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in livenessChips" :key="chip.key" :tone="chip.tone" :label="chip.label" dot size="compact" />
             </div>
             <div class="g-label">Sidebar counts</div>
             <div class="g-row g-row--center">
