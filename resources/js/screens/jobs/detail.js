@@ -2,8 +2,8 @@
  * The pure rules of the Job detail screen:
  * which request to send, what the header and the inspector say, which
  * write is offered and what its confirmation freezes, how a write or read
- * answer reads, and how the data-only projection becomes a tree. JobDetail.vue
- * and PayloadTree.vue stay thin; Node tests these rules.
+ * answer reads. JobDetail.vue stays thin; Node tests these rules. The
+ * payload tree's rules are in support/payload-tree.js.
  *
  * The rules of the SPA hold:
  * - every time is epoch seconds through toSeconds() and is shown with its
