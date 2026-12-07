@@ -6,6 +6,7 @@
     import CursorPager from '../../components/ui/CursorPager.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
     import StatusChip from '../../components/ui/StatusChip.vue';
@@ -116,7 +117,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, StatusChip, ToolbarControls, WaitGauge},
+        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Segmented, Sparkline, StatTiles, StatusChip, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -143,6 +144,10 @@
                     {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
                     {key: 'failed', label: 'Failed', value: 1000, atLeast: true, tone: 'danger'},
                 ],
+                segmentRanges: [{key: '1h', label: '1 h'}, {key: '24h', label: '24 h'}, {key: '7d', label: '7 d'}],
+                segmentRange: '24h',
+                segmentWindows: [{key: 15, label: '15 min'}, {key: 60, label: '60 min'}],
+                segmentWindow: 60,
                 jobChips: ['pending', 'reserved', 'completed', 'failed', 'retrying', 'unknown', null].map(status => ({key: String(status), ...jobStatusChip(status)})),
                 queueChips: [
                     {key: 'running', label: 'Running'},
@@ -360,6 +365,20 @@
             <stat-tiles :tiles="statTilesUnknown" />
             <div class="g-label">At least, a wide tile, stale</div>
             <stat-tiles :tiles="statTilesAtLeast" :stale="true" />
+        </section>
+
+        <section class="g-section" data-gallery="segmented">
+            <h2 class="g-heading">Segmented</h2>
+            <div class="g-label">A range (md) and a window with number keys</div>
+            <div class="g-row g-row--center">
+                <segmented v-model="segmentRange" :options="segmentRanges" label="Range" />
+                <segmented v-model="segmentWindow" :options="segmentWindows" label="Window" />
+            </div>
+            <div class="g-label">Small, for a section head; a value that matches no option presses none</div>
+            <div class="g-row g-row--center">
+                <segmented v-model="segmentRange" :options="segmentRanges" label="Range" size="sm" />
+                <segmented model-value="all" :options="segmentRanges" label="Range" size="sm" />
+            </div>
         </section>
 
         <section class="g-section" data-gallery="status-chip">
