@@ -108,7 +108,7 @@ final class PackageSchema
      * The step of the unloaded hints after vendor:publish, which copies every
      * package migration into database/migrations (docs/upgrading.md).
      */
-    private const KEEP_OUT = 'The publish copies every package migration into database/migrations: '
+    public const KEEP_OUT = 'The publish copies every package migration into database/migrations: '
         .'keep them out of your tenants\' migration path, and delete a second copy of the main migration (see docs/upgrading.md).';
 
     /**
@@ -126,7 +126,7 @@ final class PackageSchema
      */
     public const UPGRADE_STEPS_UNLOADED = 'First run php artisan vendor:publish --tag=orrery-migrations --force '
         .'(a copy published by an early build holds an older schema); '
-        .'keep the published files out of your tenants\' migration path, and delete a second copy of the main migration (see docs/upgrading.md); '
+        .'keep the published files out of your tenants\' migration path, and replace a moved copy of the main migration with the published one (see docs/upgrading.md); '
         .'then let the scheduler\'s php artisan orrery:tick finish the open operations, '
         .'run php artisan orrery:resolve --all for those that wait for an operator, '
         .'and php artisan orrery:resolve <id> for each operation that is still open; '

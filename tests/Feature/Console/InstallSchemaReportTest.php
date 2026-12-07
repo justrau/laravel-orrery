@@ -92,7 +92,7 @@ final class InstallSchemaReportTest extends TestCase
             $this->app['config']->set('orrery.load_migrations', false);
             $output = $this->install();
             self::assertStringContainsString('The Orrery schema is at version '.PackageSchema::BASELINE."; this release expects version {$next}. ".PackageSchema::PUBLISH_MIGRATE_HINT, $output);
-            self::assertStringContainsString(PackageSchema::MIGRATE_STEP_UNLOADED.' to create the orrery_* tables', $output);
+            self::assertStringContainsString(PackageSchema::MIGRATE_STEP_UNLOADED.' to create the orrery_* tables. '.rtrim(PackageSchema::KEEP_OUT, '.'), preg_replace('/\s+/', ' ', $output));
             self::assertStringNotContainsString('Run "php artisan migrate"', $output);
         } finally {
             PackageSchema::useUpgradesForTesting(null);

@@ -191,7 +191,7 @@ use Throwable;
  *   SchemaStatus has the rule). On a server mirror `installed` is null when
  *   the marker is missing; `hint` is PackageSchema::upgradeHint() (the
  *   pre-v0.1 path) for a missing marker with package tables or a marker
- *   below BASELINE, INSTALL_HINT without any package table, migrateHint()
+ *   below BASELINE, installHint() without any package table, migrateHint()
  *   for a marker from BASELINE up to below VERSION, the downgrade hint for a
  *   newer marker, else null. A sibling that the package refuses gives
  *   `{installed: null, expected, hint: <the refusal's message>}`; it and a
