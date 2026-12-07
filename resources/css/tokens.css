@@ -44,7 +44,7 @@
     --color-success-text: #1E7A36;
     /* The lines of a chart with several series (QueueDepthChart), in legend order. */
     --color-series-1: #006BD8;
-    --color-series-2: #FF9500;
+    --color-series-2: #C96F00;
     --color-series-3: #28A745;
     --color-series-4: #AF52DE;
     --color-series-5: #E0245E;
@@ -119,6 +119,7 @@
         --color-danger-text: #FF6961;
         --color-on-accent: #FFFFFF;
         --color-success-tint: #15301E;
+        --color-success-text: #5BD27A;
         --color-series-1: #3890F5;
         --color-series-2: #FF9F0A;
         --color-series-3: #30D158;
@@ -127,7 +128,6 @@
         --color-series-6: #40C8E0;
         --color-series-7: #7D7AFF;
         --color-series-8: #AC8E68;
-        --color-success-text: #5BD27A;
         --color-knob: #F2F2F7;
         --color-shade: #000000;
         --color-backdrop: rgba(0, 0, 0, 0.5);

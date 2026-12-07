@@ -11,8 +11,9 @@
  * "unknown" or "—", never 0.
  */
 
+import {historyBuckets, historyWindow} from './history.js';
 import {axisTicks, niceAxis, slotStarts} from './series.js';
-import {formatCount, formatDayMinuteZoned, formatHourMinute, nowSeconds, toSeconds} from './time.js';
+import {formatCount, formatDayMinuteZoned, formatHourMinute, nowSeconds} from './time.js';
 
 /** The most queues the chart draws: one history read each, so a large install does not fire dozens per refresh. */
 export const DEPTH_MAX_QUEUES = 8;
@@ -23,9 +24,24 @@ export const DEPTH_MINUTES = 60;
 /** The Overview reads the histories every this many seconds (as the Queues screen reads an hour), on its own 10 s polls. */
 export const DEPTH_POLL_SECONDS = 30;
 
-/** The chart's queues: the first DEPTH_MAX_QUEUES entries (`{key, label, row}`), and how many are left out. */
+/** The colours of the series tokens (`--color-series-1` to `-8`). */
+const COLORS = 8;
+
+function byteOrder(a, b) {
+    if (a === b) return 0;
+
+    return a < b ? -1 : 1;
+}
+
+/**
+ * The chart's queues: the first DEPTH_MAX_QUEUES entries (`{key, label,
+ * row}`) by connection, then name (byte order, so the set does not move
+ * with the waits), and how many are left out.
+ */
 export function depthTargets(entries) {
     const list = Array.isArray(entries) ? entries.filter(entry => entry && entry.row && typeof entry.row.name === 'string') : [];
+
+    list.sort((a, b) => byteOrder(String(a.row.connection), String(b.row.connection)) || byteOrder(a.row.name, b.row.name));
 
     return {
         shown: list.slice(0, DEPTH_MAX_QUEUES).map(entry => ({key: entry.key, label: entry.label, connection: entry.row.connection, queue: entry.row.name})),
@@ -45,23 +61,51 @@ export function depthRequest(target) {
     return {url: '/api/queues/history', params: {connection: target.connection, queue: target.queue, minutes: DEPTH_MINUTES}};
 }
 
-/** A history answer, normalized: `{from, to, retentionFrom, buckets: [{at, ready}]}`, or null for another shape. */
+/**
+ * A history answer, normalized with the Queues screen's parsers
+ * (history.js historyWindow(), historyBuckets()): `{from, to,
+ * retentionFrom, buckets: [{at, ready, partial}]}`, or null for another
+ * shape.
+ */
 export function depthHistory(data) {
-    if (!data || typeof data !== 'object' || !Array.isArray(data.buckets)) return null;
+    const window = historyWindow(data);
 
-    const from = toSeconds(data.from);
-    const to = toSeconds(data.to);
+    if (!window || !Array.isArray(data.buckets)) return null;
 
-    if (from === null || to === null || to <= from) return null;
+    return {...window, buckets: historyBuckets(data)};
+}
 
-    return {
-        from,
-        to,
-        retentionFrom: toSeconds(data.retention_from),
-        buckets: data.buckets
-            .map(bucket => ({at: toSeconds(bucket && bucket.at), ready: toSeconds(bucket && bucket.ready)}))
-            .filter(bucket => bucket.at !== null),
-    };
+function hash(text) {
+    // FNV-1a, 32 bit.
+    let value = 0x811c9dc5;
+
+    for (let index = 0; index < text.length; index++) {
+        value ^= text.charCodeAt(index);
+        value = Math.imul(value, 0x01000193) >>> 0;
+    }
+
+    return value;
+}
+
+/**
+ * The colour (1 to 8, the series tokens) of each queue key: the one its
+ * key hashes to, so a queue keeps its colour when another queue comes or
+ * goes; a key whose colour an earlier key took takes the next free one.
+ */
+export function depthColors(keys) {
+    const colors = {};
+    const taken = new Set();
+
+    (Array.isArray(keys) ? keys : []).forEach(key => {
+        let color = hash(String(key)) % COLORS;
+
+        for (let step = 0; step < COLORS && taken.has(color); step++) color = (color + 1) % COLORS;
+
+        taken.add(color);
+        colors[key] = color + 1;
+    });
+
+    return colors;
 }
 
 function minuteValues(history, starts) {
@@ -113,8 +157,9 @@ function paths(values, step, height, max) {
 /**
  * The chart of the series (`[{key, label, history}]`, `history` from
  * depthHistory() or null) in a box of `width` × `height`: the minute
- * starts of the window that ends at the newest read, the top of the
- * shared y scale, and per queue its minute values and SVG paths (one per
+ * starts of the newest read's window (from its first minute to its `to`,
+ * as the Queues screen draws it), the top of the shared y scale, and per
+ * queue its colour (depthColors()), minute values and SVG paths (one per
  * run of known minutes). Empty while no history is read.
  */
 export function depthChart(series, {width, height}) {
@@ -123,8 +168,9 @@ export function depthChart(series, {width, height}) {
 
     if (!read.length) return {starts: [], max: 0, lines: []};
 
-    const to = Math.max(...read.map(history => history.to));
-    const starts = slotStarts(to - DEPTH_MINUTES * 60, to, 60);
+    const newest = read.reduce((best, history) => (history.to > best.to ? history : best));
+    const starts = slotStarts(newest.from, newest.to, 60);
+    const colors = depthColors(list.map(entry => entry.key));
     const values = list.map(entry => minuteValues(entry.history, starts));
     const peak = Math.max(0, ...values.flat().filter(value => value !== null));
     const max = niceAxis(peak, 3).max;
@@ -136,7 +182,7 @@ export function depthChart(series, {width, height}) {
         lines: list.map((entry, index) => ({
             key: entry.key,
             label: entry.label,
-            index,
+            color: colors[entry.key],
             values: values[index],
             paths: paths(values[index], step, height, max),
         })),
@@ -167,9 +213,14 @@ function readyText(value) {
     return value === null ? 'unknown' : `${formatCount(value)} ready`;
 }
 
-function latest(values) {
-    for (let index = values.length - 1; index >= 0; index--) {
-        if (values[index] !== null) return values[index];
+/** The value of the current or the last full minute (newest first), else null: an older value is not "latest". */
+function latest(line, starts, now) {
+    if (!line) return null;
+
+    const oldest = Math.floor(now / 60) * 60 - 60;
+
+    for (let index = starts.length - 1; index >= 0 && starts[index] >= oldest; index--) {
+        if (line.values[index] !== null) return line.values[index];
     }
 
     return null;
@@ -181,30 +232,44 @@ export function depthTip(chart, index, now = nowSeconds()) {
 
     return {
         time: formatDayMinuteZoned(chart.starts[index], now),
-        rows: chart.lines.map(line => ({key: line.key, label: line.label, index: line.index, value: readyText(line.values[index])})),
+        rows: chart.lines.map(line => ({key: line.key, label: line.label, color: line.color, value: readyText(line.values[index])})),
     };
 }
 
-/** The legend: each queue with its latest known value, or "—" with the reason in the title. */
-export function depthLegend(chart, series) {
+/** The live announcement of a tooltip (the keyboard moves): "07:01 UTC: emails 3 ready, default unknown"; '' without one. */
+export function depthAnnounce(tip) {
+    if (!tip) return '';
+
+    return `${tip.time}: ${tip.rows.map(row => `${row.label} ${row.value}`).join(', ')}`;
+}
+
+/**
+ * The legend: each queue with its value of the current or the last full
+ * minute at `now`, or "—" with the reason in the title.
+ */
+export function depthLegend(chart, series, now = nowSeconds()) {
     const lines = chart && Array.isArray(chart.lines) ? chart.lines : [];
+    const starts = chart && Array.isArray(chart.starts) ? chart.starts : [];
+    const colors = depthColors((Array.isArray(series) ? series : []).map(entry => entry.key));
 
     return (Array.isArray(series) ? series : []).map((entry, index) => {
         const line = lines[index];
-        const value = line ? latest(line.values) : null;
+        const value = latest(line, starts, now);
         let title;
 
         if (value !== null) {
-            title = `${entry.label}: ${readyText(value)} at the latest known minute`;
+            title = `${entry.label}: ${readyText(value)} in the latest minute`;
         } else if (!entry.history && entry.error) {
             title = `${entry.label}: could not be loaded (${entry.error})`;
         } else if (!entry.history) {
             title = `${entry.label}: loading`;
+        } else if (line && line.values.some(known => known !== null)) {
+            title = `${entry.label}: no count in the current or last full minute`;
         } else {
             title = `${entry.label}: no known minute in the past hour`;
         }
 
-        return {key: entry.key, label: entry.label, index, latest: value === null ? '—' : readyText(value), title};
+        return {key: entry.key, label: entry.label, color: colors[entry.key], latest: value === null ? '—' : readyText(value), title};
     });
 }
 
@@ -229,10 +294,11 @@ export function depthErrorText(series) {
         : `The history of ${count} could not be loaded (${failed[0].error}).`;
 }
 
-/** The accessible description: each queue's latest known value, and the queues left out. */
-export function depthDescription(chart, series, more) {
+/** The accessible description: each queue's value of the current or last full minute (as the legend), and the queues left out. */
+export function depthDescription(chart, series, more, now = nowSeconds()) {
     const lines = chart && Array.isArray(chart.lines) ? chart.lines : [];
-    const parts = (Array.isArray(series) ? series : []).map((entry, index) => `${entry.label} ${readyText(lines[index] ? latest(lines[index].values) : null)}`);
+    const starts = chart && Array.isArray(chart.starts) ? chart.starts : [];
+    const parts = (Array.isArray(series) ? series : []).map((entry, index) => `${entry.label} ${readyText(latest(lines[index], starts, now))}`);
     const rest = more > 0 ? `; ${formatCount(more)} more ${more === 1 ? 'queue' : 'queues'} not drawn` : '';
 
     return `Ready jobs per queue, past hour: ${parts.join(', ')}${rest}.`;

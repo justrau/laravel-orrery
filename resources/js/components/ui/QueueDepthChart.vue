@@ -1,5 +1,5 @@
 <script>
-    import {depthChart, depthDescription, depthLegend, depthMoreText, depthTicks, depthTip} from '../../support/queue-depth.js';
+    import {depthAnnounce, depthChart, depthDescription, depthLegend, depthMoreText, depthTicks, depthTip} from '../../support/queue-depth.js';
     import {formatCompactCount, nowSeconds, zoneOffset} from '../../support/time.js';
 
     /** The drawing box; the SVG stretches to its container. */
@@ -15,8 +15,11 @@
      *   failed read ("HTTP 500"). A minute without a known value breaks its
      *   line, never a 0.
      * - `more` counts the queues that are not drawn; the legend names them.
-     * - The pointer, or the focus with Left, Right, Home and End, shows the
-     *   nearest minute in a tooltip with every queue's value; Escape hides it.
+     * - Each queue keeps one colour from its key (depthColors()), so a new
+     *   queue does not repaint the others.
+     * - The pointer (a touch too), or the focus with Left, Right, Home and
+     *   End, shows the nearest minute in a tooltip with every queue's value;
+     *   Escape hides it. A keyboard move is read out in a live region.
      *
      * The positions of the HTML parts (labels, guide, tooltip) are `:style`
      * bindings (the CSSOM), which the Content Security Policy allows.
@@ -28,7 +31,7 @@
         },
 
         data() {
-            return {width: WIDTH, height: HEIGHT, active: null};
+            return {width: WIDTH, height: HEIGHT, active: null, announce: ''};
         },
 
         computed: {
@@ -37,7 +40,7 @@
             },
 
             legend() {
-                return depthLegend(this.chart, this.series);
+                return depthLegend(this.chart, this.series, nowSeconds());
             },
 
             ticks() {
@@ -49,7 +52,7 @@
             },
 
             description() {
-                return depthDescription(this.chart, this.series, this.more);
+                return depthDescription(this.chart, this.series, this.more, nowSeconds());
             },
 
             maxLabel() {
@@ -85,6 +88,11 @@
                 this.active = null;
             },
 
+            blur() {
+                this.active = null;
+                this.announce = '';
+            },
+
             key(event) {
                 const count = this.chart.starts.length;
 
@@ -101,6 +109,7 @@
 
                 if (event.key === 'Escape') {
                     this.active = null;
+                    this.announce = '';
 
                     return;
                 }
@@ -109,10 +118,11 @@
 
                 event.preventDefault();
                 this.active = moves[event.key];
+                this.announce = depthAnnounce(this.tip);
             },
 
-            stroke(index) {
-                return `var(--color-series-${(index % 8) + 1})`;
+            stroke(color) {
+                return `var(--color-series-${color})`;
             },
 
             tickStyle(tick) {
@@ -125,12 +135,12 @@
 <template>
     <div class="o-depth" data-queue-depth>
         <div v-if="chart.starts.length" ref="frame" class="o-depth__frame" tabindex="0" role="group" aria-roledescription="chart" :aria-label="description"
-             data-depth-plot @pointermove="point" @pointerleave="leave" @keydown="key" @blur="leave">
+             data-depth-plot @pointerdown="point" @pointermove="point" @pointerleave="leave" @keydown="key" @blur="blur">
             <svg class="o-depth__svg" :viewBox="`0 0 ${width} ${height}`" :height="height" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                 <path :d="`M0 0.5H${width}`" fill="none" stroke="var(--color-separator)" stroke-dasharray="2 3" vector-effect="non-scaling-stroke" />
                 <path :d="`M0 ${height - 0.5}H${width}`" fill="none" stroke="var(--color-separator)" vector-effect="non-scaling-stroke" />
                 <g v-for="line in chart.lines" :key="line.key" :data-depth-line="line.key">
-                    <path v-for="(d, index) in line.paths" :key="index" :d="d" fill="none" :stroke="stroke(line.index)" stroke-width="1.6"
+                    <path v-for="(d, index) in line.paths" :key="index" :d="d" fill="none" :stroke="stroke(line.color)" stroke-width="1.6"
                           stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
                 </g>
             </svg>
@@ -142,7 +152,7 @@
             <div v-if="tip" class="o-depth__tip" :class="`o-depth__tip--${tipSide}`" :style="guideStyle" aria-hidden="true" data-depth-tip>
                 <span class="o-depth__tip-time">{{ tip.time }}</span>
                 <span v-for="row in tip.rows" :key="row.key" class="o-depth__tip-row">
-                    <span class="o-depth__swatch" :class="`o-depth__swatch--${(row.index % 8) + 1}`"></span>
+                    <span class="o-depth__swatch" :class="`o-depth__swatch--${row.color}`"></span>
                     <span class="o-depth__tip-label">{{ row.label }}</span>
                     <span class="o-depth__tip-value" :class="{'o-depth__muted': row.value === 'unknown'}">{{ row.value }}</span>
                 </span>
@@ -153,9 +163,11 @@
             <span v-for="tick in ticks" :key="tick.at" class="o-depth__tick" :style="tickStyle(tick)">{{ tick.label }}</span>
         </div>
 
+        <span class="o-depth__live" aria-live="polite">{{ announce }}</span>
+
         <ul class="o-depth__legend">
             <li v-for="item in legend" :key="item.key" class="o-depth__legend-item" :title="item.title" data-depth-legend>
-                <span class="o-depth__swatch" :class="`o-depth__swatch--${(item.index % 8) + 1}`"></span>
+                <span class="o-depth__swatch" :class="`o-depth__swatch--${item.color}`"></span>
                 <span class="o-depth__legend-label">{{ item.label }}</span>
                 <span class="o-depth__legend-value" :class="{'o-depth__muted': item.latest === '—'}">{{ item.latest }}</span>
             </li>
@@ -172,6 +184,7 @@
         flex-direction: column;
         gap: 6px;
         min-width: 0;
+        position: relative;
     }
 
     .o-depth__frame {
@@ -323,6 +336,15 @@
     .o-depth__more {
         color: var(--color-accent);
         text-decoration: none;
+    }
+
+    .o-depth__live {
+        clip-path: inset(50%);
+        height: 1px;
+        overflow: hidden;
+        position: absolute;
+        white-space: nowrap;
+        width: 1px;
     }
 
     .o-depth__swatch {

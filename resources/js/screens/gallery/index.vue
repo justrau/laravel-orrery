@@ -179,12 +179,13 @@
             /** Three queues for QueueDepthChart: a steady one, one with a gap, and one whose read failed. */
             depthSeries() {
                 const to = Math.floor(nowSeconds() / 60) * 60 + 30;
-                const first = to - 30 - 3600;
+                // As the API sends it: from the minute of `to` less 59 minutes.
+                const first = to - 30 - 59 * 60;
                 const history = value => depthHistory({
-                    from: to - 3600,
+                    from: first,
                     to,
                     retention_from: null,
-                    buckets: Array.from({length: 61}, (unused, index) => ({at: first + index * 60, ready: value(index)})),
+                    buckets: Array.from({length: 60}, (unused, index) => ({at: first + index * 60, ready: value(index)})),
                 });
 
                 return [

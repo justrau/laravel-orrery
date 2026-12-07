@@ -1,6 +1,7 @@
 import {axisTicks, niceAxis, slotStarts} from '../../support/series.js';
 import {readStored, writeStored} from '../../support/storage.js';
-import {CARD_PAGE, HISTORY_CONCURRENCY, findRow, normalizeWorkload, queueRequest} from './queues.js';
+import {HISTORY_CONCURRENCY} from '../../support/history.js';
+import {CARD_PAGE, findRow, normalizeWorkload, queueRequest} from './queues.js';
 import {formatCount, formatDate, formatDayMinuteZoned, formatDayRangeZoned, formatHourMinute, nowSeconds} from '../../support/time.js';
 
 /**
