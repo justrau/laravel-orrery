@@ -6,11 +6,13 @@
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Icon from '../../components/ui/Icon.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import QueueDepthChart from '../../components/ui/QueueDepthChart.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {failureGroups, groupsIncomplete, sidebarQueues} from '../../shell/data';
     import {live, liveWatcherHealth, requestLiveRefresh, setToolbar} from '../../shell/store';
     import {formatHourMinuteZoned, formatLocal, nowSeconds, relativeTime} from '../../support/time';
+    import {DEPTH_POLL_SECONDS, depthErrorText, depthHistory, depthRequest, depthTargets} from '../../support/queue-depth.js';
     import {codeText} from '../../support/wording.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
@@ -91,6 +93,10 @@
      * - Every poll reads the rest: the control signals, the throughput (and
      *   from it the rate of the last five minutes) and the markers. A
      *   response is applied only while its poll is the newest one.
+     * - The Queue depth chart reads the past hour of the first
+     *   DEPTH_MAX_QUEUES queues (support/queue-depth.js), one history read
+     *   each, every DEPTH_POLL_SECONDS and when the drawn queues change
+     *   (refreshDepth()).
      * - The attention notices follow the spec's rule (attentionItems()), and
      *   the subtitle also names the watcher health.
      * - A pause, continue or terminate opens a ConfirmSheet with a FROZEN
@@ -124,6 +130,7 @@
             InspectorLayout,
             Notice,
             QueueCard,
+            QueueDepthChart,
             Sparkline,
             'o-button': Button,
         },
@@ -146,6 +153,9 @@
                 control: null,
                 throughput: null,
                 markers: [],
+                depth: {},
+                depthReadKeys: null,
+                depthReadAt: null,
                 errors: {throughput: null, control: null},
                 loaded: {throughput: false, control: false},
                 sheet: null,
@@ -206,6 +216,33 @@
 
             health() {
                 return liveWatcherHealth(this.now);
+            },
+
+            /** The queues of the depth chart (the first DEPTH_MAX_QUEUES cards) and how many are left out. */
+            depthTargets() {
+                return depthTargets(this.queueEntries);
+            },
+
+            /** The chart's series: each drawn queue with its last good history and its last read's failure. */
+            depthSeries() {
+                return this.depthTargets.shown.map(target => {
+                    const state = this.depth[target.key] || null;
+
+                    return {key: target.key, label: target.label, history: state ? state.history : null, error: state ? state.error : null};
+                });
+            },
+
+            /** The drawn queues as one string, to see when they change. */
+            depthKeys() {
+                return this.depthTargets.shown.map(target => target.key).join('\n');
+            },
+
+            depthErrorText() {
+                return depthErrorText(this.depthSeries);
+            },
+
+            depthLoading() {
+                return this.depthSeries.length > 0 && this.depthSeries.every(entry => !entry.history && !entry.error);
             },
 
             queueEntries() {
@@ -365,6 +402,11 @@
                     setToolbar({title: 'Overview', subtitle});
                 },
             },
+
+            /** New drawn queues (the first workload read, a queue added) read their histories at once, not at the next 30 s turn. */
+            depthKeys(keys) {
+                if (!this.unmounted && keys !== '' && keys !== this.depthReadKeys) this.refreshDepth();
+            },
         },
 
         mounted() {
@@ -434,6 +476,7 @@
                     });
 
                 return Promise.allSettled([
+                    this.refreshDepth(),
                     read(control.url, control.params, data => {
                         if (!Array.isArray(data)) throw new TypeError('The control answer is not a list.');
 
@@ -446,6 +489,50 @@
                             .filter(marker => marker.at !== null);
                     }),
                 ]);
+            },
+
+            /**
+             * The histories of the depth chart: every DEPTH_POLL_SECONDS on
+             * the screen's poll, and at once when the drawn queues change. One read
+             * per drawn queue (at most DEPTH_MAX_QUEUES); a failed read keeps
+             * that queue's last history and marks it.
+             */
+            refreshDepth() {
+                const targets = this.depthTargets.shown;
+                const keys = this.depthKeys;
+
+                if (!targets.length) return Promise.resolve();
+
+                // Half a poll of slack, so a read every third 10 s poll is not pushed to the fourth by a late tick.
+                const due = keys !== this.depthReadKeys || this.depthReadAt === null || Date.now() / 1000 - this.depthReadAt >= DEPTH_POLL_SECONDS - POLL_SECONDS / 2;
+
+                if (!due) return Promise.resolve();
+
+                this.depthReadAt = Date.now() / 1000;
+
+                const sequence = this.startRequest('overview-depth');
+                const current = () => this.isCurrentRequest('overview-depth', sequence);
+
+                this.depthReadKeys = keys;
+
+                return Promise.allSettled(targets.map(target => {
+                    const request = depthRequest(target);
+
+                    return this.get(request.url, request.params)
+                        .then(data => {
+                            const history = depthHistory(data);
+
+                            if (history === null) throw new TypeError('The history answer has another shape.');
+                            if (current()) this.depth = {...this.depth, [target.key]: {history, error: null}};
+                        })
+                        .catch(error => {
+                            if (!current()) return;
+
+                            const previous = this.depth[target.key];
+
+                            this.depth = {...this.depth, [target.key]: {history: previous ? previous.history : null, error: failureText(error)}};
+                        });
+                }));
             },
 
             /** Open a sheet with a new, frozen snapshot. */
@@ -660,6 +747,19 @@
             <div v-else-if="queueEntries.length" class="o-overview__cards">
                 <queue-card v-for="entry in queueEntries" :key="entry.key" :row="entry.row" :label="entry.label" :now="now"
                             :busy="busy" @control="openControl($event, entry)" />
+            </div>
+        </section>
+
+        <section v-if="depthTargets.shown.length" class="o-overview__section" data-queue-depth-section>
+            <div class="o-section-head">
+                <div class="o-section-head__title">Queue depth</div>
+                <div class="o-section-head__subtitle o-overview__grow">Ready jobs per queue, past hour</div>
+                <o-button variant="link" to="/queues" data-queues-all>Show all</o-button>
+            </div>
+            <div class="o-card o-overview__chart">
+                <div v-if="depthErrorText" class="o-overview__error" data-section-error="depth">{{ depthErrorText }}</div>
+                <div v-if="depthLoading" class="o-overview__loading" data-loading="depth">Loading…</div>
+                <queue-depth-chart v-else :series="depthSeries" :more="depthTargets.more" />
             </div>
         </section>
 
