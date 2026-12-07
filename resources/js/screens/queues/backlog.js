@@ -1,6 +1,7 @@
 import {niceAxis} from '../../support/series.js';
 import {readStored, writeStored} from '../../support/storage.js';
-import {CARD_PAGE, HISTORY_CONCURRENCY, findRow, normalizeWorkload, queueRequest} from './queues.js';
+import {HISTORY_CONCURRENCY} from '../../support/history.js';
+import {CARD_PAGE, findRow, normalizeWorkload, queueRequest} from './queues.js';
 /**
  * The rules of the backlog section of the Queues screen: the time range
  * presets, the y scale, the card titles and the first reads. The rules of

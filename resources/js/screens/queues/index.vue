@@ -18,12 +18,11 @@
     import {BACKLOG_RANGES, BACKLOG_SCALES, backlogMarkersRequest, backlogPollSeconds, backlogRange, backlogScale, cardTitle, historyRowsOf, rangeLabel, readBacklogChoice, writeBacklogChoice} from './backlog.js';
     import MiniGauge from '../../components/ui/MiniGauge.vue';
     import QueueInspector from './QueueInspector.vue';
+    import {HISTORY_CONCURRENCY, HISTORY_DEBOUNCE_MS, historyBuckets, historyWindow, runLimited} from '../../support/history.js';
     import {markerName} from '../../support/markers.js';
     import {
         CARD_PAGE,
         FAILURE_ROWS,
-        HISTORY_CONCURRENCY,
-        HISTORY_DEBOUNCE_MS,
         POLL_SECONDS,
         RECENT_FAILURE_SECONDS,
         clearFailure,
@@ -40,8 +39,6 @@
         failuresFooter,
         findRow,
         groupTitle,
-        historyBuckets,
-        historyWindow,
         inOutText,
         limitText,
         markersIn,
@@ -56,7 +53,6 @@
         pausedTitle,
         queueState,
         retryLabel,
-        runLimited,
         sectionPausedBroadly,
         sectionWorkersText,
         shortName,
