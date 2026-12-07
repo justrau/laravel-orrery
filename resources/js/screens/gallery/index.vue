@@ -8,6 +8,7 @@
     import FactList from '../../components/ui/FactList.vue';
     import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
+    import GroupRow from '../../components/ui/GroupRow.vue';
     import MiniGauge from '../../components/ui/MiniGauge.vue';
     import Notice from '../../components/ui/Notice.vue';
     import PayloadTree from '../../components/ui/PayloadTree.vue';
@@ -128,7 +129,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FactList, FilterBar, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, QueueDepthChart, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, Tabs, ToolbarControls, TopClasses, WaitGauge},
+        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FactList, FilterBar, GroupRow, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, QueueDepthChart, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, Tabs, ToolbarControls, TopClasses, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -144,8 +145,16 @@
                 over_limit_since: null, over_limit_since_censored: false,
             };
 
+            const failureBuckets = peak => Array.from({length: 60}, (_, index) => ({at: from + index * 60, count: index > 44 ? index % peak : 0}));
+
             return {
                 now,
+                failureSpark: {from, to, bucketSeconds: 60, retentionFrom: from},
+                failureGroups: [
+                    {key: 'g1', exception_class: 'App\\TimeoutException', message: 'Timed out after 30 s', job: 'App\\Jobs\\Sync', queues: ['database:default'], count: 27, last_failed_at: now - 40, buckets: failureBuckets(4)},
+                    {key: 'g2', exception_class: 'MailboxFull', message: 'The mailbox is full.', job: 'SendInvoice', queues: ['database:emails'], queues_complete: false, count: 5000, count_capped: true, last_failed_at: now - 1500, buckets: failureBuckets(9)},
+                    {key: 'g3', exception_class: 'RuntimeException', job: 'BuildReport', queues: [], queues_complete: false, count: null, last_failed_at: now - 3000},
+                ],
                 queueCards: [
                     {key: 'running', label: 'emails', row: queueRow},
                     {key: 'over', label: 'imports', row: {...queueRow, name: 'imports', oldest_age: 134, over_limit: true, over_limit_since: now - 74}},
@@ -519,6 +528,30 @@
             <top-classes :data="null" :loaded="true" error="HTTP 500" />
         </section>
 
+        <section class="g-section" data-gallery="group-row">
+            <h2 class="g-heading">GroupRow</h2>
+            <div class="g-label">full (Failure groups): head, selected, "≥ N", unknown "—"</div>
+            <div class="g-list">
+                <group-row head spark-label="Per minute" />
+                <group-row v-for="(group, index) in failureGroups" :key="group.key" :group="group" :now="now" :selected="index === 0" :spark="failureSpark">
+                    <template #check><span class="g-check"></span></template>
+                </group-row>
+            </div>
+            <div class="g-label">compact (Overview)</div>
+            <div class="g-list">
+                <group-row variant="compact" head />
+                <group-row v-for="(group, index) in failureGroups" :key="group.key" variant="compact" :group="group" :now="now" :attention="index === 0" :spark="failureSpark" />
+            </div>
+            <div class="g-label">compact, no columns (Queues): meta and action slots</div>
+            <div class="g-list g-list--inset">
+                <group-row v-for="(group, index) in failureGroups" :key="group.key" variant="compact" :columns="false" :group="group" :now="now"
+                           :attention="index === 0" :queues="index === 1 ? null : 'database:default'" :spark="failureSpark">
+                    <template v-if="index === 0" #meta><span class="g-chip">Deploy 09:12</span></template>
+                    <template #action><o-button variant="write" icon="retry">Retry…</o-button></template>
+                </group-row>
+            </div>
+        </section>
+
         <section class="g-section" data-gallery="queue-depth">
             <h2 class="g-heading">QueueDepthChart</h2>
             <div class="g-label">Three queues, one with a gap, one failed read, and queues not drawn</div>
@@ -787,6 +820,9 @@
     .g-chart { border: 1px solid var(--color-separator); border-radius: var(--radius-card); padding: 14px 16px 12px; max-width: 900px; }
     .g-spark { display: flex; flex-direction: column; gap: 6px; }
     .g-chip { align-items: center; background: var(--color-bg); border: 1px solid var(--color-separator); border-radius: 5px; color: var(--color-text-secondary); display: inline-flex; font-size: var(--text-caption); font-weight: 500; height: 20px; padding-inline: 7px; }
+    .g-list { border: 1px solid var(--color-separator); border-radius: var(--radius-card); display: flex; flex-direction: column; max-width: 900px; overflow: hidden; }
+    .g-list--inset { padding-inline: 16px; }
+    .g-check { border: 1px solid var(--color-separator); border-radius: 4px; box-sizing: border-box; display: inline-block; height: 16px; width: 16px; }
     .g-note { color: var(--color-text-secondary); font-size: var(--text-table); }
     .g-resnap { background: none; border: none; color: var(--color-accent); cursor: pointer; font-size: var(--text-caption); margin-bottom: 6px; padding: 0; }
     .g-frozen { font-weight: 600; margin-bottom: 6px; }
