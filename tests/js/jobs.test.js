@@ -24,6 +24,7 @@ import {
     markedText,
     operationCell,
     listOrder,
+    listStaleText,
     clearedFiltersQuery,
     mergeBarChange,
     mismatchAction,
@@ -719,4 +720,12 @@ test('jobsFirstRequests: the first page of the route\'s list, or nothing for a b
     assert.deepEqual(jobsFirstRequests({}), [{url: '/api/jobs', params: {status: 'pending', per_page: 50}}]);
     assert.deepEqual(jobsFirstRequests({status: 'stuck'}), [{url: '/api/jobs/stuck', params: {signal: 'reservation_expired', per_page: 50}}]);
     assert.deepEqual(jobsFirstRequests({from: 'yesterday'}), []);
+});
+
+// Rejects: the clock without its zone (the old Jobs line), and a throw or "null" for a list never read.
+test('listStaleText names the time of the rows with its zone', () => {
+    assert.equal(listStaleText(NOW, NOW + 60), 'The last refresh of this list failed. Showing rows from 09:32:07 UTC.');
+    assert.equal(listStaleText(String(NOW), NOW + 60), 'The last refresh of this list failed. Showing rows from 09:32:07 UTC.');
+    assert.equal(listStaleText(null, NOW), 'The last refresh of this list failed. Showing rows from —.');
+    assert.equal(listStaleText(NOW, NOW + 86400), 'The last refresh of this list failed. Showing rows from 2026-11-08 09:32:07 UTC.');
 });

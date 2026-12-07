@@ -13,7 +13,7 @@
     import {listSource} from '../../support/bulk.js';
     import {mergeQuery} from '../../support/filters.js';
     import {filterKey, filtersFromQuery, pageRows, queryProblem, searchLimitedText} from '../../support/lists.js';
-    import {formatClock, nowSeconds, timeZoneLabel} from '../../support/time.js';
+    import {nowSeconds, timeZoneLabel} from '../../support/time.js';
     import {codeText, unknownReasonLabel, unknownReasonText} from '../../support/wording.js';
     import {
         autoLoadApplies,
@@ -35,6 +35,7 @@
         listFailure,
         JOBS_PER_PAGE,
         listOrder,
+        listStaleText,
         markedText,
         mergeBarChange,
         mismatchAction,
@@ -596,13 +597,13 @@
                 }
             },
 
-            formatClock,
             attemptsText,
             availableText,
             compactLine,
             enforcedRuleText,
             jobLink,
             leaseCell,
+            listStaleText,
             markedText,
             operationCell,
             pagerShown,
@@ -728,7 +729,7 @@
             <confirm-sheet :open="leave.open" title="Leave this screen?" :message="leaveText" confirm-label="Leave"
                            tone="danger" :snapshot-key="leave.key" @confirm="confirmLeave" @cancel="cancelLeave" />
 
-            <stale-line v-if="stale && response" :text="`The last refresh of this list failed. Showing rows from ${formatClock(updatedAt)}.`" retry-label="Retry now"
+            <stale-line v-if="stale && response" :text="listStaleText(updatedAt)" retry-label="Retry now"
                         role="status" @retry="retryNow" />
 
             <empty-state v-if="failure && failure.kind === 'index_missing'" :title="failure.title">
