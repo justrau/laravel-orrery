@@ -12,7 +12,7 @@
 
 import {toSeconds} from './time.js';
 
-/** The part after the last backslash: "App\Jobs\Sync" → "Sync", or "—" (as failures.js shortName()). */
+/** The part after the last backslash: "App\Jobs\Sync" → "Sync", or "—" (failures.js re-exports it as shortName()). */
 export function groupShortName(name) {
     if (typeof name !== 'string' || name === '') return '—';
 
@@ -21,8 +21,8 @@ export function groupShortName(name) {
     return parts[parts.length - 1] || name;
 }
 
-/** "database:default" → "default" (as failures.js queueName()). */
-function queueName(scoped) {
+/** "database:default" → "default", or "—" (failures.js re-exports it as queueName()). */
+export function groupQueueName(scoped) {
     if (typeof scoped !== 'string') return '—';
 
     const index = scoped.indexOf(':');
@@ -57,7 +57,7 @@ export function groupQueuesText(group, name = entry => entry) {
 
 /** The queue names of a group without their connection: "emails, default", "emails and more". */
 export function groupQueueNames(group) {
-    return groupQueuesText(group, queueName);
+    return groupQueuesText(group, groupQueueName);
 }
 
 /** The count column: "1,200", "≥ 5,000" for a lower bound (groupCountAtLeast()), or "—" when unknown, never 0. */

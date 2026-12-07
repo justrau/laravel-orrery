@@ -12,12 +12,11 @@ import {queuePath} from '../../support/redirects.js';
 import {readStored, removeStored, writeStored} from '../../support/storage.js';
 import {slotStarts, slotValue} from '../../support/series.js';
 import {formatCount, formatDuration, formatHourMinuteZoned, formatLimit, formatTimeRangeZoned, relativeTime} from '../../support/time.js';
-import {groupCountAtLeast, groupQueuesText} from '../../support/group-row.js';
+import {groupCountAtLeast, groupQueueNames} from '../../support/group-row.js';
 import {
     groupSinceText,
     markerBefore,
     operationLabel,
-    queueName,
     shortName,
     stillFailedText,
 } from '../failed/failures.js';
@@ -61,11 +60,6 @@ export function groupNeedsAttention(group, now) {
     const last = num(group && group.last_failed_at);
 
     return last !== null && last >= now - ATTENTION_FAILURE_SECONDS;
-}
-
-/** The queue names of a group: "emails", "emails, default", or "emails and more" when the list is incomplete. */
-export function groupQueues(group) {
-    return groupQueuesText(group, queueName);
 }
 
 /** A failure group whose last failure is this recent is active (tier 2); older ones within the window fade (tier 4). */
@@ -162,7 +156,7 @@ export function attentionItems(workload, groupsData, markers, now) {
                 detail: [
                     typeof group.message === 'string' && group.message !== '' ? group.message : null,
                     shortName(group.job),
-                    groupQueues(group),
+                    groupQueueNames(group),
                     `last ${relativeTime(last, now)}`,
                 ].filter(Boolean).join(' · '),
                 marker,

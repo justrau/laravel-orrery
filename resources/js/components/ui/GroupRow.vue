@@ -19,9 +19,10 @@
      *   after it (the marker chip), the line "message · job · `queues`"
      *   (a null `queues` leaves the queue part out), sparkline, an `action`
      *   slot (the Retry button) and a chevron link to `to`.
-     * - `head` renders the column headings of a variant instead of a group
-     *   (`sparkLabel` names the sparkline column); the `check` slot holds
-     *   the "select all" control of the full table.
+     * - `head` renders the column headings instead of a group, for `full`
+     *   and for `compact` with columns only (`sparkLabel` names the
+     *   sparkline column); the `check` slot holds the "select all" control
+     *   of the full table.
      * - `attention` colours the dot (and, with columns, the count) red.
      * - `spark`: {from, to, bucketSeconds, retentionFrom, label, buckets?}
      *   (buckets default to the group's), or null for no sparkline.
@@ -69,6 +70,23 @@
             /** A compact row with columns (not the head) is a link. */
             link() {
                 return !this.full && this.columns && !this.head;
+            },
+
+            /** The Sparkline props of a row: the group's buckets unless `spark` gives its own. */
+            sparkProps() {
+                const spark = this.spark || {};
+
+                return {
+                    from: spark.from,
+                    to: spark.to,
+                    bucketSeconds: spark.bucketSeconds,
+                    buckets: spark.buckets || (this.group && this.group.buckets),
+                    valueKey: 'count',
+                    retentionFrom: spark.retentionFrom,
+                    width: 88,
+                    height: 22,
+                    label: spark.label,
+                };
             },
 
             rootClass() {
@@ -145,8 +163,7 @@
 
         <span v-if="!full" class="o-group-row__spark">
             <template v-if="head">{{ sparkLabel }}</template>
-            <sparkline v-else-if="spark" :from="spark.from" :to="spark.to" :bucket-seconds="spark.bucketSeconds" :buckets="spark.buckets || group.buckets"
-                       value-key="count" :retention-from="spark.retentionFrom" :width="88" :height="22" :label="spark.label" />
+            <sparkline v-else-if="spark" v-bind="sparkProps" />
         </span>
         <template v-if="head">
             <span class="o-group-row__count" :class="{'o-group-row__head-cell': full}">Count</span>
@@ -158,8 +175,7 @@
         </template>
         <span v-if="full" class="o-group-row__spark" :class="{'o-group-row__head-cell': head}">
             <template v-if="head">{{ sparkLabel }}</template>
-            <sparkline v-else-if="spark" :from="spark.from" :to="spark.to" :bucket-seconds="spark.bucketSeconds" :buckets="spark.buckets || group.buckets"
-                       value-key="count" :retention-from="spark.retentionFrom" :width="88" :height="22" :label="spark.label" />
+            <sparkline v-else-if="spark" v-bind="sparkProps" />
         </span>
 
         <slot v-if="list" name="action"></slot>

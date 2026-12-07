@@ -81,23 +81,8 @@ export function liveWindow(rangeSeconds, now) {
     return {from: to - rangeSeconds, to};
 }
 
-/** The part after the last backslash: "App\Jobs\Sync" → "Sync". */
-export function shortName(name) {
-    if (typeof name !== 'string' || name === '') return '—';
-
-    const parts = name.split('\\');
-
-    return parts[parts.length - 1] || name;
-}
-
-/** "database:default" → "default". */
-export function queueName(scoped) {
-    if (typeof scoped !== 'string') return '—';
-
-    const index = scoped.indexOf(':');
-
-    return index === -1 ? scoped : scoped.slice(index + 1);
-}
+/** "App\Jobs\Sync" → "Sync" and "database:default" → "default": the rules of support/group-row.js. */
+export {groupShortName as shortName, groupQueueName as queueName} from '../../support/group-row.js';
 
 /** The first line of a text (split on CRLF, LF or CR, as the group key does). */
 export function firstLine(text) {

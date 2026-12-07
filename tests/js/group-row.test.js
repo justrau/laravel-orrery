@@ -7,6 +7,7 @@ import {
     groupCountAtLeast,
     groupCountText,
     groupLineText,
+    groupQueueName,
     groupQueueNames,
     groupQueuesText,
     groupShortName,
@@ -86,4 +87,12 @@ test('groupQueueNames drops the connection from every queue', () => {
     assert.equal(groupQueueNames({queues: ['database:emails', 'other:emails', 'plain']}), 'emails, plain');
     assert.equal(groupQueueNames({queues: ['database:emails'], queues_complete: false}), 'emails and more');
     assert.equal(groupQueueNames(null), '—');
+});
+
+// Rejects: the connection kept, a cut at the last colon instead of the first, and "undefined" for a missing name.
+test('groupQueueName drops the connection before the first colon', () => {
+    assert.equal(groupQueueName('database:default'), 'default');
+    assert.equal(groupQueueName('database:emails:high'), 'emails:high');
+    assert.equal(groupQueueName('plain'), 'plain');
+    assert.equal(groupQueueName(null), '—');
 });
