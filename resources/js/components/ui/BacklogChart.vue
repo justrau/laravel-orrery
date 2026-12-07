@@ -18,12 +18,13 @@
      *
      * - `window` ({ from, to, retentionFrom }) and `buckets` ({ at, ready })
      *   from historyBuckets(); a window longer than two hours is drawn in
-     *   slots of several minutes, each at its peak (backlog.js
-     *   backlogSlots(), at most 120 slots);
+     *   slots of several minutes, each at its peak (support/backlog-chart.js
+     *   slotSecondsFor() and backlogSlots(), at most 120 slots);
      * - a slot without a known minute is unknown: the line breaks and a
      *   dotted baseline marks the gap, never a zero; a wide slot with some
      *   unknown minutes is shaded, and its value reads "at least"
-     *   (backlog.js backlogSegments(), backlogGaps(), partialSlots());
+     *   (support/backlog-chart.js backlogSegments(), backlogGaps(),
+     *   partialSlots());
      * - every time has its date when it is not of today's (the 6 h and 24 h
      *   views);
      * - `max` is the top of the y scale (the screen's shared or per-queue
