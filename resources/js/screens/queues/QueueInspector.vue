@@ -1,5 +1,6 @@
 <script>
     import Button from '../../components/ui/Button.vue';
+    import FactList from '../../components/ui/FactList.vue';
     import StatusChip from '../../components/ui/StatusChip.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import {workerState} from '../../shell/data.js';
@@ -39,7 +40,7 @@
      * frozen selection.
      */
     export default {
-        components: {BacklogChart, StatusChip, WaitGauge, 'o-button': Button},
+        components: {BacklogChart, FactList, StatusChip, WaitGauge, 'o-button': Button},
 
         props: {
             row: {type: Object, default: null},
@@ -109,6 +110,18 @@
                 return keptFor(this.retention, this.row);
             },
 
+            /** The kept-for rows as facts, each with its source (FactList). */
+            keptFacts() {
+                return (this.kept || []).map(entry => ({
+                    key: entry.key,
+                    label: entry.label,
+                    value: entry.text,
+                    source: entry.source,
+                    hint: entry.source,
+                    attrs: {'data-kept': entry.key},
+                }));
+            },
+
             keptNote() {
                 if (this.kept) return null;
                 if (this.retentionError) return 'The retention settings could not be read.';
@@ -125,6 +138,10 @@
 
             limit() {
                 return this.row.threshold > 0 ? formatLimit(this.row.threshold) : 'No limit';
+            },
+
+            limitFacts() {
+                return [{label: 'Wait limit', caption: 'Set in config/orrery.php · waits', value: this.limit, attrs: {'data-wait-limit-value': ''}}];
             },
 
             bars() {
@@ -252,13 +269,7 @@
                             :paused="gaugePaused" :now="now" data-big-gauge />
             </div>
 
-            <div class="o-qi__limit" data-wait-limit>
-                <div>
-                    <div class="o-qi__heading">Wait limit</div>
-                    <div class="o-qi__caption">Set in config/orrery.php · waits</div>
-                </div>
-                <div class="o-qi__heading" data-wait-limit-value>{{ limit }}</div>
-            </div>
+            <fact-list :facts="limitFacts" look="heading" tag="div" data-wait-limit />
 
             <div class="o-qi__links" data-jobs-links>
                 <o-button v-for="link in jobLinks" :key="link.key" variant="link" :to="link.to" :data-jobs-link="link.key">{{ link.label }}</o-button>
@@ -269,13 +280,7 @@
                     <div class="o-qi__heading">Kept for</div>
                     <div class="o-qi__caption">orrery.trim</div>
                 </div>
-                <div v-if="kept" class="o-qi__kept">
-                    <div v-for="entry in kept" :key="entry.key" class="o-qi__kept-row" :data-kept="entry.key" :title="entry.source">
-                        <span class="o-qi__kept-label">{{ entry.label }}</span>
-                        <span class="o-qi__kept-value">{{ entry.text }}</span>
-                        <span class="o-qi__kept-source">{{ entry.source }}</span>
-                    </div>
-                </div>
+                <fact-list v-if="kept" :facts="keptFacts" look="compact" tag="div" />
                 <div v-else class="o-qi__muted" data-kept-unknown>{{ keptNote }}</div>
             </section>
 
@@ -406,42 +411,6 @@
         gap: 4px 16px;
     }
 
-    .o-qi__kept {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-
-    .o-qi__kept-row {
-        align-items: baseline;
-        display: flex;
-        font-size: var(--text-table);
-        gap: 8px;
-        line-height: 18px;
-    }
-
-    .o-qi__kept-label {
-        color: var(--color-text-secondary);
-        flex-shrink: 0;
-        width: 84px;
-    }
-
-    .o-qi__kept-value {
-        color: var(--color-text);
-        flex-shrink: 0;
-        font-variant-numeric: tabular-nums;
-        font-weight: var(--font-weight-medium);
-    }
-
-    .o-qi__kept-source {
-        color: var(--color-text-tertiary);
-        font-size: var(--text-caption);
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
     /* The hint is prose with an occasional command, so it keeps the body font. */
     .o-qi__hint {
         color: var(--color-text-secondary);
@@ -460,15 +429,6 @@
     .o-qi__gauge {
         display: flex;
         justify-content: center;
-    }
-
-    .o-qi__limit {
-        align-items: flex-start;
-        border-top: 1px solid var(--color-separator);
-        display: flex;
-        gap: 12px;
-        justify-content: space-between;
-        padding-top: 10px;
     }
 
     .o-qi__heading {
