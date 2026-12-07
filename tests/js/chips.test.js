@@ -3,7 +3,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
-import {chipTone, jobStatusChip, queueStateChip} from '../../resources/js/support/chips.js';
+import {chipTone, inspectorStateChip, jobStatusChip, queueStateChip} from '../../resources/js/support/chips.js';
 
 // Rejects: an unknown or missing tone passed through as a class (no colour, or a state colour it never had).
 test('chipTone keeps a known tone and makes every other one neutral', () => {
@@ -65,4 +65,17 @@ test('queueStateChip and jobStatusChip read only their own table entries', () =>
     assert.deepEqual(queueStateChip({key: 'constructor', label: 'Odd'}), {tone: 'neutral', label: 'Odd', dot: false, icon: null, plain: false});
     assert.deepEqual(jobStatusChip('constructor'), {label: 'constructor', tone: 'neutral'});
     assert.deepEqual(jobStatusChip('toString', true), {label: 'toString', tone: 'neutral'});
+});
+
+// Rejects: an unknown or idle queue in a state colour, Running without its fill, and a missing state read as running.
+test('inspectorStateChip gives the queue inspector state its tone', () => {
+    assert.deepEqual(inspectorStateChip({kind: 'running', label: 'Running'}), {tone: 'success', label: 'Running', filled: true});
+    assert.deepEqual(inspectorStateChip({kind: 'over', label: 'Over limit'}), {tone: 'warning', label: 'Over limit', filled: false});
+    assert.deepEqual(inspectorStateChip({kind: 'quiet', label: 'Workers quiet'}), {tone: 'warning', label: 'Workers quiet', filled: false});
+    assert.deepEqual(inspectorStateChip({kind: 'paused', label: 'Paused (queue)'}), {tone: 'neutral', label: 'Paused (queue)', filled: false});
+    assert.deepEqual(inspectorStateChip({kind: 'idle', label: 'No workers'}), {tone: 'neutral', label: 'No workers', filled: false});
+    assert.deepEqual(inspectorStateChip({kind: 'unknown', label: 'Workers unknown'}), {tone: 'neutral', label: 'Workers unknown', filled: false});
+    assert.deepEqual(inspectorStateChip({kind: 'constructor', label: 'Odd'}), {tone: 'neutral', label: 'Odd', filled: false});
+    assert.deepEqual(inspectorStateChip({kind: 'running', label: ''}), {tone: 'neutral', label: 'Unknown', filled: false});
+    assert.deepEqual(inspectorStateChip(null), {tone: 'neutral', label: 'Unknown', filled: false});
 });

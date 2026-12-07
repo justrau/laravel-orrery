@@ -1,4 +1,5 @@
 <script>
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {heartbeatAge, workerState, workerStateNote} from '../../shell/data.js';
     import {live, setToolbar} from '../../shell/store';
@@ -19,7 +20,7 @@
      * with no global alert on every poll.
      */
     export default {
-        components: {InspectorLayout},
+        components: {EmptyState, InspectorLayout},
 
         data() {
             return {
@@ -127,13 +128,12 @@
 
         <div v-if="!ready && !error" class="o-muted" data-loading>Loading…</div>
 
-        <div v-else-if="ready && !workers.length" class="o-empty">
-            <div class="o-empty__title">No live workers</div>
-            <div class="o-empty__text">
+        <empty-state v-else-if="ready && !workers.length" class="o-workers-empty" title="No live workers" variant="dashed">
+            <template #text>
                 No worker heartbeat in the last 60 seconds, and no live lease. Start one with
                 <code>php artisan queue:work</code>, or <code>queue:listen</code> for development.
-            </div>
-        </div>
+            </template>
+        </empty-state>
 
         <div v-else-if="ready" class="o-table" role="table" aria-label="Live workers">
             <div class="o-table__head" role="row">
@@ -248,30 +248,7 @@
         font-size: var(--text-caption);
     }
 
-    .o-empty {
-        border: 1px dashed var(--color-separator);
-        border-radius: var(--radius-card);
-        display: flex;
-        flex-direction: column;
-        font-family: var(--font-sans);
-        gap: 4px;
-        padding: 20px;
-    }
-
-    .o-empty__title {
-        color: var(--color-text);
-        font-size: var(--text-body);
-        font-weight: var(--font-weight-semibold);
-        line-height: 20px;
-    }
-
-    .o-empty__text {
-        color: var(--color-text-secondary);
-        font-size: var(--text-table);
-        line-height: 18px;
-    }
-
-    .o-empty code {
+    .o-workers-empty code {
         font-family: var(--font-mono);
         font-size: var(--text-caption);
     }

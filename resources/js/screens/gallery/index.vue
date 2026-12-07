@@ -1,23 +1,33 @@
 <script>
+    import BacklogChart from '../../components/ui/BacklogChart.vue';
     import BarChart from '../../components/ui/BarChart.vue';
     import BulkRun from '../../components/ui/BulkRun.vue';
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
+    import MiniGauge from '../../components/ui/MiniGauge.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import PayloadTree from '../../components/ui/PayloadTree.vue';
+    import QueueCard from '../../components/ui/QueueCard.vue';
+    import QueueDepthChart from '../../components/ui/QueueDepthChart.vue';
+    import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
+    import StaleLine from '../../components/ui/StaleLine.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
     import StatusChip from '../../components/ui/StatusChip.vue';
+    import Tabs from '../../components/ui/Tabs.vue';
     import TopClasses from '../../components/ui/TopClasses.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
     import {setToolbar} from '../../shell/store';
     import {findDip, findPeak} from '../../support/series';
-    import {jobStatusChip, queueStateChip} from '../../support/chips.js';
+    import {inspectorStateChip, jobStatusChip, queueStateChip} from '../../support/chips.js';
     import {filtersFromQuery, pageRows} from '../../support/lists.js';
     import {formatCount, formatHourMinute, nowSeconds} from '../../support/time';
+    import {depthHistory} from '../../support/queue-depth.js';
 
     /** The rows of the sample list of the pager: ids 1–137, the newest first. */
     const SAMPLE_ROWS = 137;
@@ -117,7 +127,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, StatusChip, ToolbarControls, TopClasses, WaitGauge},
+        components: {BacklogChart, BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, MiniGauge, Notice, PayloadTree, QueueCard, QueueDepthChart, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, Tabs, ToolbarControls, TopClasses, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -125,8 +135,28 @@
             const to = now;
             const from = Math.floor(to / 60) * 60 - 59 * 60;
 
+            const queueRow = {
+                name: 'emails', connection: 'database', connections: ['database'], length: 12, wait: 40, processes: 2, quiet_processes: 0,
+                unknown_state_processes: 0, split_queues: null, oldest_age: 40, threshold: 60, over_limit: false, running: 1,
+                in_per_min: 3, out_per_min: 3, rates_from: now - 300, rates_to: now, pauses: [], paused_unknown: false,
+                queue_cause_unknown: false, native_unknown: false, native_hint: null, backlog_unknown: false, instrumented: true,
+                over_limit_since: null, over_limit_since_censored: false,
+            };
+
             return {
                 now,
+                queueCards: [
+                    {key: 'running', label: 'emails', row: queueRow},
+                    {key: 'over', label: 'imports', row: {...queueRow, name: 'imports', oldest_age: 134, over_limit: true, over_limit_since: now - 74}},
+                    {key: 'idle', label: 'reports', row: {...queueRow, name: 'reports', length: 0, oldest_age: null, processes: 0, running: 0}},
+                    {key: 'unknown', label: 'webhooks', row: {...queueRow, name: 'webhooks', backlog_unknown: true, length: null, oldest_age: null}},
+                ],
+                backlogWindow: {from, to, retentionFrom: from},
+                backlogBuckets: Array.from({length: 60}, (_, index) => ({at: from + index * 60, ready: index >= 20 && index < 24 ? null : Math.round(8 + 6 * Math.sin(index / 6))})),
+                payload: {
+                    job: 'App\\Jobs\\SendInvoice',
+                    data: {invoice: 1042, customer: {id: 77, email: '[redacted]'}, lines: [{sku: 'A-1', quantity: 2}, {sku: 'B-7', quantity: 1}], notify: true, note: null},
+                },
                 statTiles: [
                     {key: 'total', label: 'Total', value: 12480},
                     {key: 'processed', label: 'Processed', value: 12016},
@@ -139,6 +169,19 @@
                     {key: 'pending', label: 'Pending', value: 128},
                     {key: 'failed', label: 'Failed', value: 23, unknown: true},
                 ],
+                tabsCycles: [
+                    {key: 'c1', label: 'Cycle 1', tone: 'danger'},
+                    {key: 'c2', label: 'Cycle 2', tone: 'danger'},
+                    {key: 'c3', label: 'Cycle 3 · current', tone: 'accent'},
+                ],
+                tabsCycle: 'c3',
+                tabsSignals: [
+                    {key: 'reservation_expired', label: 'Reservation expired', count: '12'},
+                    {key: 'outcome_not_observed', label: 'Outcome not observed', count: null},
+                    {key: 'repeated_releases', label: 'Repeated releases', count: null},
+                ],
+                tabsSignal: 'reservation_expired',
+                tabsViews: [{key: 'groups', label: 'Groups'}, {key: 'jobs', label: 'Jobs', to: '/jobs?status=failed'}],
                 topClasses: {
                     classes: [
                         {name: 'App\\Jobs\\SendInvoice', completed: 1204, failed: 27, pushed: 1231, runtimeAvgMs: 340, complete: true},
@@ -162,7 +205,24 @@
                     {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
                     {key: 'failed', label: 'Failed', value: 1000, atLeast: true, tone: 'danger'},
                 ],
+                segmentRanges: [{key: '1h', label: '1 h'}, {key: '24h', label: '24 h'}, {key: '7d', label: '7 d'}],
+                segmentRange: '24h',
+                segmentWindows: [{key: 15, label: '15 min'}, {key: 60, label: '60 min'}],
+                segmentWindow: 60,
                 jobChips: ['pending', 'reserved', 'completed', 'failed', 'retrying', 'unknown', null].map(status => ({key: String(status), ...jobStatusChip(status)})),
+                inspectorChips: [
+                    {kind: 'running', label: 'Running'},
+                    {kind: 'quiet', label: 'Workers quiet'},
+                    {kind: 'over', label: 'Over limit'},
+                    {kind: 'paused', label: 'Paused (queue)'},
+                    {kind: 'idle', label: 'No workers'},
+                    {kind: 'unknown', label: 'Workers unknown'},
+                ].map(state => ({key: state.kind, ...inspectorStateChip(state)})),
+                livenessChips: [
+                    {key: 'live', tone: 'success', label: 'live'},
+                    {key: 'silent', tone: 'warning', label: 'silent since 09:14:02'},
+                    {key: 'unknown', tone: 'unknown', label: 'liveness unknown'},
+                ],
                 queueChips: [
                     {key: 'running', label: 'Running'},
                     {key: 'quiet', label: 'Workers quiet'},
@@ -204,6 +264,25 @@
         },
 
         computed: {
+            /** Three queues for QueueDepthChart: a steady one, one with a gap, and one whose read failed. */
+            depthSeries() {
+                const to = Math.floor(nowSeconds() / 60) * 60 + 30;
+                // As the API sends it: from the minute of `to` less 59 minutes.
+                const first = to - 30 - 59 * 60;
+                const history = value => depthHistory({
+                    from: first,
+                    to,
+                    retention_from: null,
+                    buckets: Array.from({length: 60}, (unused, index) => ({at: first + index * 60, ready: value(index)})),
+                });
+
+                return [
+                    {key: 'database:emails', label: 'emails', history: history(index => 20 + Math.round(12 * Math.sin(index / 6))), error: null},
+                    {key: 'database:reports', label: 'reports', history: history(index => (index > 25 && index < 33 ? null : Math.max(0, 48 - index))), error: null},
+                    {key: 'database:default', label: 'default', history: null, error: 'HTTP 500'},
+                ];
+            },
+
             listFilters() {
                 return filtersFromQuery(this.$route.query);
             },
@@ -371,6 +450,16 @@
             </div>
         </template>
 
+        <section class="g-section" data-gallery="tabs">
+            <h2 class="g-heading">Tabs</h2>
+            <div class="g-label">Tabs with a status dot (a tablist)</div>
+            <div class="g-row"><tabs :items="tabsCycles" :model-value="tabsCycle" label="Cycles" scroll @update:model-value="tabsCycle = $event" /></div>
+            <div class="g-label">A pressed switch with a count (a filter)</div>
+            <div class="g-row"><tabs :items="tabsSignals" :model-value="tabsSignal" label="Stuck signal" kind="pressed" @update:model-value="tabsSignal = $event" /></div>
+            <div class="g-label">View links: the current view and a link</div>
+            <div class="g-row"><tabs :items="tabsViews" model-value="groups" label="View" /></div>
+        </section>
+
         <section class="g-section" data-gallery="stat-tiles">
             <h2 class="g-heading">StatTiles</h2>
             <div class="g-label">Counts, one in danger</div>
@@ -393,6 +482,84 @@
             <top-classes :data="null" :loaded="true" error="HTTP 500" />
         </section>
 
+        <section class="g-section" data-gallery="queue-depth">
+            <h2 class="g-heading">QueueDepthChart</h2>
+            <div class="g-label">Three queues, one with a gap, one failed read, and queues not drawn</div>
+            <div class="g-card g-card--wide"><queue-depth-chart :series="depthSeries" :more="3" /></div>
+        </section>
+
+        <section class="g-section" data-gallery="queue-card">
+            <h2 class="g-heading">QueueCard</h2>
+            <div class="g-row">
+                <div v-for="card in queueCards" :key="card.key" class="g-fixed"><queue-card :row="card.row" :label="card.label" :now="now" /></div>
+            </div>
+        </section>
+
+        <section class="g-section" data-gallery="mini-gauge">
+            <h2 class="g-heading">MiniGauge</h2>
+            <div class="g-row g-row--center">
+                <mini-gauge :oldest-age="12" :threshold="60" />
+                <mini-gauge :oldest-age="134" :threshold="60" :over-limit="true" />
+                <mini-gauge :oldest-age="45" :threshold="0" />
+                <mini-gauge :oldest-age="0" :threshold="60" :paused="true" />
+                <mini-gauge :oldest-age="null" :threshold="60" />
+            </div>
+        </section>
+
+        <section class="g-section" data-gallery="backlog-chart">
+            <h2 class="g-heading">BacklogChart</h2>
+            <div class="g-label">The past hour; four unknown minutes break the line</div>
+            <backlog-chart :window="backlogWindow" :buckets="backlogBuckets" :max="20" :markers="[{at: from + 40 * 60, kind: 'deploy', label: 'v2'}]" />
+        </section>
+
+        <section class="g-section" data-gallery="payload-tree">
+            <h2 class="g-heading">PayloadTree</h2>
+            <payload-tree :value="payload" />
+        </section>
+
+        <section class="g-section" data-gallery="empty-state">
+            <h2 class="g-heading">EmptyState</h2>
+            <div class="g-label">Card: empty after a complete read, and a failed read with Try again</div>
+            <div class="g-row">
+                <empty-state title="No failed jobs" text="Nothing failed in the kept history." icon="ok" />
+                <empty-state title="The jobs could not be loaded" text="The server did not answer." icon="error" role="alert">
+                    <o-button variant="write">Try again</o-button>
+                </empty-state>
+            </div>
+            <div class="g-label">Plain (inside a pane), dashed, and inline in a list section</div>
+            <div class="g-row">
+                <empty-state title="Choose a batch" text="Its counts, options and members show here." variant="plain" />
+                <empty-state title="No live workers" variant="dashed">
+                    <template #text>Start one with php artisan queue:work.</template>
+                </empty-state>
+                <empty-state title="The jobs of this tag could not be loaded" text="The server did not answer." variant="inline" role="alert">
+                    <o-button size="sm">Try again</o-button>
+                </empty-state>
+            </div>
+        </section>
+
+        <section class="g-section" data-gallery="stale-line">
+            <h2 class="g-heading">StaleLine</h2>
+            <div class="g-label">Box with Retry now, compact, and text only</div>
+            <stale-line text="The last refresh of this list failed. Showing rows from 09:41:07." retry-label="Retry now" />
+            <stale-line text="Stale: the last refresh failed. Showing batches from 09:41:07 UTC." variant="compact" />
+            <stale-line text="Stale: the last read failed; showing the data from before." variant="text" />
+        </section>
+
+        <section class="g-section" data-gallery="segmented">
+            <h2 class="g-heading">Segmented</h2>
+            <div class="g-label">A range (md) and a window with number keys</div>
+            <div class="g-row g-row--center">
+                <segmented v-model="segmentRange" :options="segmentRanges" label="Range" />
+                <segmented v-model="segmentWindow" :options="segmentWindows" label="Window" />
+            </div>
+            <div class="g-label">Small, for a section head; a value that matches no option presses none</div>
+            <div class="g-row g-row--center">
+                <segmented v-model="segmentRange" :options="segmentRanges" label="Range" size="sm" />
+                <segmented model-value="all" :options="segmentRanges" label="Range" size="sm" />
+            </div>
+        </section>
+
         <section class="g-section" data-gallery="status-chip">
             <h2 class="g-heading">StatusChip</h2>
             <div class="g-label">Job statuses (md, with a dot)</div>
@@ -408,6 +575,14 @@
             <div class="g-label">Queue states (compact; unknown is never running)</div>
             <div class="g-row g-row--center">
                 <status-chip v-for="chip in queueChips" :key="chip.key" v-bind="chip" size="compact" />
+            </div>
+            <div class="g-label">Queue inspector states (compact; Running filled)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in inspectorChips" :key="chip.key" :tone="chip.tone" :label="chip.label" :filled="chip.filled" size="compact" />
+            </div>
+            <div class="g-label">Worker liveness on the Job detail (compact, with a dot)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in livenessChips" :key="chip.key" :tone="chip.tone" :label="chip.label" dot size="compact" />
             </div>
             <div class="g-label">Sidebar counts</div>
             <div class="g-row g-row--center">
@@ -565,8 +740,10 @@
     .g-section { display: flex; flex-direction: column; gap: 12px; font-family: var(--font-sans); }
     .g-heading { color: var(--color-text); font-size: var(--text-section); font-weight: 600; letter-spacing: -0.01em; line-height: 22px; margin: 0; }
     .g-row { display: flex; flex-wrap: wrap; gap: 16px; }
+    .g-fixed { width: 300px; }
     .g-row--center { align-items: center; }
     .g-card { border: 1px solid var(--color-separator); border-radius: var(--radius-card); display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 16px; }
+    .g-card--wide { align-items: stretch; max-width: 720px; }
     .g-card--over { border-color: color-mix(in srgb, var(--color-warning) 65%, transparent); box-shadow: color-mix(in srgb, var(--color-warning) 12%, transparent) 0 0 0 3px; }
     .g-card--paused { background-color: var(--color-subtle); }
     .g-label { align-self: flex-start; color: var(--color-text-secondary); font-size: var(--text-caption); line-height: 16px; }
