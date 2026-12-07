@@ -6,6 +6,7 @@ namespace Justrau\Orrery\Tests\Feature\Schema;
 
 use Illuminate\Database\Schema\Builder;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\ServiceProvider;
 use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Tests\Support\FreshSchema;
@@ -112,6 +113,18 @@ final class SchemaUpgradePathTest extends TestCase
             } catch (RuntimeException $error) {
                 self::assertStringContainsString('orrery:resolve --all', $error->getMessage());
                 self::assertStringContainsString('migrate:refresh --path=', $error->getMessage());
+            }
+
+            // With orrery.load_migrations false the refusal gives the --path steps.
+            $this->app['config']->set('orrery.load_migrations', false);
+
+            try {
+                PackageSchema::drop($schema);
+                self::fail('drop() dropped the tables of an open operation.');
+            } catch (RuntimeException $error) {
+                self::assertStringEndsWith('. '.PackageSchema::UPGRADE_STEPS_UNLOADED, $error->getMessage());
+            } finally {
+                $this->app['config']->set('orrery.load_migrations', true);
             }
 
             self::assertTrue($schema->hasTable('orrery_operations'), 'The refused drop changed nothing.');
@@ -224,10 +237,23 @@ final class SchemaUpgradePathTest extends TestCase
     public function test_every_command_and_option_of_the_upgrade_steps_exists(): void
     {
         $commands = Artisan::all();
+        $tags = ServiceProvider::publishableGroups();
+        $checked = [];
 
         foreach ([PackageSchema::UPGRADE_STEPS, PackageSchema::UPGRADE_STEPS_UNLOADED, PackageSchema::INSTALL_HINT, PackageSchema::INSTALL_HINT_UNLOADED, PackageSchema::PUBLISH_MIGRATE_HINT] as $steps) {
+            // An option value holds no space, so the options after it (--realpath after --path=...) are checked too.
             preg_match_all('/php artisan ([a-z][a-z:-]*)((?: --[a-z-]+(?:=\S+)?)*)/', $steps, $matches, PREG_SET_ORDER);
             self::assertGreaterThanOrEqual(1, count($matches), $steps);
+            preg_match_all('/--tag=([a-z-]+)/', $steps, $named);
+
+            foreach ($named[1] as $tag) {
+                self::assertContains($tag, $tags, "The steps name the publish tag {$tag}, which the package does not register.");
+            }
+
+            foreach ($matches as [, $name, $options]) {
+                preg_match_all('/--([a-z-]+)/', $options, $optionNames);
+                $checked[] = $name.' '.implode(' ', $optionNames[1]);
+            }
 
             foreach ($matches as [, $name, $options]) {
                 self::assertArrayHasKey($name, $commands, "The steps name the unknown command {$name}.");
@@ -239,6 +265,8 @@ final class SchemaUpgradePathTest extends TestCase
             }
         }
 
+        self::assertContains('migrate:refresh path realpath', $checked);
+        self::assertContains('migrate:refresh database path realpath', $checked);
         self::assertGreaterThanOrEqual(4, preg_match_all('/php artisan /', PackageSchema::UPGRADE_STEPS));
         self::assertGreaterThanOrEqual(4, preg_match_all('/php artisan /', PackageSchema::UPGRADE_STEPS_UNLOADED));
     }

@@ -142,6 +142,12 @@ final class UpgradeToTest extends TestCase
                 .'Run php artisan migrate:refresh --path=database/migrations/2026_09_23_000000_create_orrery_tables.php --realpath to create them on this connection.');
             self::assertFalse(PackageSchema::hasPackageTables($mirror), 'The refusal created nothing.');
             self::assertFalse($ran);
+
+            $this->app['config']->set('orrery.load_migrations', false);
+            $this->assertRefused($next, "The Orrery mirror connection {$mirror->getName()} holds no Orrery tables, so this migration has nothing to upgrade: "
+                .'the package migration ran on another database before orrery.database changed. '
+                .'Run php artisan migrate:refresh --database=<ORRERY_CONNECTION> --path=<main-migration-path> --realpath to create them on this connection.');
+            $this->app['config']->set('orrery.load_migrations', true);
         } finally {
             PackageSchema::create($mirror->getSchemaBuilder());
             PackageSchema::mark($mirror);

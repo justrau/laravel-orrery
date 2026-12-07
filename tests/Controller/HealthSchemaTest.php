@@ -172,7 +172,12 @@ final class HealthSchemaTest extends ControllerTest
             $this->app['config']->set('orrery.load_migrations', false);
             self::assertSame(PackageSchema::UPGRADE_HINT_UNLOADED, $this->schema()['hint']);
             self::assertStringContainsString(PackageSchema::UPGRADE_STEPS_UNLOADED, PackageSchema::UPGRADE_HINT_UNLOADED);
-            self::assertDoesNotMatchRegularExpression('/php artisan migrate(?!:)/', PackageSchema::UPGRADE_STEPS_UNLOADED, 'No plain migrate step.');
+            self::assertSame(1, preg_match_all('/php artisan migrate(?!:)/', PackageSchema::UPGRADE_STEPS_UNLOADED), 'Only the fence migrations run with a plain migrate.');
+            self::assertStringContainsString('run the fence migrations it writes with php artisan migrate', PackageSchema::UPGRADE_STEPS_UNLOADED);
+            foreach ([PackageSchema::UPGRADE_STEPS_UNLOADED, PackageSchema::INSTALL_HINT_UNLOADED, PackageSchema::PUBLISH_MIGRATE_HINT] as $unloaded) {
+                self::assertStringContainsString("out of your tenants' migration path", $unloaded);
+                self::assertStringContainsString('ORRERY_CONNECTION (your default connection when it is empty)', $unloaded);
+            }
             self::assertMatchesRegularExpression('/php artisan migrate(?!:)/', PackageSchema::UPGRADE_STEPS);
             self::assertStringContainsString('--path', PackageSchema::UPGRADE_STEPS_UNLOADED);
             self::assertStringContainsString('ORRERY_CONNECTION', PackageSchema::UPGRADE_STEPS_UNLOADED);

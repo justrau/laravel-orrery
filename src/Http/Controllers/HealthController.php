@@ -189,7 +189,7 @@ use Throwable;
  *   schema version (the marker orrery_schema) against PackageSchema::VERSION,
  *   read on each request: `{installed, expected, hint}` (Database\Schema\
  *   SchemaStatus has the rule). On a server mirror `installed` is null when
- *   the marker is missing; `hint` is PackageSchema::UPGRADE_HINT (the
+ *   the marker is missing; `hint` is PackageSchema::upgradeHint() (the
  *   pre-v0.1 path) for a missing marker with package tables or a marker
  *   below BASELINE, INSTALL_HINT without any package table, migrateHint()
  *   for a marker from BASELINE up to below VERSION, the downgrade hint for a
