@@ -332,9 +332,10 @@ test('pollReads gates the 10 s poll', () => {
 
 // Rejects: a stale banner without the zone label (a bare clock), and one with an unknown time shown as a time.
 test('staleText names the time with its zone', () => {
-    assert.equal(staleText('batches', CREATED), 'Stale: the last refresh failed. Showing batches from 09:00:04 UTC.');
-    assert.equal(staleText('batch', CREATED), 'Stale: the last refresh failed. Showing this batch as of 09:00:04 UTC.');
+    assert.equal(staleText('batches', CREATED, CREATED + 60), 'Stale: the last refresh failed. Showing batches from 09:00:04 UTC.');
+    assert.equal(staleText('batch', CREATED, CREATED + 60), 'Stale: the last refresh failed. Showing this batch as of 09:00:04 UTC.');
     assert.equal(staleText('batch', null), 'Stale: the last refresh failed. Showing this batch as of —.');
+    assert.equal(staleText('batches', CREATED, CREATED + 86400), 'Stale: the last refresh failed. Showing batches from 2026-11-08 09:00:04 UTC.');
 });
 
 // Rejects: "—:emails" for an unknown connection, an unknown failed count shown as 0, and "allows failures" for a batch that does not allow them.

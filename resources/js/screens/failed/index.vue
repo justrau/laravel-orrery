@@ -5,6 +5,7 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import Tabs from '../../components/ui/Tabs.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
@@ -13,6 +14,7 @@
     import {formatDayMinute, formatLocal, nowSeconds, relativeTime, toSeconds} from '../../support/time';
     import {codeText} from '../../support/wording.js';
     import GroupInspector from './GroupInspector.vue';
+    import {markerName} from '../../support/markers.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
         LATEST_ROWS,
@@ -32,7 +34,6 @@
         groupQueuesText,
         groupsSource,
         liveWindow,
-        markerName,
         latestSubtitle,
         peakOf,
         peakText,
@@ -100,6 +101,7 @@
             GroupInspector,
             InspectorLayout,
             Notice,
+            Segmented,
             Sparkline,
             Tabs,
             'o-button': Button,
@@ -755,11 +757,7 @@
                 </select>
             </label>
 
-            <div class="o-segmented" role="group" aria-label="Range">
-                <button v-for="entry in ranges" :key="entry.key" type="button" class="o-segmented__item"
-                        :class="{'o-segmented__item--active': entry.key === range}" :aria-pressed="entry.key === range ? 'true' : 'false'"
-                        :data-range="entry.key" @click="setRange(entry.key)">{{ entry.label }}</button>
-            </div>
+            <segmented :options="ranges" :model-value="range" label="Range" data-key="range" @update:model-value="setRange" />
 
             <div class="o-failed__spacer"></div>
 
@@ -992,39 +990,6 @@
         line-height: 18px;
         outline: none;
         padding: 0 2px;
-    }
-
-    .o-segmented {
-        align-items: center;
-        background-color: var(--color-separator);
-        border-radius: 7px;
-        display: flex;
-        padding: 2px;
-    }
-
-    .o-segmented__item {
-        background: none;
-        border: none;
-        border-radius: 5px;
-        color: var(--color-text);
-        cursor: pointer;
-        font-family: var(--font-sans);
-        font-size: var(--text-table);
-        line-height: 18px;
-        padding: 3px 11px;
-        text-decoration: none;
-    }
-
-    .o-segmented__item:hover {
-        color: var(--color-text);
-        text-decoration: none;
-    }
-
-    .o-segmented__item--active {
-        background-color: var(--color-bg);
-        box-shadow: var(--shadow-raised);
-        cursor: default;
-        font-weight: var(--font-weight-semibold);
     }
 
     .o-card {
