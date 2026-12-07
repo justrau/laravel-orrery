@@ -74,7 +74,8 @@ return [
     // unknown. Set false when the application switches a file to EXCLUSIVE
     // locking at runtime. The package never writes to such a file
     // automatically (only an operator's retry, forget, bulk run, clear,
-    // resolve, delete of a waiting job, run now or batch cancel).
+    // resolve, delete of a waiting job, run now, batch cancel, or a queue
+    // pause or continue, which writes Laravel's pause flag to the cache).
     'sqlite_automatic_access' => env('ORRERY_SQLITE_AUTOMATIC_ACCESS', true),
 
     // The watcher: a dependency error of the session of the

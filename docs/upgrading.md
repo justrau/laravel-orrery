@@ -24,7 +24,7 @@
 3. Run exactly `php artisan migrate:refresh --path=database/migrations/2026_09_23_000000_create_orrery_tables.php --realpath`. Never a plain `migrate:rollback`, `--step` or `migrate:reset`: they roll back your application's migrations too. If it reports "Nothing to rollback", drop the remaining `orrery_*` tables, then run `php artisan migrate`.
 4. Run `php artisan orrery:install --fence`, then `php artisan migrate`, then `php artisan orrery:install --indexes`.
 
-On SQLite, stop the workers and delete every sibling file made by a build before 0.1.0, with its `-wal` and `-shm` files; the package rebuilds it. Delete it also when the package still opens it: it can lack a table of the release with the same schema version. The package refuses a sibling with a schema from before 0.1.0 or without a schema marker, and `/orrery/api/health` `schema` names the file and this step.
+On SQLite, stop the workers and delete every sibling file made by a build before 0.1.0, with its `-wal` and `-shm` files; the package rebuilds it. Delete it also when the package still opens it: it can lack a table of the release with the same schema version. The package refuses a sibling with a schema from before 0.1.0 or with package tables but no schema marker, and `/orrery/api/health` `schema` names the file and this step.
 
 ## Removing Orrery
 
