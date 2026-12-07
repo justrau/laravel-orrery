@@ -10,6 +10,7 @@ use Illuminate\Queue\TimeoutExceededException;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Justrau\Orrery\Connectors\DatabaseConnector;
+use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Http\Middleware\Authenticate;
 use Justrau\Orrery\Http\Middleware\RefuseWhileDisabled;
 use Justrau\Orrery\Observation\DatabaseDriverFilter;
@@ -292,12 +293,7 @@ class OrreryServiceProvider extends ServiceProvider
      */
     protected function registerMigrations(): void
     {
-        $load = $this->app->make('config')->get('orrery.load_migrations', true);
-        $load = is_string($load) ? trim($load) : $load;
-
-        // Only an explicit false turns the loading off: false, or a word of ORRERY_LOAD_MIGRATIONS
-        // such as "0", "false", "off" or "no". Null, a blank value and any other word keep it on.
-        if ($load === false || ($load !== '' && is_string($load) && filter_var($load, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE) === false)) {
+        if (! PackageSchema::loadsMigrations($this->app->make('config')->get('orrery.load_migrations', true))) {
             return;
         }
 

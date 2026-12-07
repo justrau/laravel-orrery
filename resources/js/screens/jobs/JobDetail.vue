@@ -2,9 +2,11 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import {BACKGROUND_HANDLES} from '../../shell/poll.js';
     import {requestLiveRefresh, setToolbar} from '../../shell/store.js';
     import {closedRunPanel, runPanelCaption, runPanelClosed, runPanelFailed, runPanelForRef, runPanelOpened, runPanelRead, runRecordBody} from '../../support/bulk.js';
+    import {jobStatusChip} from '../../support/chips.js';
     import {formatDayClock, formatLocal, nowSeconds} from '../../support/time.js';
     import {
         actionsFor,
@@ -43,14 +45,13 @@
         retriesBlock,
         retrySheet,
         runNowSheet,
-        statusChip,
         toolbarSubtitle,
         writeFailure,
         writeOutcome,
         writeRequest,
     } from './detail.js';
     import {enforcedRuleText, livenessText, signalText, signalsEmptyText} from './rules.js';
-    import PayloadTree from './PayloadTree.vue';
+    import PayloadTree from '../../components/ui/PayloadTree.vue';
 
     /** The detail polls every 10 s, as the shell does. */
     const POLL_SECONDS = 10;
@@ -86,7 +87,7 @@
      * The rules are in detail.js and rules.js; this file only draws them.
      */
     export default {
-        components: {'o-button': Button, ConfirmSheet, Notice, PayloadTree},
+        components: {'o-button': Button, ConfirmSheet, Notice, PayloadTree, StatusChip},
 
         props: {
             uuid: {type: String, default: null},
@@ -149,7 +150,7 @@
             },
 
             chip() {
-                return this.detail ? statusChip(this.detail.status, this.detail.silenced) : null;
+                return this.detail ? jobStatusChip(this.detail.status, this.detail.silenced) : null;
             },
 
             head() {
@@ -814,7 +815,7 @@
                     <!-- Header and facts -->
                     <section class="o-jd__header" aria-label="Job">
                         <div class="o-jd__headline">
-                            <span class="o-jd__chip" :class="`o-jd__chip--${chip.tone}`"><span class="o-jd__chip-dot"></span>{{ chip.label }}</span>
+                            <status-chip :tone="chip.tone" :label="chip.label" dot />
                             <h2 class="o-jd__title" :title="head.title">{{ head.title }}</h2>
                             <span class="o-jd__context">{{ head.context }}</span>
                         </div>
@@ -1403,7 +1404,6 @@
         min-width: 0;
     }
 
-    .o-jd__chip,
     .o-jd__liveness {
         align-items: center;
         border-radius: 10px;
@@ -1422,12 +1422,6 @@
         height: 7px;
         width: 7px;
     }
-
-    .o-jd__chip--danger { background-color: var(--color-danger-tint); color: var(--color-danger-text); }
-    .o-jd__chip--warning { background-color: var(--color-warning-tint); color: var(--color-warning-text); }
-    .o-jd__chip--success { background-color: var(--color-success-tint); color: var(--color-success-text); }
-    .o-jd__chip--accent { background-color: var(--color-accent-tint); color: var(--color-accent); }
-    .o-jd__chip--neutral { background-color: var(--color-sidebar); color: var(--color-text-secondary); }
 
     .o-jd__title {
         font-size: var(--text-title);

@@ -3,8 +3,11 @@
     import BulkRun from '../../components/ui/BulkRun.vue';
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import StaleLine from '../../components/ui/StaleLine.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import {bodyWith, objectBody} from '../../shell/data.js';
     import {setToolbar} from '../../shell/store';
     import {nowSeconds, timeZoneLabel} from '../../support/time.js';
@@ -84,7 +87,7 @@
      * - Escape in the detail closes it and returns the focus to its row.
      */
     export default {
-        components: {BulkRun, ConfirmSheet, Notice, 'o-button': Button, StatTiles},
+        components: {BulkRun, 'o-button': Button, ConfirmSheet, EmptyState, Notice, StaleLine, StatTiles, StatusChip},
 
         props: {
             batchId: {type: String, default: null},
@@ -545,16 +548,11 @@
                 </label>
             </div>
 
-            <div v-if="listStale && list" class="o-batches__stale" role="status">
-                <span class="o-batches__stale-dot" aria-hidden="true"></span>
-                <span class="o-batches__grow">{{ staleText('batches', listUpdatedAt) }}</span>
-            </div>
+            <stale-line v-if="listStale && list" class="o-batches__list-stale" :text="staleText('batches', listUpdatedAt)" variant="compact" role="status" />
 
-            <div v-if="listView.kind === 'failed'" class="o-batches__state" role="alert">
-                <div class="o-batches__state-title">{{ listFailure.title }}</div>
-                <div class="o-batches__muted">{{ listFailure.text }}</div>
+            <empty-state v-if="listView.kind === 'failed'" :title="listFailure.title" :text="listFailure.text" variant="plain" role="alert">
                 <o-button variant="write" @click="loadList()">Try again</o-button>
-            </div>
+            </empty-state>
 
             <div v-else-if="listView.kind === 'loading'" class="o-batches__rows" aria-busy="true" aria-label="Loading">
                 <div v-for="width in [180, 220, 150]" :key="width" class="o-batches__row o-batches__row--skeleton">
@@ -564,10 +562,7 @@
                 </div>
             </div>
 
-            <div v-else-if="listView.kind !== 'rows'" class="o-batches__state" :role="listView.kind === 'unknown' ? 'status' : null">
-                <div class="o-batches__state-title">{{ listView.title }}</div>
-                <div class="o-batches__muted o-batches__center">{{ listView.text }}</div>
-            </div>
+            <empty-state v-else-if="listView.kind !== 'rows'" :title="listView.title" :text="listView.text" variant="plain" :role="listView.kind === 'unknown' ? 'status' : null" />
 
             <template v-else>
                 <ul class="o-batches__rows" :class="{'o-batches__rows--stale': listStale}">
@@ -606,27 +601,16 @@
                 Batches
             </router-link>
 
-            <div v-if="batchId === null" class="o-batches__placeholder">
-                <div class="o-batches__state-title">Choose a batch</div>
-                <div class="o-batches__muted o-batches__center">Its counts, options and members show here.</div>
-            </div>
+            <empty-state v-if="batchId === null" title="Choose a batch" text="Its counts, options and members show here." variant="plain" />
 
-            <div v-else-if="detailFailure" class="o-batches__state" :role="detailFailure.gone ? 'status' : 'alert'">
-                <div class="o-batches__state-title">{{ detailFailure.title }}</div>
-                <div class="o-batches__muted o-batches__center">{{ detailFailure.text }}</div>
+            <empty-state v-else-if="detailFailure" :title="detailFailure.title" :text="detailFailure.text" variant="plain" :role="detailFailure.gone ? 'status' : 'alert'">
                 <o-button v-if="!detailFailure.gone" variant="write" @click="loadDetail()">Try again</o-button>
-            </div>
+            </empty-state>
 
-            <div v-else-if="detailUnknown" class="o-batches__state" role="status">
-                <div class="o-batches__state-title">{{ detailUnknown.title }}</div>
-                <div class="o-batches__muted o-batches__center">{{ detailUnknown.text }}</div>
+            <empty-state v-else-if="detailUnknown" :title="detailUnknown.title" :text="detailUnknown.text" variant="plain" role="status">
                 <!-- A later read that failed keeps the unknown answer: it says Stale, as a known batch does. -->
-                <div v-if="detailStale" class="o-batches__stale">
-                    <span class="o-batches__stale-dot" aria-hidden="true"></span>
-                    <span class="o-batches__grow">{{ staleText('batch', detailUpdatedAt) }}</span>
-                    <button type="button" class="o-batches__link" @click="loadDetail()">Retry now</button>
-                </div>
-            </div>
+                <stale-line v-if="detailStale" :text="staleText('batch', detailUpdatedAt)" variant="compact" retry-label="Retry now" @retry="loadDetail()" />
+            </empty-state>
 
             <div v-else-if="!batch" class="o-batches__detail-skeleton" aria-busy="true" aria-label="Loading">
                 <div class="o-batches__skeleton"></div>
@@ -638,9 +622,7 @@
                     <div class="o-batches__heading">
                         <div class="o-batches__title-line">
                             <h2 class="o-batches__title" :class="{'o-batches__unnamed': title.unnamed}" :title="title.text">{{ title.text }}</h2>
-                            <span class="o-batches__chip" :class="`o-batches__chip--${chip.tone}`">
-                                <span class="o-batches__chip-dot" aria-hidden="true"></span>{{ chip.label }}
-                            </span>
+                            <status-chip :tone="chip.tone" :label="chip.label" dot />
                         </div>
                         <div class="o-batches__meta">
                             <span class="o-batches__mono o-batches__id" :title="batch.id">{{ batch.id }}</span>
@@ -664,11 +646,7 @@
 
                 <p v-if="retry.readOnlyText" class="o-batches__muted o-batches__small" role="note">{{ retry.readOnlyText }}</p>
 
-                <div v-if="detailStale" class="o-batches__stale" role="status">
-                    <span class="o-batches__stale-dot" aria-hidden="true"></span>
-                    <span class="o-batches__grow">{{ staleText('batch', detailUpdatedAt) }}</span>
-                    <button type="button" class="o-batches__link" @click="loadDetail()">Retry now</button>
-                </div>
+                <stale-line v-if="detailStale" :text="staleText('batch', detailUpdatedAt)" variant="compact" retry-label="Retry now" role="status" @retry="loadDetail()" />
 
                 <stat-tiles class="o-batches__wide-only" :tiles="batchTiles(batch)" :stale="detailStale">
                     <template #progress>
@@ -766,7 +744,7 @@
     .o-batches__unknown { color: var(--color-text-tertiary); }
     .o-batches__danger { color: var(--color-danger-text); font-weight: var(--font-weight-semibold); }
     .o-batches__grow { flex-grow: 1; }
-    .o-batches__center { text-align: center; }
+    .o-batches__list-stale { margin: 10px 16px 0; }
 
     .o-batches__small {
         font-size: var(--text-caption);
@@ -1002,49 +980,6 @@
         cursor: default;
     }
 
-    .o-batches__state,
-    .o-batches__placeholder {
-        align-items: center;
-        display: flex;
-        flex-direction: column;
-        font-size: var(--text-table);
-        gap: 8px;
-        line-height: var(--leading-table);
-        padding: 28px 20px;
-    }
-
-    .o-batches__state-title {
-        color: var(--color-text);
-        font-size: var(--text-body);
-        font-weight: var(--font-weight-semibold);
-        line-height: var(--leading-body);
-        text-align: center;
-    }
-
-    .o-batches__stale {
-        align-items: center;
-        background-color: var(--color-warning-tint);
-        border: 1px solid var(--color-separator);
-        border-radius: 8px;
-        display: flex;
-        font-size: var(--text-table);
-        gap: 10px;
-        line-height: var(--leading-table);
-        margin: 10px 16px 0;
-        padding: 8px 12px;
-    }
-
-    .o-batches__detail .o-batches__stale {
-        margin: 0;
-    }
-
-    .o-batches__stale-dot {
-        background-color: var(--color-warning);
-        border-radius: 50%;
-        flex-shrink: 0;
-        height: 7px;
-        width: 7px;
-    }
 
     /* The detail pane. */
     .o-batches__detail {
@@ -1119,34 +1054,6 @@
         max-width: 100%;
         overflow-wrap: anywhere;
     }
-
-    .o-batches__chip {
-        align-items: center;
-        border-radius: 10px;
-        display: inline-flex;
-        flex-shrink: 0;
-        font-size: var(--text-table);
-        font-weight: var(--font-weight-semibold);
-        gap: 5px;
-        height: 22px;
-        line-height: 18px;
-        padding-inline: 9px;
-    }
-
-    .o-batches__chip-dot {
-        border-radius: 50%;
-        height: 7px;
-        width: 7px;
-    }
-
-    .o-batches__chip--accent { background-color: var(--color-accent-tint); color: var(--color-accent); }
-    .o-batches__chip--accent .o-batches__chip-dot { background-color: var(--color-accent); }
-    .o-batches__chip--success { background-color: var(--color-success-tint); color: var(--color-success-text); }
-    .o-batches__chip--success .o-batches__chip-dot { background-color: var(--color-success); }
-    .o-batches__chip--neutral { background-color: var(--color-sidebar); color: var(--color-text-secondary); }
-    .o-batches__chip--neutral .o-batches__chip-dot { background-color: var(--color-paused); }
-    .o-batches__chip--warning { background-color: var(--color-warning-tint); color: var(--color-warning-text); }
-    .o-batches__chip--warning .o-batches__chip-dot { background-color: var(--color-warning); }
 
     .o-batches__meta {
         align-items: center;

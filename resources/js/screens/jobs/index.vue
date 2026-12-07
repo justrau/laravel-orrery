@@ -4,7 +4,9 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
+    import StaleLine from '../../components/ui/StaleLine.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {bodyWith} from '../../shell/data.js';
     import {live, setToolbar} from '../../shell/store';
@@ -110,7 +112,7 @@
      * - A row opens /jobs/:uuid (the Job detail).
      */
     export default {
-        components: {BulkRun, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, 'o-button': Button},
+        components: {BulkRun, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, StaleLine, 'o-button': Button},
 
         beforeRouteLeave(to) {
             // A run stops when the screen unmounts: ask first (BulkRun keeps nothing running elsewhere).
@@ -727,27 +729,18 @@
             <confirm-sheet :open="leave.open" title="Leave this screen?" :message="leaveText" confirm-label="Leave"
                            tone="danger" :snapshot-key="leave.key" @confirm="confirmLeave" @cancel="cancelLeave" />
 
-            <div v-if="stale && response" class="o-jobs__stale" role="status">
-                <span class="o-jobs__stale-dot" aria-hidden="true"></span>
-                <span class="o-jobs__stale-text">{{ listStaleText(updatedAt) }}</span>
-                <button type="button" class="o-jobs__link" @click="retryNow">Retry now</button>
-            </div>
+            <stale-line v-if="stale && response" :text="listStaleText(updatedAt)" retry-label="Retry now"
+                        role="status" @retry="retryNow" />
 
-            <div v-if="failure && failure.kind === 'index_missing'" class="o-jobs__state">
-                <div class="o-jobs__state-title">{{ failure.title }}</div>
+            <empty-state v-if="failure && failure.kind === 'index_missing'" :title="failure.title">
                 <code v-if="failure.hint" class="o-jobs__hint">{{ failure.hint }}</code>
                 <div class="o-jobs__muted">{{ failure.text }}</div>
-            </div>
+            </empty-state>
 
-            <div v-else-if="failure" class="o-jobs__state" role="alert">
-                <svg width="26" height="26" viewBox="0 0 20 20" aria-hidden="true" class="o-jobs__state-icon">
-                    <circle cx="10" cy="10" r="8" /><path d="M10 6v5" /><circle cx="10" cy="14" r="1" class="o-jobs__state-dot" />
-                </svg>
-                <div class="o-jobs__state-title">{{ failure.title }}</div>
-                <div class="o-jobs__muted">{{ failure.text }}</div>
+            <empty-state v-else-if="failure" :title="failure.title" :text="failure.text" icon="error" role="alert">
                 <o-button v-if="failure.kind === 'filter'" variant="write" data-clear-invalid-filter @click="clearFilters">Clear filters</o-button>
                 <o-button v-else variant="write" @click="retryNow">Try again</o-button>
-            </div>
+            </empty-state>
 
             <div v-else-if="loading && !response" class="o-jobs__table-box" aria-busy="true" aria-label="Loading">
                 <div class="o-jobs__skeleton-head"></div>
@@ -760,14 +753,9 @@
                 </div>
             </div>
 
-            <div v-else-if="response && !rows.length" class="o-jobs__state">
-                <svg v-if="!empty.filtered && !empty.partial" width="28" height="28" viewBox="0 0 16 16" aria-hidden="true" class="o-jobs__state-ok">
-                    <circle cx="8" cy="8" r="5.8" /><path d="M5.4 8.2l1.8 1.8 3.4-3.6" />
-                </svg>
-                <div class="o-jobs__state-title">{{ empty.title }}</div>
-                <div class="o-jobs__muted o-jobs__center">{{ empty.text }}</div>
+            <empty-state v-else-if="response && !rows.length" :title="empty.title" :text="empty.text" :icon="!empty.filtered && !empty.partial ? 'ok' : null">
                 <button v-if="empty.filtered" type="button" class="o-jobs__link" @click="clearFilters">Clear filters</button>
-            </div>
+            </empty-state>
 
             <template v-else-if="response">
                 <div class="o-jobs__table-box o-jobs__wide" :class="{'o-jobs__table-box--stale': stale}">
@@ -905,10 +893,6 @@
 
     .o-jobs__unknown {
         color: var(--color-text-tertiary);
-    }
-
-    .o-jobs__center {
-        text-align: center;
     }
 
     .o-jobs__mono {
@@ -1204,31 +1188,6 @@
         flex-shrink: 0;
     }
 
-    .o-jobs__stale {
-        align-items: center;
-        background-color: var(--color-warning-tint);
-        border: 1px solid var(--color-separator);
-        border-radius: 8px;
-        display: flex;
-        font-size: var(--text-table);
-        gap: 10px;
-        line-height: var(--leading-table);
-        padding: 10px 14px;
-    }
-
-    .o-jobs__stale-dot {
-        background-color: var(--color-warning);
-        border-radius: 50%;
-        flex-shrink: 0;
-        height: 7px;
-        width: 7px;
-    }
-
-    .o-jobs__stale-text {
-        color: var(--color-text);
-        flex-grow: 1;
-    }
-
     .o-jobs__link {
         background: transparent;
         border: 0;
@@ -1242,53 +1201,7 @@
         white-space: nowrap;
     }
 
-    /* The states: index missing, error, empty. */
-    .o-jobs__state {
-        align-items: center;
-        background-color: var(--color-bg);
-        border: 1px solid var(--color-separator);
-        border-radius: var(--radius-card);
-        display: flex;
-        flex-direction: column;
-        font-size: var(--text-table);
-        gap: 8px;
-        line-height: var(--leading-table);
-        padding: 28px 20px;
-    }
-
-    .o-jobs__state-title {
-        color: var(--color-text);
-        font-size: var(--text-body);
-        font-weight: var(--font-weight-semibold);
-        line-height: var(--leading-body);
-        text-align: center;
-    }
-
-    .o-jobs__state-icon circle:first-child {
-        fill: var(--color-danger-tint);
-        stroke: var(--color-danger);
-        stroke-width: 1.4;
-    }
-
-    .o-jobs__state-icon path {
-        stroke: var(--color-danger);
-        stroke-linecap: round;
-        stroke-width: 1.6;
-    }
-
-    .o-jobs__state-icon .o-jobs__state-dot {
-        fill: var(--color-danger);
-    }
-
-    .o-jobs__state-ok circle,
-    .o-jobs__state-ok path {
-        fill: none;
-        stroke: var(--color-success);
-        stroke-linecap: round;
-        stroke-linejoin: round;
-        stroke-width: 1.2;
-    }
-
+    /* The command of a missing index. */
     .o-jobs__hint {
         background-color: var(--color-subtle);
         border: 1px solid var(--color-separator);

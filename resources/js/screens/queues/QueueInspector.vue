@@ -4,7 +4,8 @@
     import {workerState} from '../../shell/data.js';
     import {gaugePause, queueContinueApplies} from '../../support/pause.js';
     import {formatCount, formatDayMinuteZoned, formatHourMinuteZoned, formatLimit} from '../../support/time';
-    import BacklogChart from './BacklogChart.vue';
+    import BacklogChart from '../../components/ui/BacklogChart.vue';
+    import {markerName} from '../../support/markers.js';
     import {
         TERMINATE_TEXT,
         backlogStatus,
@@ -13,7 +14,6 @@
         growthSince,
         growthText,
         inOutBars,
-        markerName,
         markersIn,
         isPaused,
         pauseHint,

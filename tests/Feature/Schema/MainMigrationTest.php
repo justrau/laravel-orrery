@@ -317,6 +317,18 @@ final class MainMigrationTest extends TestCase
             self::assertStringContainsString(PackageSchema::UPGRADE_STEPS, $refused->getMessage());
         }
 
+        // With orrery.load_migrations false the refusal gives the --path steps.
+        $this->app['config']->set('orrery.load_migrations', false);
+
+        try {
+            $this->migrate(self::REPO);
+            self::fail('Package tables without a marker table were accepted.');
+        } catch (Throwable $refused) {
+            self::assertStringEndsWith('. '.PackageSchema::UPGRADE_STEPS_UNLOADED, $refused->getMessage());
+        } finally {
+            $this->app['config']->set('orrery.load_migrations', true);
+        }
+
         self::assertFalse($schema->hasTable(PackageSchema::MARKER), 'The refusal wrote no marker.');
 
         PackageSchema::create($schema, [PackageSchema::MARKER]);

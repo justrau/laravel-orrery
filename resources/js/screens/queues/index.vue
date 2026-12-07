@@ -4,6 +4,7 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {live, requestLiveRefresh, revealInspector, setToolbar} from '../../shell/store';
@@ -12,10 +13,12 @@
     import {codeText} from '../../support/wording.js';
     import {GROUPS_BULK_STORAGE_KEY, countText, groupQueuesText, groupsSource, markerBefore} from '../failed/failures';
     import {nativeContinueCommands} from '../overview/overview';
-    import BacklogChart from './BacklogChart.vue';
-    import {BACKLOG_RANGES, BACKLOG_SCALES, backlogMarkersRequest, backlogPollSeconds, backlogRange, backlogScale, backlogSlots, cardTitle, historyRowsOf, rangeLabel, readBacklogChoice, slotSecondsFor, writeBacklogChoice} from './backlog.js';
-    import MiniGauge from './MiniGauge.vue';
+    import BacklogChart from '../../components/ui/BacklogChart.vue';
+    import {backlogSlots, slotSecondsFor} from '../../support/backlog-chart.js';
+    import {BACKLOG_RANGES, BACKLOG_SCALES, backlogMarkersRequest, backlogPollSeconds, backlogRange, backlogScale, cardTitle, historyRowsOf, rangeLabel, readBacklogChoice, writeBacklogChoice} from './backlog.js';
+    import MiniGauge from '../../components/ui/MiniGauge.vue';
     import QueueInspector from './QueueInspector.vue';
+    import {markerName} from '../../support/markers.js';
     import {
         CARD_PAGE,
         FAILURE_ROWS,
@@ -41,7 +44,6 @@
         historyWindow,
         inOutText,
         limitText,
-        markerName,
         markersIn,
         mergeFailures,
         normalizeMarkers,
@@ -124,6 +126,7 @@
             MiniGauge,
             Notice,
             QueueInspector,
+            Segmented,
             Sparkline,
             'o-button': Button,
         },
@@ -998,16 +1001,8 @@
                 <div class="o-section__subtitle" data-backlog-subtitle>{{ backlogSubtitle }}</div>
                 <div class="o-queues__spacer"></div>
                 <div class="o-backlog-controls">
-                    <div class="o-segmented" role="group" aria-label="Backlog range">
-                        <button v-for="entry in backlogRanges" :key="entry.key" type="button" class="o-segmented__item"
-                                :class="{'o-segmented__item--active': entry.key === backlog.range}" :aria-pressed="entry.key === backlog.range ? 'true' : 'false'"
-                                :data-backlog-range="entry.key" @click="setRange(entry.key)">{{ entry.label }}</button>
-                    </div>
-                    <div class="o-segmented" role="group" aria-label="Backlog scale">
-                        <button v-for="entry in backlogScales" :key="entry.key" type="button" class="o-segmented__item"
-                                :class="{'o-segmented__item--active': entry.key === backlog.scale}" :aria-pressed="entry.key === backlog.scale ? 'true' : 'false'"
-                                :data-backlog-scale="entry.key" @click="setScale(entry.key)">{{ entry.label }}</button>
-                    </div>
+                    <segmented :options="backlogRanges" :model-value="backlog.range" label="Backlog range" size="sm" data-key="backlog-range" @update:model-value="setRange" />
+                    <segmented :options="backlogScales" :model-value="backlog.scale" label="Backlog scale" size="sm" data-key="backlog-scale" @update:model-value="setScale" />
                 </div>
             </div>
             <div class="o-cards">
@@ -1415,38 +1410,6 @@
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
-    }
-
-    .o-segmented {
-        align-items: center;
-        background-color: color-mix(in srgb, var(--color-text) 7%, transparent);
-        border-radius: 7px;
-        display: flex;
-        padding: 2px;
-    }
-
-    .o-segmented__item {
-        background: transparent;
-        border: 0;
-        border-radius: 5px;
-        color: var(--color-text);
-        cursor: pointer;
-        font-family: var(--font-sans);
-        font-size: var(--text-caption);
-        line-height: 16px;
-        padding: 3px 9px;
-        white-space: nowrap;
-    }
-
-    .o-segmented__item--active {
-        background-color: var(--color-bg);
-        box-shadow: var(--shadow-raised);
-        font-weight: var(--font-weight-semibold);
-    }
-
-    .o-segmented__item:focus-visible {
-        outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
-        outline-offset: 1px;
     }
 
     .o-backlog-card__value {
