@@ -14,7 +14,7 @@ import {UNREADABLE_ANSWER, isShapeError} from '../../shell/data.js';
 import {bulkBlocker, listSource} from '../../support/bulk.js';
 import {clearedFilters, filterSummary, mergeQuery} from '../../support/filters.js';
 import {cappedCount, filterKey, filtersFromQuery, isUuid, listEndpoint, listParams, newEntriesAction, pagerRequest, queryProblem, totalText} from '../../support/lists.js';
-import {formatClock, formatClockZoned, formatCount, formatDate, formatDuration, formatHourMinute, formatLocal, isSameDisplayDay, nowSeconds, relativeTime, toSeconds, zoneSuffix} from '../../support/time.js';
+import {formatClock, formatCount, formatDayClockZoned, formatDate, formatDuration, formatHourMinute, formatLocal, isSameDisplayDay, nowSeconds, relativeTime, toSeconds, zoneSuffix} from '../../support/time.js';
 import {awaitingText, codeText, fill, stateLabel, stateText} from '../../support/wording.js';
 
 /** The stuck signals, in the order of the sub-tabs. */
@@ -83,9 +83,9 @@ function moment(at, now) {
     return `${formatDate(at)} ${formatHourMinute(at)}${zone}`;
 }
 
-/** The Stale line of the list: the time of the rows shown, with its zone ("—" before a first read). */
-export function listStaleText(at) {
-    return `The last refresh of this list failed. Showing rows from ${formatClockZoned(at)}.`;
+/** The Stale line of the list: the time of the rows shown, with its zone and, from an earlier day, its date ("—" before a first read). */
+export function listStaleText(at, now = nowSeconds()) {
+    return `The last refresh of this list failed. Showing rows from ${formatDayClockZoned(at, now)}.`;
 }
 
 /** The signal sub-tab of a route query: a known signal, else the first one. */

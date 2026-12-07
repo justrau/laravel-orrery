@@ -16,7 +16,7 @@
 
 import {UNREADABLE_ANSWER, isShapeError} from '../../shell/data.js';
 import {totalText} from '../../support/lists.js';
-import {formatClockZoned, formatCount, formatHourMinute, formatLocal, nowSeconds, toSeconds, zoneSuffix, zonedParts} from '../../support/time.js';
+import {formatCount, formatDayClockZoned, formatHourMinute, formatLocal, nowSeconds, toSeconds, zoneSuffix, zonedParts} from '../../support/time.js';
 import {codeText} from '../../support/wording.js';
 
 /** The server's page size of `GET /api/batches` (BatchesController, 50). */
@@ -419,9 +419,9 @@ export function pollReads({listLoading, batchId, detailLoading, detailGone}) {
     };
 }
 
-/** The Stale banner of the list ('batches') or the detail ('batch'), with the time of the last data and its zone. */
-export function staleText(kind, at) {
-    const time = formatClockZoned(at);
+/** The Stale banner of the list ('batches') or the detail ('batch'), with the time of the last data, its zone and, from an earlier day, its date. */
+export function staleText(kind, at, now = nowSeconds()) {
+    const time = formatDayClockZoned(at, now);
 
     return kind === 'batch'
         ? `Stale: the last refresh failed. Showing this batch as of ${time}.`

@@ -724,7 +724,8 @@ test('jobsFirstRequests: the first page of the route\'s list, or nothing for a b
 
 // Rejects: the clock without its zone (the old Jobs line), and a throw or "null" for a list never read.
 test('listStaleText names the time of the rows with its zone', () => {
-    assert.equal(listStaleText(NOW), 'The last refresh of this list failed. Showing rows from 09:32:07 UTC.');
-    assert.equal(listStaleText(String(NOW)), 'The last refresh of this list failed. Showing rows from 09:32:07 UTC.');
-    assert.equal(listStaleText(null), 'The last refresh of this list failed. Showing rows from —.');
+    assert.equal(listStaleText(NOW, NOW + 60), 'The last refresh of this list failed. Showing rows from 09:32:07 UTC.');
+    assert.equal(listStaleText(String(NOW), NOW + 60), 'The last refresh of this list failed. Showing rows from 09:32:07 UTC.');
+    assert.equal(listStaleText(null, NOW), 'The last refresh of this list failed. Showing rows from —.');
+    assert.equal(listStaleText(NOW, NOW + 86400), 'The last refresh of this list failed. Showing rows from 2026-11-08 09:32:07 UTC.');
 });
