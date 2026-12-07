@@ -20,6 +20,7 @@ import {
     formatHourMinuteZoned,
     formatLimit,
     formatLocal,
+    formatRuntimeMs,
     nowSeconds,
     relativeTime,
     formatTimeRangeZoned,
@@ -447,4 +448,19 @@ test('formatDayMinuteZoned and formatDayRangeZoned add the date for another day'
     // An hour bucket that ends at midnight stays on its own day.
     assert.equal(formatDayRangeZoned(now - 13 * 3600, now - 12 * 3600, now), '2026-09-27 23:00–00:00 UTC');
     assert.equal(formatDayRangeZoned(null, now, now), '—');
+});
+
+// Rejects: an average without runs shown as "0 ms", a long runtime shown in milliseconds, and a runtime just below one minute that reads otherwise than one minute itself ("1.0 min" beside "1 min").
+test('formatRuntimeMs formats an average runtime in milliseconds', () => {
+    assert.equal(formatRuntimeMs(null), '—');
+    assert.equal(formatRuntimeMs(340), '340 ms');
+    assert.equal(formatRuntimeMs(1234.5), '1.2 s');
+    assert.equal(formatRuntimeMs(252000), '4 min 12 s');
+    assert.equal(formatRuntimeMs(-1), '—');
+    assert.equal(formatRuntimeMs(999.4), '999 ms');
+    assert.equal(formatRuntimeMs(999.6), '1.0 s');
+    assert.equal(formatRuntimeMs(59949), '59.9 s');
+    assert.equal(formatRuntimeMs(59999), '1 min');
+    assert.equal(formatRuntimeMs(60000), '1 min');
+    assert.equal(formatRuntimeMs(59999), formatRuntimeMs(60000));
 });
