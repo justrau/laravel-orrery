@@ -7,14 +7,17 @@
     import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import StaleLine from '../../components/ui/StaleLine.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
     import {setToolbar} from '../../shell/store';
     import {findDip, findPeak} from '../../support/series';
+    import {jobStatusChip, queueStateChip} from '../../support/chips.js';
     import {filtersFromQuery, pageRows} from '../../support/lists.js';
     import {formatCount, formatHourMinute, nowSeconds} from '../../support/time';
 
@@ -116,7 +119,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, Notice, Sparkline, StaleLine, StatTiles, ToolbarControls, WaitGauge},
+        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, Notice, Segmented, Sparkline, StaleLine, StatTiles, StatusChip, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -143,6 +146,19 @@
                     {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
                     {key: 'failed', label: 'Failed', value: 1000, atLeast: true, tone: 'danger'},
                 ],
+                segmentRanges: [{key: '1h', label: '1 h'}, {key: '24h', label: '24 h'}, {key: '7d', label: '7 d'}],
+                segmentRange: '24h',
+                segmentWindows: [{key: 15, label: '15 min'}, {key: 60, label: '60 min'}],
+                segmentWindow: 60,
+                jobChips: ['pending', 'reserved', 'completed', 'failed', 'retrying', 'unknown', null].map(status => ({key: String(status), ...jobStatusChip(status)})),
+                queueChips: [
+                    {key: 'running', label: 'Running'},
+                    {key: 'quiet', label: 'Workers quiet'},
+                    {key: 'over', label: 'Over limit'},
+                    {key: 'paused', label: 'Paused'},
+                    {key: 'unknown', label: 'Workers unknown'},
+                    {key: 'idle', label: 'No workers'},
+                ].map(pill => ({key: pill.key, ...queueStateChip(pill)})),
                 from,
                 to,
                 sheet: {open: false, tone: 'primary'},
@@ -380,6 +396,44 @@
             <stale-line text="The last refresh of this list failed. Showing rows from 09:41:07." retry-label="Retry now" />
             <stale-line text="Stale: the last refresh failed. Showing batches from 09:41:07 UTC." variant="compact" />
             <stale-line text="Stale: the last read failed; showing the data from before." variant="text" />
+        </section>
+
+        <section class="g-section" data-gallery="segmented">
+            <h2 class="g-heading">Segmented</h2>
+            <div class="g-label">A range (md) and a window with number keys</div>
+            <div class="g-row g-row--center">
+                <segmented v-model="segmentRange" :options="segmentRanges" label="Range" />
+                <segmented v-model="segmentWindow" :options="segmentWindows" label="Window" />
+            </div>
+            <div class="g-label">Small, for a section head; a value that matches no option presses none</div>
+            <div class="g-row g-row--center">
+                <segmented v-model="segmentRange" :options="segmentRanges" label="Range" size="sm" />
+                <segmented model-value="all" :options="segmentRanges" label="Range" size="sm" />
+            </div>
+        </section>
+
+        <section class="g-section" data-gallery="status-chip">
+            <h2 class="g-heading">StatusChip</h2>
+            <div class="g-label">Job statuses (md, with a dot)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in jobChips" :key="chip.key" :tone="chip.tone" :label="chip.label" dot />
+            </div>
+            <div class="g-label">Without a dot, and small in a table row</div>
+            <div class="g-row g-row--center">
+                <status-chip tone="accent" label="Monitored" />
+                <status-chip tone="warning" label="Monitor state unknown" />
+                <status-chip v-for="chip in jobChips" :key="`sm-${chip.key}`" :tone="chip.tone" :label="chip.label" size="sm" />
+            </div>
+            <div class="g-label">Queue states (compact; unknown is never running)</div>
+            <div class="g-row g-row--center">
+                <status-chip v-for="chip in queueChips" :key="chip.key" v-bind="chip" size="compact" />
+            </div>
+            <div class="g-label">Sidebar counts</div>
+            <div class="g-row g-row--center">
+                <status-chip tone="warning" label="3+" size="count" />
+                <status-chip tone="danger" label="12" size="count" solid />
+                <status-chip tone="warning" label="4m?" size="count" :icon="{name: 'warning-small', size: 10}" />
+            </div>
         </section>
 
         <section class="g-section" data-gallery="gauges">

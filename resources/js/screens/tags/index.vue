@@ -6,6 +6,7 @@
     import EmptyState from '../../components/ui/EmptyState.vue';
     import Notice from '../../components/ui/Notice.vue';
     import StaleLine from '../../components/ui/StaleLine.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import {setToolbar} from '../../shell/store';
     import {pageRows, phpTrim} from '../../support/lists.js';
     import {nowSeconds} from '../../support/time.js';
@@ -73,7 +74,7 @@
      *   says "Stale"; a failed first read shows a retry.
      */
     export default {
-        components: {ConfirmSheet, CursorPager, EmptyState, Notice, 'o-button': Button, StaleLine},
+        components: {'o-button': Button, ConfirmSheet, CursorPager, EmptyState, Notice, StaleLine, StatusChip},
 
         data() {
             return {
@@ -568,7 +569,7 @@
                         <circle cx="5.4" cy="5.4" r="1" />
                     </svg>
                     <h2 class="o-tags__title">{{ tag }}</h2>
-                    <span class="o-tags__chip" :class="`o-tags__chip--${chip.state}`">{{ chip.label }}</span>
+                    <status-chip :tone="chip.tone" :label="chip.label" />
                     <span class="o-tags__grow"></span>
                     <o-button v-if="chip.action === 'stop'" class="o-tags__stop" size="sm" operate :busy="writing" @click="openStop(tag, 'view')">Stop monitoring…</o-button>
                     <o-button v-if="chip.action === 'monitor'" variant="primary" size="sm" operate :busy="writing" @click="monitorSelected">Monitor</o-button>
@@ -612,7 +613,7 @@
                         </div>
                         <component :is="row.link ? 'router-link' : 'div'" v-for="(row, index) in jobRows" :key="index" :to="row.link || undefined"
                                    class="o-tags__job" role="row">
-                            <span class="o-tags__col-status" role="cell"><span class="o-tags__status" :class="`o-tags__status--${row.chip.tone}`">{{ row.chip.label }}</span></span>
+                            <span class="o-tags__col-status" role="cell"><status-chip :tone="row.chip.tone" :label="row.chip.label" size="sm" /></span>
                             <span class="o-tags__col-job" role="cell" :title="row.name">{{ row.name }}</span>
                             <span class="o-tags__col-queue" role="cell" :title="row.queueTitle">{{ row.queue }}</span>
                             <span class="o-tags__col-time" role="cell" :title="row.time.title">{{ row.time.primary }}</span>
@@ -899,22 +900,6 @@
         white-space: pre-wrap;
     }
 
-    .o-tags__chip {
-        align-items: center;
-        border-radius: 10px;
-        display: inline-flex;
-        flex-shrink: 0;
-        font-size: var(--text-table);
-        font-weight: var(--font-weight-semibold);
-        height: 22px;
-        line-height: 18px;
-        padding: 0 9px;
-    }
-
-    .o-tags__chip--monitored { background: var(--color-accent-tint); color: var(--color-accent); }
-    .o-tags__chip--not_monitored { background: var(--color-sidebar); color: var(--color-text-secondary); }
-    .o-tags__chip--unknown { background: var(--color-warning-tint); color: var(--color-warning-text); }
-
     .o-tags__grow { flex: 1 1 0%; }
 
     .o-tags__tabs {
@@ -984,19 +969,6 @@
     .o-tags__jobs-head .o-tags__col-job { font-weight: var(--font-weight-semibold); }
     .o-tags__jobs-head .o-tags__col-time { color: var(--color-text); }
 
-    .o-tags__status {
-        border-radius: 4px;
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        line-height: 16px;
-        padding: 0 6px;
-    }
-
-    .o-tags__status--neutral { background: var(--color-sidebar); color: var(--color-text-secondary); }
-    .o-tags__status--accent { background: var(--color-accent-tint); color: var(--color-accent); }
-    .o-tags__status--success { background: var(--color-success-tint); color: var(--color-success-text); }
-    .o-tags__status--danger { background: var(--color-danger-tint); color: var(--color-danger-text); }
-    .o-tags__status--warning { background: var(--color-warning-tint); color: var(--color-warning-text); }
 
     .o-tags__sr {
         clip: rect(0 0 0 0);
