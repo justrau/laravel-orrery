@@ -94,7 +94,7 @@ test('depthColors gives each queue a stable colour from its key', () => {
 
     assert.equal(new Set(keys.map(key => colors[key])).size, 8);
     keys.forEach(key => assert.ok(colors[key] >= 1 && colors[key] <= 8));
-    // A new queue keeps the colours of the others, also when it sorts first.
+    // A new queue keeps the colours of the others, also when it sorts first, unless two queues share a hash.
     assert.equal(depthColors(['database:emails'])['database:emails'], 4);
     assert.equal(depthColors(['database:alerts', 'database:emails'])['database:emails'], 4);
     assert.equal(depthColors(['database:emails', 'redis:zz-last'])['database:emails'], 4);

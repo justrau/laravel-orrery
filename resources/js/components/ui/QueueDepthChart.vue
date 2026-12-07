@@ -15,11 +15,13 @@
      *   failed read ("HTTP 500"). A minute without a known value breaks its
      *   line, never a 0.
      * - `more` counts the queues that are not drawn; the legend names them.
-     * - Each queue keeps one colour from its key (depthColors()), so a new
-     *   queue does not repaint the others.
-     * - The pointer (a touch too), or the focus with Left, Right, Home and
-     *   End, shows the nearest minute in a tooltip with every queue's value;
-     *   Escape hides it. A keyboard move is read out in a live region.
+     * - Each queue takes its colour from its key (depthColors()), so it
+     *   keeps its colour unless two queues share a hash.
+     * - The pointer, or the focus with Left, Right, Home and End, shows the
+     *   nearest minute in a tooltip with every queue's value; Escape hides
+     *   it. A touch shows it and keeps it after the finger lifts; the next
+     *   tap or the blur hides it. A keyboard move is read out in a live
+     *   region.
      *
      * The positions of the HTML parts (labels, guide, tooltip) are `:style`
      * bindings (the CSSOM), which the Content Security Policy allows.
@@ -84,7 +86,21 @@
                 this.active = Math.min(count - 1, Math.max(0, Math.floor(((event.clientX - rect.left) / rect.width) * count)));
             },
 
-            leave() {
+            /** A touch shows the minute, or hides the tooltip that an earlier tap opened. */
+            down(event) {
+                if (event.pointerType === 'touch' && this.active !== null) {
+                    this.active = null;
+
+                    return;
+                }
+
+                this.point(event);
+            },
+
+            /** The pointer left: a lifted finger keeps the tooltip (the next tap or the blur hides it). */
+            leave(event) {
+                if (event && event.pointerType === 'touch') return;
+
                 this.active = null;
             },
 
@@ -135,7 +151,7 @@
 <template>
     <div class="o-depth" data-queue-depth>
         <div v-if="chart.starts.length" ref="frame" class="o-depth__frame" tabindex="0" role="group" aria-roledescription="chart" :aria-label="description"
-             data-depth-plot @pointerdown="point" @pointermove="point" @pointerleave="leave" @keydown="key" @blur="blur">
+             data-depth-plot @pointerdown="down" @pointermove="point" @pointerleave="leave" @keydown="key" @blur="blur">
             <svg class="o-depth__svg" :viewBox="`0 0 ${width} ${height}`" :height="height" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                 <path :d="`M0 0.5H${width}`" fill="none" stroke="var(--color-separator)" stroke-dasharray="2 3" vector-effect="non-scaling-stroke" />
                 <path :d="`M0 ${height - 0.5}H${width}`" fill="none" stroke="var(--color-separator)" vector-effect="non-scaling-stroke" />

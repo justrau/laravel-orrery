@@ -159,6 +159,7 @@
                 markers: [],
                 depth: {},
                 depthReadAt: null,
+                depthInFlight: false,
                 depthTimer: null,
                 errors: {throughput: null, control: null},
                 loaded: {throughput: false, control: false},
@@ -479,8 +480,9 @@
 
             /**
              * One poll of the screen's own reads: the control signals, the
-             * throughput and the markers, and the depth chart's histories
-             * when they are due (refreshDepth(); the shell polls the rest).
+             * throughput and the markers; it also starts the depth chart's
+             * histories when they are due (refreshDepth()), outside the
+             * returned promise (the shell polls the rest).
              * Each response is applied only while its poll is the newest
              * one; a failed read marks its section and keeps the last good
              * data. The open sheet is never touched here.
@@ -509,8 +511,10 @@
                         throw error;
                     });
 
+                // The histories are not part of the returned poll, so a slow history read never holds back the next poll.
+                this.refreshDepth();
+
                 return Promise.allSettled([
-                    this.refreshDepth(),
                     read(control.url, control.params, data => {
                         if (!Array.isArray(data)) throw new TypeError('The control answer is not a list.');
 
@@ -543,9 +547,11 @@
                     // Half a poll of slack, so a read every third 10 s poll is not pushed to the fourth by a late tick.
                     const due = this.depthReadAt === null || Date.now() / 1000 - this.depthReadAt >= DEPTH_POLL_SECONDS - POLL_SECONDS / 2;
 
-                    if (!due) return Promise.resolve();
+                    // One full batch at a time: a slow batch is not stacked with the next.
+                    if (!due || this.depthInFlight) return Promise.resolve();
 
                     this.depthReadAt = Date.now() / 1000;
+                    this.depthInFlight = true;
                 }
 
                 const kind = missingOnly ? 'overview-depth-missing' : 'overview-depth';
@@ -569,7 +575,9 @@
 
                             this.depth = {...this.depth, [target.key]: {history: previous ? previous.history : null, error: failureText(error)}};
                         });
-                }), HISTORY_CONCURRENCY, () => this.unmounted || !current());
+                }), HISTORY_CONCURRENCY, () => this.unmounted || !current()).finally(() => {
+                    if (!missingOnly) this.depthInFlight = false;
+                });
             },
 
             /** Open a sheet with a new, frozen snapshot. */
@@ -787,7 +795,7 @@
             </div>
         </section>
 
-        <section v-if="depthTargets.shown.length || !sectionLoaded.queues" class="o-overview__section" data-queue-depth-section>
+        <section class="o-overview__section" data-queue-depth-section>
             <div class="o-section-head">
                 <div class="o-section-head__title">Queue depth</div>
                 <div class="o-section-head__subtitle o-overview__grow" data-depth-subtitle>{{ depthSubtitle }}</div>
@@ -797,6 +805,7 @@
                 <div v-if="depthErrorText" class="o-overview__error" data-section-error="depth">{{ depthErrorText }}</div>
                 <div class="o-overview__depth-body">
                     <div v-if="depthLoading" class="o-overview__loading" data-loading="depth">Loading…</div>
+                    <div v-else-if="!depthTargets.shown.length" class="o-overview__empty" data-empty="depth">{{ workload ? 'No queues yet' : 'The queues could not be loaded.' }}</div>
                     <queue-depth-chart v-else :series="depthSeries" :more="depthTargets.more" />
                 </div>
             </div>

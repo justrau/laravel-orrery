@@ -90,7 +90,8 @@ function hash(text) {
 /**
  * The colour (1 to 8, the series tokens) of each queue key: the one its
  * key hashes to, so a queue keeps its colour when another queue comes or
- * goes; a key whose colour an earlier key took takes the next free one.
+ * goes, unless two queues share a hash; a key whose colour an earlier key
+ * took takes the next free one.
  */
 export function depthColors(keys) {
     const colors = {};
