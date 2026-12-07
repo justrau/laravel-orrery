@@ -12,6 +12,7 @@
     import {failureGroups, groupsIncomplete, sidebarQueues} from '../../shell/data';
     import {live, liveWatcherHealth, requestLiveRefresh, setToolbar} from '../../shell/store';
     import {formatHourMinuteZoned, formatLocal, nowSeconds, relativeTime} from '../../support/time';
+    import {TOP_CLASSES_POLL_SECONDS} from '../../support/top-classes.js';
     import {codeText} from '../../support/wording.js';
     import {
         GROUPS_BULK_STORAGE_KEY,
@@ -91,9 +92,11 @@
      *   them again. A part whose last read failed keeps its last data and
      *   shows its own error.
      * - Every poll reads the rest: the control signals, the throughput (and
-     *   from it the rate of the last five minutes), the markers and the job
-     *   classes of the past hour (the Top job classes card). A
+     *   from it the rate of the last five minutes) and the markers. A
      *   response is applied only while its poll is the newest one.
+     * - The job classes of the past hour (the Top job classes card) are read
+     *   on the first poll (which takes the navigation's prefetch) and then
+     *   every TOP_CLASSES_POLL_SECONDS, on their own request sequence.
      * - The attention notices follow the spec's rule (attentionItems()), and
      *   the subtitle also names the watcher health.
      * - A pause, continue or terminate opens a ConfirmSheet with a FROZEN
@@ -151,6 +154,7 @@
                 throughput: null,
                 markers: [],
                 classes: null,
+                classesReadAt: null,
                 errors: {throughput: null, control: null, classes: null},
                 loaded: {throughput: false, control: false, classes: false},
                 sheet: null,
@@ -409,18 +413,24 @@
 
             /**
              * One poll of the screen's own reads: the control signals, the
-             * throughput and the markers (the shell polls the rest). Each
-             * response is applied only while its poll is the newest one; a
-             * failed read marks its section and keeps the last good data. The
-             * open sheet is never touched here.
+             * throughput and the markers on every poll, and the job classes
+             * on the first poll and then every TOP_CLASSES_POLL_SECONDS (the
+             * shell polls the rest). Each response is applied only while its
+             * request is the newest of its kind; a failed read marks its
+             * section and keeps the last good data. The open sheet is never
+             * touched here.
              */
             refresh() {
+                const now = nowSeconds();
                 const sequence = this.startRequest('overview');
-                const [control, throughput, markers, classes] = overviewRequests(nowSeconds());
+                const [control, throughput, markers, classes] = overviewRequests(now);
                 const current = () => this.isCurrentRequest('overview', sequence);
-                const read = (path, params, assign, section) => this.get(path, params)
+                // Half a poll of slack, so a poll that runs a little early still reads.
+                const classesDue = this.classesReadAt === null || now - this.classesReadAt >= TOP_CLASSES_POLL_SECONDS - POLL_SECONDS / 2;
+                const classesSequence = classesDue ? this.startRequest('overview-classes') : null;
+                const read = (path, params, assign, section, isCurrent = current) => this.get(path, params)
                     .then(data => {
-                        if (!current()) return;
+                        if (!isCurrent()) return;
 
                         assign(data);
 
@@ -430,7 +440,7 @@
                         }
                     })
                     .catch(error => {
-                        if (current() && section) {
+                        if (isCurrent() && section) {
                             this.errors[section] = failureText(error);
                             this.loaded[section] = true;
                         }
@@ -438,7 +448,7 @@
                         throw error;
                     });
 
-                return Promise.allSettled([
+                const reads = [
                     read(control.url, control.params, data => {
                         if (!Array.isArray(data)) throw new TypeError('The control answer is not a list.');
 
@@ -450,14 +460,20 @@
                             .map(marker => ({...marker, at: num(marker && marker.at)}))
                             .filter(marker => marker.at !== null);
                     }),
-                    read(classes.url, classes.params, data => {
+                ];
+
+                if (classesDue) {
+                    this.classesReadAt = now;
+                    reads.push(read(classes.url, classes.params, data => {
                         const normalized = normalizeClasses(data);
 
                         if (normalized === null) throw new TypeError('The classes answer has another shape.');
 
                         this.classes = normalized;
-                    }, 'classes'),
-                ]);
+                    }, 'classes', () => this.isCurrentRequest('overview-classes', classesSequence)));
+                }
+
+                return Promise.allSettled(reads);
             },
 
             /** Open a sheet with a new, frozen snapshot. */

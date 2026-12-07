@@ -31,7 +31,7 @@
             },
 
             note() {
-                return topClassesNote(this.data);
+                return topClassesNote(this.data, this.by);
             },
         },
     };
@@ -51,19 +51,22 @@
         <div v-if="error" class="o-top-classes__message o-top-classes__message--error" data-section-error="classes">
             {{ data ? 'The job classes could not be refreshed' : 'The job classes could not be loaded' }} ({{ error }}).
         </div>
-        <div v-if="!loaded" class="o-top-classes__message" data-loading="classes">Loading…</div>
-        <template v-else-if="data">
-            <div v-if="!rows.length" class="o-top-classes__message" data-empty="classes">{{ emptyText }}</div>
-            <ol v-else class="o-top-classes__list">
-                <li v-for="(row, index) in rows" :key="row.name" class="o-top-classes__item">
-                    <router-link :to="row.to" class="o-top-classes__row" data-top-class :data-name="row.name">
-                        <span class="o-top-classes__rank">{{ index + 1 }}</span>
-                        <span class="o-top-classes__name" :title="row.name">{{ row.label }}</span>
-                        <span class="o-top-classes__value" :title="row.title">{{ row.value }}</span>
-                    </router-link>
-                </li>
-            </ol>
-        </template>
+        <!-- Holds TOP_CLASSES_LIMIT rows, so a switch of the ranking or a short list never moves the page. -->
+        <div class="o-top-classes__body">
+            <div v-if="!loaded" class="o-top-classes__message" data-loading="classes">Loading…</div>
+            <template v-else-if="data">
+                <div v-if="!rows.length" class="o-top-classes__message" data-empty="classes">{{ emptyText }}</div>
+                <ol v-else class="o-top-classes__list">
+                    <li v-for="(row, index) in rows" :key="row.name" class="o-top-classes__item">
+                        <router-link :to="row.to" class="o-top-classes__row" data-top-class :data-name="row.name">
+                            <span class="o-top-classes__rank">{{ index + 1 }}</span>
+                            <span class="o-top-classes__name" :title="row.name">{{ row.label }}</span>
+                            <span class="o-top-classes__value" :title="row.title">{{ row.value }}</span>
+                        </router-link>
+                    </li>
+                </ol>
+            </template>
+        </div>
     </div>
 </template>
 
@@ -136,6 +139,11 @@
 
     .o-top-classes__message--error {
         color: var(--color-danger-text);
+    }
+
+    /* Five rows of 40px and their four separators. */
+    .o-top-classes__body {
+        min-height: calc(5 * 40px + 4 * 1px);
     }
 
     .o-top-classes__list {

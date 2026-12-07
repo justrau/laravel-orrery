@@ -4,7 +4,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 
-import {TOP_CLASSES_BY, TOP_CLASSES_LIMIT, topClassRows, topClassesEmptyText, topClassesNote} from '../../resources/js/support/top-classes.js';
+import {TOP_CLASSES_BY, TOP_CLASSES_LIMIT, TOP_CLASSES_POLL_SECONDS, topClassRows, topClassesEmptyText, topClassesNote} from '../../resources/js/support/top-classes.js';
 
 function row(name, extra = {}) {
     return {name, completed: 10, failed: 0, pushed: 10, runtimeAvgMs: 100, complete: true, ...extra};
@@ -17,6 +17,7 @@ function data(classes, extra = {}) {
 test('TOP_CLASSES_BY lists the two rankings, failures first', () => {
     assert.deepEqual([...TOP_CLASSES_BY], ['failures', 'runtime']);
     assert.equal(TOP_CLASSES_LIMIT, 5);
+    assert.equal(TOP_CLASSES_POLL_SECONDS, 30);
 });
 
 // Rejects: a ranking by completed (the API's order), a class with 0 or unknown failures in the list, and ties in API order.
@@ -80,16 +81,42 @@ test('topClassesEmptyText never reads an unknown count as none', () => {
     assert.equal(topClassesEmptyText(data([], {unknownMinutes: {count: 3, first: 1, last: 2}}), 'failures'),
         'No failed job was counted in the past hour, and some minutes could not be counted.');
     assert.equal(topClassesEmptyText(data([]), 'runtime'), 'No job ran in the past hour.');
+    // Jobs ran (failures only, or no runtime recorded), so "No job ran" would be false.
+    assert.equal(topClassesEmptyText(data([row('A', {runtimeAvgMs: null, failed: 3})]), 'runtime'), 'No runtime was measured in the past hour.');
+    // A truncated list holds only the busiest classes: never a definite "none".
+    assert.equal(topClassesEmptyText(data([row('A')], {truncated: true}), 'failures'), 'No failed job among the busiest classes in the past hour.');
+    assert.equal(topClassesEmptyText(data([row('A', {runtimeAvgMs: null})], {truncated: true}), 'runtime'), 'No runtime was measured among the busiest classes in the past hour.');
     assert.equal(topClassesEmptyText(data([], {unknownMinutes: {count: 3, first: 1, last: 2}}), 'runtime'),
         'No job run was counted in the past hour, and some minutes could not be counted.');
 });
 
 // Rejects: a ranking of a partial read shown as the whole hour.
 test('topClassesNote names a partial read', () => {
-    assert.equal(topClassesNote(data([])), null);
-    assert.equal(topClassesNote(null), null);
-    assert.equal(topClassesNote(data([], {truncated: true})), 'Ranked among the busiest classes only.');
-    assert.equal(topClassesNote(data([], {unknownMinutes: {count: 3, first: 1, last: 2}})), 'Some minutes could not be counted: the counts are lower bounds.');
-    assert.equal(topClassesNote(data([], {truncated: true, unknownMinutes: {count: 3, first: 1, last: 2}})),
+    assert.equal(topClassesNote(data([]), 'failures'), null);
+    assert.equal(topClassesNote(null, 'failures'), null);
+    assert.equal(topClassesNote(data([], {truncated: true}), 'failures'), 'Ranked among the busiest classes only.');
+    assert.equal(topClassesNote(data([], {unknownMinutes: {count: 3, first: 1, last: 2}}), 'failures'), 'Some minutes could not be counted: the counts are lower bounds.');
+    assert.equal(topClassesNote(data([], {truncated: true, unknownMinutes: {count: 3, first: 1, last: 2}}), 'failures'),
         'Ranked among the busiest classes only. Some minutes could not be counted: the counts are lower bounds.');
+    // An average is not a lower bound: it leaves the uncounted minutes out.
+    assert.equal(topClassesNote(data([], {unknownMinutes: {count: 3, first: 1, last: 2}}), 'runtime'), 'Some minutes could not be counted: the averages leave them out.');
+});
+
+// Rejects: a measured 0 ms average left out as if unknown.
+test('topClassRows by runtime keeps an average of 0 ms', () => {
+    const rows = topClassRows(data([row('A', {runtimeAvgMs: 0}), row('B', {runtimeAvgMs: null})]), 'runtime');
+
+    assert.deepEqual(rows.map(entry => [entry.name, entry.value]), [['A', '0 ms avg']]);
+});
+
+// Rejects: two rows that read the same ("Send", "Send"), and a long label where the short one is unique.
+test('topClassRows shows enough of the namespace to tell equal short names apart', () => {
+    const rows = topClassRows(data([
+        row('App\\Jobs\\Mail\\Send', {failed: 9}),
+        row('App\\Jobs\\Sms\\Send', {failed: 8}),
+        row('App\\Jobs\\Import', {failed: 7}),
+        row('Send', {failed: 6}),
+    ]), 'failures');
+
+    assert.deepEqual(rows.map(entry => entry.label), ['Mail\\Send', 'Sms\\Send', 'Import', 'Send']);
 });
