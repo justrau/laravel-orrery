@@ -59,7 +59,10 @@ export function aliasesOf(row) {
  * 1. Paused, when a definite cause holds: "Paused", "Paused (connection)",
  *    "Paused (all queues)", "Paused (queue:pause)", "Paused (queue:pause
  *    --all)", or several causes in one label;
- * 2. Backlog unknown (`backlog_unknown`: the backlog read failed);
+ * 2. Backlog unknown (`backlog_unknown`: the backlog read failed), or
+ *    "Possibly paused" while a possible cause holds: a possible pause is
+ *    never hidden behind the unknown backlog (the card's gauge still says
+ *    the backlog could not be read), as on the Queues screen;
  * 3. Over limit (a possible pause never hides it);
  * 4. "Possibly paused" or "Pause state unknown" (the pause is not known off);
  * 5. Workers unknown (no worker count), Workers quiet (every listed
@@ -69,8 +72,9 @@ export function aliasesOf(row) {
  *    workers.
  *
  * `hint` names what Orrery's actions cannot lift (Laravel's global pause:
- * "Resume with php artisan queue:continue --all") and the notes of an
- * unknown part, else null. Unknown is never "not paused", "Running" or "No
+ * "Resume with php artisan queue:continue --all"), "possibly paused" and
+ * "pause state unknown" when the pill does not name the pause (Backlog
+ * unknown, Over limit), and the notes of an unknown part, else null. Unknown is never "not paused", "Running" or "No
  * workers"; a missing row is "Unknown".
  */
 export function queueState(row) {
@@ -80,12 +84,6 @@ export function queueState(row) {
     const workers = num(row && row.processes);
     const quiet = num(row && row.quiet_processes);
     const unknownState = num(row && row.unknown_state_processes);
-    const hints = [
-        ...pauseCommands(pause).map(command => `Resume with ${command}`),
-        ...pauseNotes(pause).filter(note => note !== 'pause state unknown' && note !== 'possibly paused (queue:pause)'),
-    ];
-    const hint = row && hints.length ? hints.join(' · ') : null;
-
     let pill;
 
     if (!row) {
@@ -93,7 +91,8 @@ export function queueState(row) {
     } else if (pause.paused) {
         pill = {key: 'paused', label: pauseLabel(pause)};
     } else if (backlogUnknown) {
-        pill = {key: 'unknown', label: 'Backlog unknown'};
+        // A possible pause is never hidden behind the unknown backlog (rollback-mode SQLite: neither is read).
+        pill = {key: 'unknown', label: pause.possible.length ? pauseLabel(pause) : 'Backlog unknown'};
     } else if (overLimit) {
         pill = {key: 'over', label: 'Over limit'};
     } else if (!pause.knownOff) {
@@ -109,6 +108,15 @@ export function queueState(row) {
     } else {
         pill = {key: 'idle', label: 'No workers'};
     }
+
+    // A pill that does not name the pause (Backlog unknown, Over limit) leaves it to the hint, as the Queues detail does.
+    const pillHidesPause = row && !pause.knownOff && (pill.key === 'over' || pill.label === 'Backlog unknown');
+    const hints = [
+        ...pauseCommands(pause).map(command => `Resume with ${command}`),
+        ...(pillHidesPause ? [pause.possible.length ? 'possibly paused' : null, pause.pausedUnknown ? 'pause state unknown' : null] : []).filter(Boolean),
+        ...pauseNotes(pause).filter(note => note !== 'pause state unknown' && note !== 'possibly paused (queue:pause)'),
+    ];
+    const hint = row && hints.length ? hints.join(' · ') : null;
 
     return {pause, backlogUnknown, overLimit, pill, hint};
 }

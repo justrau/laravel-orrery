@@ -109,6 +109,100 @@ final class HealthSchemaTest extends ControllerTest
     }
 
     /**
+     * Rejects: with orrery.load_migrations false (ORRERY_LOAD_MIGRATIONS=false), a hint that
+     * says only `php artisan migrate`, which finds the new migration neither loaded nor
+     * published and does nothing; and with it on, a hint that names the publish step.
+     * Still passes: a hint that names the publish step for an unknown word of the key (only
+     * false and "off" are set here).
+     */
+    #[FreshSchema]
+    public function test_the_migrate_hint_names_the_publish_step_when_the_migrations_are_not_loaded(): void
+    {
+        if ($this->app->make(PackageSession::class)->mirrorIsSibling()) {
+            self::markTestSkipped('The run\'s mirror is the sibling file, which upgrades itself.');
+        }
+
+        $next = PackageSchema::VERSION + 1;
+
+        try {
+            PackageSchema::useUpgradesForTesting([], $next);
+            $this->setMarker(PackageSchema::BASELINE);
+
+            self::assertSame(PackageSchema::MIGRATE_HINT, $this->schema()['hint']);
+            self::assertSame('Run php artisan migrate.', PackageSchema::MIGRATE_HINT);
+
+            foreach ([false, 'off'] as $off) {
+                $this->app['config']->set('orrery.load_migrations', $off);
+                self::assertSame(['installed' => PackageSchema::BASELINE, 'expected' => $next, 'hint' => PackageSchema::PUBLISH_MIGRATE_HINT], $this->schema());
+            }
+
+            self::assertStringContainsString('php artisan vendor:publish --tag=orrery-migrations', PackageSchema::PUBLISH_MIGRATE_HINT);
+            self::assertStringContainsString('--path', PackageSchema::PUBLISH_MIGRATE_HINT);
+            self::assertStringContainsString('ORRERY_CONNECTION', PackageSchema::PUBLISH_MIGRATE_HINT);
+            self::assertStringNotContainsString('--force', PackageSchema::PUBLISH_MIGRATE_HINT);
+
+            $this->app['config']->set('orrery.load_migrations', true);
+            self::assertSame(PackageSchema::MIGRATE_HINT, $this->schema()['hint']);
+        } finally {
+            PackageSchema::useUpgradesForTesting(null);
+            PackageSchema::mark($this->mirror());
+        }
+    }
+
+    /**
+     * Rejects: with orrery.load_migrations false, an install hint or a pre-v0.1 upgrade hint that
+     * says a plain `php artisan migrate`, which runs no package migration then; a health that
+     * reads the tables of an uninstalled mirror because its hint is not the loaded INSTALL_HINT;
+     * and with the loading on, a hint that names the --path steps.
+     * Still passes: unloaded texts that name a command option that does not exist
+     * (test_every_command_and_option_of_the_upgrade_steps_exists covers that).
+     */
+    #[FreshSchema]
+    public function test_the_install_and_upgrade_hints_follow_the_migration_loading(): void
+    {
+        if ($this->app->make(PackageSession::class)->mirrorIsSibling()) {
+            self::markTestSkipped('The run\'s mirror is the sibling file, which installs itself.');
+        }
+
+        $schema = $this->mirror()->getSchemaBuilder();
+
+        try {
+            $this->setMarker(PackageSchema::BASELINE - 1);
+            self::assertSame(PackageSchema::UPGRADE_HINT, $this->schema()['hint']);
+            $this->app['config']->set('orrery.load_migrations', false);
+            self::assertSame(PackageSchema::UPGRADE_HINT_UNLOADED, $this->schema()['hint']);
+            self::assertStringContainsString(PackageSchema::UPGRADE_STEPS_UNLOADED, PackageSchema::UPGRADE_HINT_UNLOADED);
+            self::assertSame(1, preg_match_all('/php artisan migrate(?!:)/', PackageSchema::UPGRADE_STEPS_UNLOADED), 'Only the fence migrations run with a plain migrate.');
+            self::assertStringContainsString('run the fence migrations it writes with php artisan migrate', PackageSchema::UPGRADE_STEPS_UNLOADED);
+            foreach ([PackageSchema::UPGRADE_STEPS_UNLOADED, PackageSchema::INSTALL_HINT_UNLOADED, PackageSchema::PUBLISH_MIGRATE_HINT] as $unloaded) {
+                self::assertStringContainsString("out of your tenants' migration path", $unloaded);
+                self::assertStringContainsString('ORRERY_CONNECTION (your default connection when it is empty)', $unloaded);
+            }
+            self::assertMatchesRegularExpression('/php artisan migrate(?!:)/', PackageSchema::UPGRADE_STEPS);
+            self::assertStringContainsString('--path', PackageSchema::UPGRADE_STEPS_UNLOADED);
+            self::assertStringContainsString('ORRERY_CONNECTION', PackageSchema::UPGRADE_STEPS_UNLOADED);
+            PackageSchema::mark($this->mirror());
+
+            PackageSchema::drop($schema);
+            $health = $this->actingAs(new User)->getJson('/orrery/api/health')->assertOk();
+            self::assertSame(['installed' => null, 'expected' => PackageSchema::VERSION, 'hint' => PackageSchema::INSTALL_HINT_UNLOADED], $health->json('schema'));
+            self::assertNull($health->json('windows'), 'An uninstalled mirror answers without reading its tables.');
+            self::assertSame(0, Degradation::record()['dropped'] ?? 0, 'The health tried no read of a missing package table.');
+            self::assertStringNotContainsString('Run php artisan migrate', PackageSchema::INSTALL_HINT_UNLOADED);
+            self::assertStringContainsString('--path', PackageSchema::INSTALL_HINT_UNLOADED);
+
+            $this->app['config']->set('orrery.load_migrations', true);
+            self::assertSame(PackageSchema::INSTALL_HINT, $this->schema()['hint']);
+        } finally {
+            if (! $schema->hasTable(PackageSchema::MARKER)) {
+                PackageSchema::create($schema);
+            }
+
+            PackageSchema::mark($this->mirror());
+        }
+    }
+
+    /**
      * Rejects: a server mirror without any package table (before the
      * first `migrate`, or after a change of orrery.database) that answers 500 because the health
      * reads tables that do not exist, or that is told to drop its tables (UPGRADE_STEPS) instead
