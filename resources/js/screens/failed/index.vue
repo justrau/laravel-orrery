@@ -6,6 +6,7 @@
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
+    import Tabs from '../../components/ui/Tabs.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {bodyWith, isShapeError, objectBody} from '../../shell/data.js';
     import {live, requestLiveRefresh, revealInspector, setToolbar} from '../../shell/store';
@@ -90,6 +91,8 @@
     export default {
         BULK_STORAGE_KEY: GROUPS_BULK_STORAGE_KEY,
 
+        VIEWS: [{key: 'groups', label: 'Groups'}, {key: 'jobs', label: 'Jobs', to: {path: '/jobs', query: {status: 'failed'}}}],
+
         components: {
             BarChart,
             BulkRun,
@@ -98,6 +101,7 @@
             InspectorLayout,
             Notice,
             Sparkline,
+            Tabs,
             'o-button': Button,
         },
 
@@ -739,10 +743,7 @@
         <poll :request="poll" :interval="pollSeconds" />
 
         <toolbar-controls>
-            <div class="o-segmented o-failed__views" role="tablist" aria-label="View">
-                <span class="o-segmented__item o-segmented__item--active" role="tab" aria-selected="true">Groups</span>
-                <router-link :to="{path: '/jobs', query: {status: 'failed'}}" class="o-segmented__item" role="tab" aria-selected="false" data-jobs-view>Jobs</router-link>
-            </div>
+            <tabs class="o-failed__views" :items="$options.VIEWS" model-value="groups" label="View" />
         </toolbar-controls>
 
         <div class="o-failed__filters">

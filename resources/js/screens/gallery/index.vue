@@ -8,6 +8,7 @@
     import Notice from '../../components/ui/Notice.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
+    import Tabs from '../../components/ui/Tabs.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
@@ -114,7 +115,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, ToolbarControls, WaitGauge},
+        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, Tabs, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -136,6 +137,19 @@
                     {key: 'pending', label: 'Pending', value: 128},
                     {key: 'failed', label: 'Failed', value: 23, unknown: true},
                 ],
+                tabsCycles: [
+                    {key: 'c1', label: 'Cycle 1', tone: 'danger'},
+                    {key: 'c2', label: 'Cycle 2', tone: 'danger'},
+                    {key: 'c3', label: 'Cycle 3 · current', tone: 'accent'},
+                ],
+                tabsCycle: 'c3',
+                tabsSignals: [
+                    {key: 'reservation_expired', label: 'Reservation expired', count: '12'},
+                    {key: 'outcome_not_observed', label: 'Outcome not observed', count: null},
+                    {key: 'repeated_releases', label: 'Repeated releases', count: null},
+                ],
+                tabsSignal: 'reservation_expired',
+                tabsViews: [{key: 'groups', label: 'Groups'}, {key: 'jobs', label: 'Jobs', to: '/jobs?status=failed'}],
                 statTilesAtLeast: [
                     {key: 'progress', label: 'Progress', value: '76%', wide: true},
                     {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
@@ -340,6 +354,16 @@
                 <wait-gauge size="large" :oldest-age="134" :threshold="60" :over-limit="true" />
             </div>
         </template>
+
+        <section class="g-section" data-gallery="tabs">
+            <h2 class="g-heading">Tabs</h2>
+            <div class="g-label">Tabs with a status dot (a tablist)</div>
+            <div class="g-row"><tabs :items="tabsCycles" :model-value="tabsCycle" label="Cycles" scroll @update:model-value="tabsCycle = $event" /></div>
+            <div class="g-label">A pressed switch with a count (a filter)</div>
+            <div class="g-row"><tabs :items="tabsSignals" :model-value="tabsSignal" label="Stuck signal" kind="pressed" @update:model-value="tabsSignal = $event" /></div>
+            <div class="g-label">View links: the current view and a link</div>
+            <div class="g-row"><tabs :items="tabsViews" model-value="groups" label="View" /></div>
+        </section>
 
         <section class="g-section" data-gallery="stat-tiles">
             <h2 class="g-heading">StatTiles</h2>
