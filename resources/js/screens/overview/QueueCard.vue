@@ -1,7 +1,8 @@
 <script>
     import Button from '../../components/ui/Button.vue';
-    import Icon from '../../components/ui/Icon.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
+    import {queueStateChip} from '../../support/chips.js';
     import {gaugePause, queueContinueApplies} from '../../support/pause.js';
     import {countOf, limitFooter, num, queueState} from './overview';
 
@@ -18,7 +19,7 @@
      * backlog shows no gauge: the gauge would say "nothing waiting".
      */
     export default {
-        components: {Icon, WaitGauge, 'o-button': Button},
+        components: {StatusChip, WaitGauge, 'o-button': Button},
 
         props: {
             row: {type: Object, required: true},
@@ -32,6 +33,10 @@
         computed: {
             state() {
                 return queueState(this.row);
+            },
+
+            pill() {
+                return queueStateChip(this.state.pill);
             },
 
             footer() {
@@ -77,13 +82,7 @@
          data-queue-card :data-queue="`${row.connection}:${row.name}`">
         <div class="o-qcard__head">
             <div class="o-qcard__name">{{ label }}</div>
-            <div class="o-pill" :class="`o-pill--${state.pill.key}`" :title="state.pill.label" data-pill>
-                <span v-if="state.pill.key === 'running'" class="o-pill__dot"></span>
-                <span v-else-if="state.pill.key === 'quiet'" class="o-pill__dot o-pill__dot--quiet"></span>
-                <icon v-else-if="state.pill.key === 'over'" name="warning-small" :size="10" />
-                <icon v-else-if="state.pill.key === 'paused'" name="paused-small" :size="12" />
-                <span class="o-pill__text">{{ state.pill.label }}</span>
-            </div>
+            <status-chip v-bind="pill" size="compact" :title="pill.label" data-pill />
         </div>
 
         <div class="o-qcard__gauge">
@@ -159,74 +158,6 @@
 
     .o-qcard--paused .o-qcard__name {
         color: var(--color-text-secondary);
-    }
-
-    .o-pill {
-        align-items: center;
-        border-radius: 11px;
-        display: flex;
-        flex-shrink: 1;
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        gap: 4px;
-        height: 22px;
-        line-height: 16px;
-        padding-inline: 7px 8px;
-        white-space: nowrap;
-    }
-
-    .o-pill {
-        min-width: 0;
-    }
-
-    .o-pill__text {
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-
-    .o-pill .o-icon,
-    .o-pill__dot {
-        flex-shrink: 0;
-    }
-
-    .o-pill--running {
-        color: var(--color-text-secondary);
-        font-weight: var(--font-weight-regular, 400);
-        padding-inline: 0;
-    }
-
-    .o-pill__dot {
-        background-color: var(--color-success);
-        border-radius: 50%;
-        height: 7px;
-        width: 7px;
-    }
-
-    .o-pill--over {
-        background-color: var(--color-warning-tint);
-        color: var(--color-warning-text);
-    }
-
-    .o-pill--over .o-icon { color: var(--color-warning); }
-
-    .o-pill--quiet {
-        color: var(--color-warning-text);
-        padding-inline: 0;
-    }
-
-    .o-pill__dot--quiet { background-color: var(--color-warning); }
-
-    .o-pill--paused,
-    .o-pill--unknown,
-    .o-pill--idle {
-        background-color: var(--color-separator);
-        color: var(--color-text-secondary);
-        padding-left: 6px;
-    }
-
-    .o-pill--unknown,
-    .o-pill--idle {
-        padding-left: 8px;
     }
 
     .o-qcard__gauge {

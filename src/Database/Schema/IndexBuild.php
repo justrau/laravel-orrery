@@ -423,7 +423,8 @@ final class IndexBuild
         $schema = $build->scalar('select n.nspname from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = to_regclass(?)', ['"'.str_replace('"', '""', $table).'"']);
 
         if (! is_string($schema)) {
-            throw new IndexBuildRefused('The table orrery_jobs does not exist on the mirror. Run php artisan migrate first.');
+            throw new IndexBuildRefused('The table orrery_jobs does not exist on the mirror. '
+                .(PackageSchema::migrationsLoaded() ? 'Run php artisan migrate first.' : PackageSchema::MIGRATE_STEP_UNLOADED.' first.'));
         }
 
         $line('info', 'Waiting for the index build lock (pg_advisory_lock) ...');
