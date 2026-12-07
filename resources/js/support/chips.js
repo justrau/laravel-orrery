@@ -47,7 +47,7 @@ const QUEUE_STATE_OTHER = {tone: 'neutral', dot: false, icon: null, plain: false
 
 /**
  * The chip of a queue card's state pill (`queueState().pill`, {key, label}
- * of screens/overview/overview.js): {tone, label, dot, icon, plain}. Running
+ * of support/queue-card.js): {tone, label, dot, icon, plain}. Running
  * and Workers quiet are plain text with a dot; Over limit and Paused carry
  * an icon; Unknown, No workers, every other key and a pill without a label
  * are neutral ("Unknown" without a label).
@@ -58,4 +58,24 @@ export function queueStateChip(pill) {
     const label = labelled ? pill.label : 'Unknown';
 
     return {tone: look.tone, label, dot: look.dot, icon: look.icon ? {...look.icon} : null, plain: look.plain};
+}
+
+const INSPECTOR_STATE_CHIPS = {
+    running: {tone: 'success', filled: true},
+    over: {tone: 'warning', filled: false},
+    quiet: {tone: 'warning', filled: false},
+};
+
+/**
+ * The chip of the queue inspector's state (`queueState()` of
+ * screens/queues/queues.js, {kind, label}): {tone, label, filled}. Running
+ * has the filled success look; Over limit and Workers quiet are warning;
+ * Paused, No workers, Unknown, every other kind and a state without a
+ * label are neutral ("Unknown" without a label).
+ */
+export function inspectorStateChip(state) {
+    const labelled = state && typeof state.label === 'string' && state.label !== '';
+    const look = labelled && Object.hasOwn(INSPECTOR_STATE_CHIPS, state.kind) ? INSPECTOR_STATE_CHIPS[state.kind] : {tone: 'neutral', filled: false};
+
+    return {tone: look.tone, label: labelled ? state.label : 'Unknown', filled: look.filled};
 }

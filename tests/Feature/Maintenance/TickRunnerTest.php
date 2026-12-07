@@ -7,6 +7,7 @@ namespace Justrau\Orrery\Tests\Feature\Maintenance;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Justrau\Orrery\Database\Models\Setting;
+use Justrau\Orrery\Database\Schema\PackageSchema;
 use Justrau\Orrery\Maintenance\TickBudget;
 use Justrau\Orrery\Maintenance\TickPhase;
 use Justrau\Orrery\Maintenance\TickRunner;
@@ -64,6 +65,27 @@ final class TickRunnerTest extends TestCase
             self::assertStringContainsString('migrate', $lines[0]);
             self::assertSame([], self::$log, "a phase ran without {$table}");
         }
+    }
+
+    /**
+     * Rejects: with orrery.load_migrations false, a missing-table warning that says a plain
+     * `php artisan migrate`, which runs no package migration then.
+     */
+    #[FreshSchema]
+    public function test_the_missing_tables_warning_follows_the_migration_loading(): void
+    {
+        $this->app['config']->set('orrery.load_migrations', false);
+        $this->mirrorSchema()->rename('orrery_jobs', 'orrery_jobs_hidden');
+
+        try {
+            Artisan::call('orrery:tick');
+            $output = (string) preg_replace('/\s+/', ' ', Artisan::output());
+        } finally {
+            $this->mirrorSchema()->rename('orrery_jobs_hidden', 'orrery_jobs');
+        }
+
+        self::assertStringContainsString(PackageSchema::MIGRATE_STEP_UNLOADED.'.', $output);
+        self::assertStringNotContainsString('php artisan migrate', $output);
     }
 
     /**

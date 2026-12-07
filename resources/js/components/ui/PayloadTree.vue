@@ -1,5 +1,5 @@
 <script>
-    import {treeNode, treeSummary, visibleChildren} from './detail.js';
+    import {treeNode, treeSummary, visibleChildren} from '../../support/payload-tree.js';
 
     /** The children of a container that one "Show more" adds. */
     const PAGE = 200;
@@ -9,7 +9,7 @@
      * the command, the payload envelope or the context of a job, as the
      * server built it. The browser never unserializes anything: the server
      * already parsed the serialized PHP into plain data, and this component
-     * only draws it (detail.js treeNode() classifies each value).
+     * only draws it (support/payload-tree.js treeNode() classifies each value).
      *
      * - Values are text, never markup. A value that is not shown is a dashed
      *   box with its reason and size (omitted, unavailable, closure,

@@ -71,6 +71,36 @@ final class InstallSchemaReportTest extends TestCase
     }
 
     /**
+     * Rejects: with orrery.load_migrations false, an install that tells the operator only to
+     * run `php artisan migrate`, which finds the new migration neither loaded nor published.
+     * Still passes: an install that prints both hints (the default case below checks only that
+     * the publish hint is absent).
+     */
+    public function test_install_names_the_publish_step_when_the_migrations_are_not_loaded(): void
+    {
+        if ($this->app->make(PackageSession::class)->mirrorIsSibling()) {
+            self::markTestSkipped('The run\'s mirror is the sibling file, which upgrades itself.');
+        }
+
+        $next = PackageSchema::VERSION + 1;
+
+        try {
+            PackageSchema::useUpgradesForTesting([], $next);
+            $this->setMarker(PackageSchema::BASELINE);
+            self::assertStringNotContainsString(PackageSchema::PUBLISH_MIGRATE_HINT, $this->install());
+
+            $this->app['config']->set('orrery.load_migrations', false);
+            $output = $this->install();
+            self::assertStringContainsString('The Orrery schema is at version '.PackageSchema::BASELINE."; this release expects version {$next}. ".PackageSchema::PUBLISH_MIGRATE_HINT, $output);
+            self::assertStringContainsString(PackageSchema::MIGRATE_STEP_UNLOADED.' to create the orrery_* tables. '.rtrim(PackageSchema::KEEP_OUT, '.'), preg_replace('/\s+/', ' ', $output));
+            self::assertStringNotContainsString('Run "php artisan migrate"', $output);
+        } finally {
+            PackageSchema::useUpgradesForTesting(null);
+            PackageSchema::mark($this->mirror());
+        }
+    }
+
+    /**
      * Rejects: an install that leaves a complete schema whose marker table holds no row (a
      * database loaded from a schema dump) without its marker, so it keeps calling it a schema
      * from before Orrery 0.1, or that drops or empties a table to fix it.
@@ -109,6 +139,9 @@ final class InstallSchemaReportTest extends TestCase
             $output = $this->install();
             self::assertStringContainsString('The Orrery schema version is unknown; this release expects version '.PackageSchema::VERSION.'. '.PackageSchema::INSTALL_HINT, $output);
             self::assertStringNotContainsString('orrery:resolve', $output, 'Not the pre-v0.1 path, which drops every package table.');
+
+            $this->app['config']->set('orrery.load_migrations', false);
+            self::assertStringContainsString('The Orrery schema version is unknown; this release expects version '.PackageSchema::VERSION.'. '.PackageSchema::INSTALL_HINT_UNLOADED, $this->install());
         } finally {
             PackageSchema::create($schema);
             PackageSchema::mark($this->mirror());

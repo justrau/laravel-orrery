@@ -4,14 +4,17 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
+    import StaleLine from '../../components/ui/StaleLine.vue';
+    import Tabs from '../../components/ui/Tabs.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {bodyWith} from '../../shell/data.js';
     import {live, setToolbar} from '../../shell/store';
     import {listSource} from '../../support/bulk.js';
     import {mergeQuery} from '../../support/filters.js';
     import {filterKey, filtersFromQuery, pageRows, queryProblem, searchLimitedText} from '../../support/lists.js';
-    import {formatClock, nowSeconds, timeZoneLabel} from '../../support/time.js';
+    import {nowSeconds, timeZoneLabel} from '../../support/time.js';
     import {codeText, unknownReasonLabel, unknownReasonText} from '../../support/wording.js';
     import {
         autoLoadApplies,
@@ -33,6 +36,7 @@
         listFailure,
         JOBS_PER_PAGE,
         listOrder,
+        listStaleText,
         markedText,
         mergeBarChange,
         mismatchAction,
@@ -109,7 +113,7 @@
      * - A row opens /jobs/:uuid (the Job detail).
      */
     export default {
-        components: {BulkRun, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, 'o-button': Button},
+        components: {BulkRun, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, StaleLine, Tabs, 'o-button': Button},
 
         beforeRouteLeave(to) {
             // A run stops when the screen unmounts: ask first (BulkRun keeps nothing running elsewhere).
@@ -594,13 +598,13 @@
                 }
             },
 
-            formatClock,
             attemptsText,
             availableText,
             compactLine,
             enforcedRuleText,
             jobLink,
             leaseCell,
+            listStaleText,
             markedText,
             operationCell,
             pagerShown,
@@ -644,14 +648,7 @@
             <filter-bar :filters="barFilters" tabs :counts="counts" :fields="fields" :sync-url="!isStuck" @change="onBarChange" />
 
             <div v-if="isStuck" class="o-jobs__signals">
-                <div class="o-jobs__segmented" role="group" aria-label="Stuck signal">
-                    <button v-for="tab in signalTabs" :key="tab.key" type="button" class="o-jobs__segment"
-                            :class="{'o-jobs__segment--active': tab.active}" :aria-pressed="tab.active ? 'true' : 'false'"
-                            @click="selectSignal(tab.key)">
-                        <span>{{ tab.label }}</span>
-                        <span v-if="tab.count !== null" class="o-jobs__segment-count">{{ tab.count }}</span>
-                    </button>
-                </div>
+                <tabs :items="signalTabs" :model-value="signal" label="Stuck signal" kind="pressed" @update:model-value="selectSignal" />
                 <span class="o-jobs__muted">Evidence only: a signal never says that a process crashed or that the job will be picked up.</span>
             </div>
 
@@ -726,27 +723,18 @@
             <confirm-sheet :open="leave.open" title="Leave this screen?" :message="leaveText" confirm-label="Leave"
                            tone="danger" :snapshot-key="leave.key" @confirm="confirmLeave" @cancel="cancelLeave" />
 
-            <div v-if="stale && response" class="o-jobs__stale" role="status">
-                <span class="o-jobs__stale-dot" aria-hidden="true"></span>
-                <span class="o-jobs__stale-text">The last refresh of this list failed. Showing rows from {{ formatClock(updatedAt) }}.</span>
-                <button type="button" class="o-jobs__link" @click="retryNow">Retry now</button>
-            </div>
+            <stale-line v-if="stale && response" :text="listStaleText(updatedAt)" retry-label="Retry now"
+                        role="status" @retry="retryNow" />
 
-            <div v-if="failure && failure.kind === 'index_missing'" class="o-jobs__state">
-                <div class="o-jobs__state-title">{{ failure.title }}</div>
+            <empty-state v-if="failure && failure.kind === 'index_missing'" :title="failure.title">
                 <code v-if="failure.hint" class="o-jobs__hint">{{ failure.hint }}</code>
                 <div class="o-jobs__muted">{{ failure.text }}</div>
-            </div>
+            </empty-state>
 
-            <div v-else-if="failure" class="o-jobs__state" role="alert">
-                <svg width="26" height="26" viewBox="0 0 20 20" aria-hidden="true" class="o-jobs__state-icon">
-                    <circle cx="10" cy="10" r="8" /><path d="M10 6v5" /><circle cx="10" cy="14" r="1" class="o-jobs__state-dot" />
-                </svg>
-                <div class="o-jobs__state-title">{{ failure.title }}</div>
-                <div class="o-jobs__muted">{{ failure.text }}</div>
+            <empty-state v-else-if="failure" :title="failure.title" :text="failure.text" icon="error" role="alert">
                 <o-button v-if="failure.kind === 'filter'" variant="write" data-clear-invalid-filter @click="clearFilters">Clear filters</o-button>
                 <o-button v-else variant="write" @click="retryNow">Try again</o-button>
-            </div>
+            </empty-state>
 
             <div v-else-if="loading && !response" class="o-jobs__table-box" aria-busy="true" aria-label="Loading">
                 <div class="o-jobs__skeleton-head"></div>
@@ -759,14 +747,9 @@
                 </div>
             </div>
 
-            <div v-else-if="response && !rows.length" class="o-jobs__state">
-                <svg v-if="!empty.filtered && !empty.partial" width="28" height="28" viewBox="0 0 16 16" aria-hidden="true" class="o-jobs__state-ok">
-                    <circle cx="8" cy="8" r="5.8" /><path d="M5.4 8.2l1.8 1.8 3.4-3.6" />
-                </svg>
-                <div class="o-jobs__state-title">{{ empty.title }}</div>
-                <div class="o-jobs__muted o-jobs__center">{{ empty.text }}</div>
+            <empty-state v-else-if="response && !rows.length" :title="empty.title" :text="empty.text" :icon="!empty.filtered && !empty.partial ? 'ok' : null">
                 <button v-if="empty.filtered" type="button" class="o-jobs__link" @click="clearFilters">Clear filters</button>
-            </div>
+            </empty-state>
 
             <template v-else-if="response">
                 <div class="o-jobs__table-box o-jobs__wide" :class="{'o-jobs__table-box--stale': stale}">
@@ -906,10 +889,6 @@
         color: var(--color-text-tertiary);
     }
 
-    .o-jobs__center {
-        text-align: center;
-    }
-
     .o-jobs__mono {
         font-family: var(--font-mono);
         font-size: var(--text-caption);
@@ -934,43 +913,6 @@
         line-height: var(--leading-table);
     }
 
-    .o-jobs__segmented {
-        align-items: center;
-        background-color: var(--color-separator);
-        border-radius: 7px;
-        display: flex;
-        flex-wrap: wrap;
-        padding: 2px;
-    }
-
-    .o-jobs__segment {
-        align-items: baseline;
-        background: transparent;
-        border: 0;
-        border-radius: 5px;
-        color: var(--color-text);
-        cursor: pointer;
-        display: flex;
-        font-family: var(--font-sans);
-        font-size: var(--text-table);
-        gap: 6px;
-        line-height: var(--leading-table);
-        padding: 3px 11px;
-    }
-
-    .o-jobs__segment--active {
-        background-color: var(--color-bg);
-        box-shadow: var(--shadow-raised);
-        font-weight: var(--font-weight-semibold);
-    }
-
-    .o-jobs__segment-count {
-        color: var(--color-text-secondary);
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-regular);
-    }
-
-    .o-jobs__segment:focus-visible,
     .o-jobs__link:focus-visible,
     .o-jobs__new:focus-visible,
     .o-jobs__switch:focus-visible,
@@ -1203,31 +1145,6 @@
         flex-shrink: 0;
     }
 
-    .o-jobs__stale {
-        align-items: center;
-        background-color: var(--color-warning-tint);
-        border: 1px solid var(--color-separator);
-        border-radius: 8px;
-        display: flex;
-        font-size: var(--text-table);
-        gap: 10px;
-        line-height: var(--leading-table);
-        padding: 10px 14px;
-    }
-
-    .o-jobs__stale-dot {
-        background-color: var(--color-warning);
-        border-radius: 50%;
-        flex-shrink: 0;
-        height: 7px;
-        width: 7px;
-    }
-
-    .o-jobs__stale-text {
-        color: var(--color-text);
-        flex-grow: 1;
-    }
-
     .o-jobs__link {
         background: transparent;
         border: 0;
@@ -1241,53 +1158,7 @@
         white-space: nowrap;
     }
 
-    /* The states: index missing, error, empty. */
-    .o-jobs__state {
-        align-items: center;
-        background-color: var(--color-bg);
-        border: 1px solid var(--color-separator);
-        border-radius: var(--radius-card);
-        display: flex;
-        flex-direction: column;
-        font-size: var(--text-table);
-        gap: 8px;
-        line-height: var(--leading-table);
-        padding: 28px 20px;
-    }
-
-    .o-jobs__state-title {
-        color: var(--color-text);
-        font-size: var(--text-body);
-        font-weight: var(--font-weight-semibold);
-        line-height: var(--leading-body);
-        text-align: center;
-    }
-
-    .o-jobs__state-icon circle:first-child {
-        fill: var(--color-danger-tint);
-        stroke: var(--color-danger);
-        stroke-width: 1.4;
-    }
-
-    .o-jobs__state-icon path {
-        stroke: var(--color-danger);
-        stroke-linecap: round;
-        stroke-width: 1.6;
-    }
-
-    .o-jobs__state-icon .o-jobs__state-dot {
-        fill: var(--color-danger);
-    }
-
-    .o-jobs__state-ok circle,
-    .o-jobs__state-ok path {
-        fill: none;
-        stroke: var(--color-success);
-        stroke-linecap: round;
-        stroke-linejoin: round;
-        stroke-width: 1.2;
-    }
-
+    /* The command of a missing index. */
     .o-jobs__hint {
         background-color: var(--color-subtle);
         border: 1px solid var(--color-separator);

@@ -4,10 +4,12 @@
     import Button from '../../components/ui/Button.vue';
     import Icon from '../../components/ui/Icon.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
     import {setToolbar} from '../../shell/store';
+    import {formatRuntimeMs} from '../../support/time.js';
     import {
         POLL_SECONDS,
         SPANS,
@@ -29,7 +31,6 @@
         notListedText,
         peakText,
         queryFor,
-        runtimeText,
         selectedFromQuery,
         seriesParams,
         unexpectedAnswer,
@@ -67,13 +68,13 @@
      *   the Jobs list) are in classes.js.
      */
     export default {
-        components: {BarChart, Icon, InspectorLayout, Notice, Sparkline, ToolbarControls, 'o-button': Button},
+        components: {BarChart, Icon, InspectorLayout, Notice, Segmented, Sparkline, ToolbarControls, 'o-button': Button},
 
         data() {
             return {
                 pollSeconds: POLL_SECONDS,
-                windows: WINDOWS,
-                spans: Object.keys(SPANS),
+                windowOptions: WINDOWS.map(entry => ({key: entry, label: `${entry} min`})),
+                spanOptions: Object.keys(SPANS).map(entry => ({key: entry, label: entry === '1h' ? '1 h' : '24 h'})),
                 span: DEFAULT_SPAN,
                 data: null,
                 dataWindow: null,
@@ -201,7 +202,7 @@
             compactParts,
             emptyText,
             inText,
-            runtimeText,
+            formatRuntimeMs,
             windowLine,
             peakText,
             lastFullMinuteText,
@@ -357,19 +358,12 @@
 
         <!-- The window: in the toolbar, and at the top of the page below 768 px, where the toolbar has no room. -->
         <toolbar-controls v-if="!narrow">
-            <div class="o-classes__segmented" role="group" aria-label="Window">
-                <button v-for="entry in windows" :key="entry" type="button" class="o-classes__segment"
-                        :class="{'o-classes__segment--active': entry === window}" :aria-pressed="entry === window ? 'true' : 'false'"
-                        :data-window="entry" @click="setWindow(entry)">{{ entry }} min</button>
-            </div>
+            <segmented :options="windowOptions" :model-value="window" label="Window" data-key="window" @update:model-value="setWindow" />
         </toolbar-controls>
 
         <div class="o-classes">
-            <div v-if="narrow" class="o-classes__segmented o-classes__segmented--page" role="group" aria-label="Window">
-                <button v-for="entry in windows" :key="entry" type="button" class="o-classes__segment"
-                        :class="{'o-classes__segment--active': entry === window}" :aria-pressed="entry === window ? 'true' : 'false'"
-                        :data-window="entry" @click="setWindow(entry)">{{ entry }} min</button>
-            </div>
+            <segmented v-if="narrow" class="o-classes__segmented--page" :options="windowOptions" :model-value="window" label="Window" data-key="window"
+                       @update:model-value="setWindow" />
 
             <!-- The live region of the uncounted minutes stays mounted through every state, so a screen reader hears its first text too. -->
             <span class="o-classes__sr" role="status" aria-live="polite" data-unknown-status>{{ announcement }}</span>
@@ -419,7 +413,7 @@
                             <span class="o-classes__num o-classes__num--in" :class="{'o-classes__num--unknown': row.pushed === null}"
                                   :title="row.pushed === null ? 'Arrivals unknown for a minute of the window' : null" data-in>{{ inText(row.pushed) }}</span>
                             <span class="o-classes__num o-classes__num--runtime" :class="{'o-classes__num--unknown': row.runtimeAvgMs === null}"
-                                  data-runtime>{{ runtimeText(row.runtimeAvgMs) }}</span>
+                                  data-runtime>{{ formatRuntimeMs(row.runtimeAvgMs) }}</span>
                             <span class="o-classes__compact" data-compact>
                                 <span v-for="part in compactParts(row)" :key="part.key" :class="{'o-classes__compact--danger': part.tone === 'danger'}">{{ part.text }}</span>
                             </span>
@@ -455,11 +449,7 @@
                 </div>
 
                 <div class="o-inspector__controls">
-                    <div class="o-classes__segmented" role="group" aria-label="Chart span">
-                        <button v-for="entry in spans" :key="entry" type="button" class="o-classes__segment"
-                                :class="{'o-classes__segment--active': entry === span}" :aria-pressed="entry === span ? 'true' : 'false'"
-                                :data-span="entry" @click="span = entry">{{ entry === '1h' ? '1 h' : '24 h' }}</button>
-                    </div>
+                    <segmented :options="spanOptions" :model-value="span" label="Chart span" data-key="span" @update:model-value="span = $event" />
                     <router-link :to="jobsTarget" class="o-classes__link" data-jobs-link>Open in Jobs ›</router-link>
                     <button type="button" class="o-inspector__close" aria-label="Close the inspector" data-close @click="close">×</button>
                 </div>
@@ -500,7 +490,7 @@
                     <div class="o-inspector__section o-inspector__section--ruled">
                         <div class="o-inspector__section-head">
                             <span class="o-inspector__section-title">Average runtime</span>
-                            <span class="o-inspector__section-note" data-window-runtime>{{ selectedRow ? `${runtimeText(selectedRow.runtimeAvgMs)} · last ${window} min` : lastFullMinuteText(shownSeries, 'runtime_avg_ms', runtimeText) }}</span>
+                            <span class="o-inspector__section-note" data-window-runtime>{{ selectedRow ? `${formatRuntimeMs(selectedRow.runtimeAvgMs)} · last ${window} min` : lastFullMinuteText(shownSeries, 'runtime_avg_ms', formatRuntimeMs) }}</span>
                         </div>
                         <sparkline v-if="sparkMinutes" :from="sparkMinutes.from" :to="sparkMinutes.to" :bucket-seconds="shownSeries.bucketSeconds" :buckets="sparkMinutes.buckets"
                                    value-key="runtime_avg_ms" :retention-from="shownSeries.retentionFrom.completed" variant="line" color="var(--color-warning-text)"
@@ -701,38 +691,10 @@
         margin: 0;
     }
 
-    .o-classes__segmented {
-        align-items: center;
-        background-color: color-mix(in srgb, var(--color-text) 7%, transparent);
-        border-radius: 7px;
-        display: flex;
-        padding: 2px;
-    }
-
     .o-classes__segmented--page {
         align-self: flex-start;
     }
 
-    .o-classes__segment {
-        background: transparent;
-        border: 0;
-        border-radius: 5px;
-        color: var(--color-text);
-        cursor: pointer;
-        font-family: var(--font-sans);
-        font-size: var(--text-table);
-        line-height: var(--leading-table);
-        padding: 3px 12px;
-        white-space: nowrap;
-    }
-
-    .o-classes__segment--active {
-        background-color: var(--color-bg);
-        box-shadow: var(--shadow-raised);
-        font-weight: var(--font-weight-semibold);
-    }
-
-    .o-classes__segment:focus-visible,
     .o-classes__link:focus-visible,
     .o-inspector__close:focus-visible {
         outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);

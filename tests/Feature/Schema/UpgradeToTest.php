@@ -107,6 +107,18 @@ final class UpgradeToTest extends TestCase
                 self::assertStringContainsString('is from before Orrery 0.1, so this migration cannot upgrade it. '.PackageSchema::UPGRADE_STEPS, $refused->getMessage());
             }
 
+            // With orrery.load_migrations false the steps run the migrations with --path.
+            $this->app['config']->set('orrery.load_migrations', false);
+
+            try {
+                PackageSchema::upgradeTo($this->ownName(), $next);
+                self::fail('A schema from before the baseline was upgraded.');
+            } catch (RuntimeException $refused) {
+                self::assertStringContainsString('is from before Orrery 0.1, so this migration cannot upgrade it. '.PackageSchema::UPGRADE_STEPS_UNLOADED, $refused->getMessage());
+            } finally {
+                $this->app['config']->set('orrery.load_migrations', true);
+            }
+
             self::assertSame($marker, PackageSchema::installedVersion($mirror));
             self::assertFalse($ran, 'No step ran.');
 
@@ -130,6 +142,12 @@ final class UpgradeToTest extends TestCase
                 .'Run php artisan migrate:refresh --path=database/migrations/2026_09_23_000000_create_orrery_tables.php --realpath to create them on this connection.');
             self::assertFalse(PackageSchema::hasPackageTables($mirror), 'The refusal created nothing.');
             self::assertFalse($ran);
+
+            $this->app['config']->set('orrery.load_migrations', false);
+            $this->assertRefused($next, "The Orrery mirror connection {$mirror->getName()} holds no Orrery tables, so this migration has nothing to upgrade: "
+                .'the package migration ran on another database before orrery.database changed. '
+                .'Run php artisan migrate:refresh --database=<ORRERY_CONNECTION> --path=<main-migration-path> --realpath to create them on this connection.');
+            $this->app['config']->set('orrery.load_migrations', true);
         } finally {
             PackageSchema::create($mirror->getSchemaBuilder());
             PackageSchema::mark($mirror);

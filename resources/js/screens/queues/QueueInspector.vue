@@ -1,10 +1,13 @@
 <script>
     import Button from '../../components/ui/Button.vue';
+    import StatusChip from '../../components/ui/StatusChip.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import {workerState} from '../../shell/data.js';
+    import {inspectorStateChip} from '../../support/chips.js';
     import {gaugePause, queueContinueApplies} from '../../support/pause.js';
     import {formatCount, formatDayMinuteZoned, formatHourMinuteZoned, formatLimit} from '../../support/time';
-    import BacklogChart from './BacklogChart.vue';
+    import BacklogChart from '../../components/ui/BacklogChart.vue';
+    import {markerName} from '../../support/markers.js';
     import {
         TERMINATE_TEXT,
         backlogStatus,
@@ -13,7 +16,6 @@
         growthSince,
         growthText,
         inOutBars,
-        markerName,
         markersIn,
         isPaused,
         pauseHint,
@@ -37,7 +39,7 @@
      * frozen selection.
      */
     export default {
-        components: {BacklogChart, WaitGauge, 'o-button': Button},
+        components: {BacklogChart, StatusChip, WaitGauge, 'o-button': Button},
 
         props: {
             row: {type: Object, default: null},
@@ -62,6 +64,10 @@
         computed: {
             state() {
                 return this.row ? queueState(this.row, this.now) : null;
+            },
+
+            stateChip() {
+                return inspectorStateChip(this.state);
             },
 
             summary() {
@@ -229,7 +235,7 @@
                 <div class="o-qi__eyebrow">Queue · {{ row.connection }}</div>
                 <div class="o-qi__title-row">
                     <div class="o-qi__title" data-inspector-title :title="row.name">{{ row.name }}</div>
-                    <span class="o-pill" :class="`o-pill--${state.kind}`" :title="state.label" data-state-pill>{{ state.label }}</span>
+                    <status-chip :tone="stateChip.tone" :label="stateChip.label" :filled="stateChip.filled" size="compact" :title="stateChip.label" data-state-pill />
                 </div>
                 <div class="o-qi__muted" data-inspector-summary>{{ summary }}</div>
                 <div class="o-qi__actions">
@@ -641,23 +647,4 @@
         gap: 6px;
     }
 
-    .o-pill {
-        align-items: center;
-        border-radius: 11px;
-        display: inline-flex;
-        flex-shrink: 0;
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-semibold);
-        height: 22px;
-        line-height: 16px;
-        padding-inline: 8px;
-        white-space: nowrap;
-    }
-
-    .o-pill--over,
-    .o-pill--quiet { background-color: var(--color-warning-tint); color: var(--color-warning-text); }
-    .o-pill--paused,
-    .o-pill--unknown,
-    .o-pill--idle { background-color: var(--color-subtle); color: var(--color-text-secondary); }
-    .o-pill--running { background-color: color-mix(in srgb, var(--color-success) 14%, transparent); color: var(--color-text); }
 </style>

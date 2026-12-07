@@ -16,7 +16,7 @@
  */
 
 import {codeText} from '../../support/wording.js';
-import {formatCount, formatDuration, formatHourMinute, timeZoneLabel, toSeconds} from '../../support/time.js';
+import {formatCount, formatHourMinute, formatRuntimeMs, timeZoneLabel, toSeconds} from '../../support/time.js';
 
 /** The windows of the table, in minutes (the API takes 5..60). */
 export const WINDOWS = Object.freeze([15, 60]);
@@ -131,21 +131,6 @@ export function countTitle(value, complete, noun) {
 /** The arrivals ("In"): an exact sum, or "—" when a minute's arrivals are unknown. */
 export function inText(pushed) {
     return pushed === null || pushed === undefined ? MISSING : formatCount(pushed);
-}
-
-/** An average runtime in milliseconds: "340 ms", "1.2 s", "4 min 12 s", or "—" without a run. */
-export function runtimeText(ms) {
-    const value = toSeconds(ms);
-
-    if (value === null || value < 0) return MISSING;
-    if (Math.round(value) < 1000) return `${Math.round(value)} ms`;
-
-    // Rounded to a tenth: 999.6 ms is "1.0 s", and 59,999 ms is "1 min" as 60,000 ms is, never "1000 ms" or "60.0 s".
-    const seconds = (value / 1000).toFixed(1);
-
-    if (value < 60000) return seconds === '60.0' ? formatDuration(60) : `${seconds} s`;
-
-    return formatDuration(value / 1000);
 }
 
 /**
@@ -345,7 +330,7 @@ export function compactParts(row) {
         {key: 'completed', text: `${countText(row.completed, row.complete)} done`, tone: null},
         {key: 'failed', text: `${countText(row.failed, row.complete)} failed`, tone: row.failed > 0 ? 'danger' : null},
         {key: 'pushed', text: `${inText(row.pushed)} in`, tone: null},
-        {key: 'runtime', text: row.runtimeAvgMs === null ? `runtime ${MISSING}` : `${runtimeText(row.runtimeAvgMs)} avg`, tone: null},
+        {key: 'runtime', text: row.runtimeAvgMs === null ? `runtime ${MISSING}` : `${formatRuntimeMs(row.runtimeAvgMs)} avg`, tone: null},
     ];
 }
 
