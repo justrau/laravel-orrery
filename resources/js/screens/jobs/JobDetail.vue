@@ -3,6 +3,7 @@
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import Notice from '../../components/ui/Notice.vue';
     import StatusChip from '../../components/ui/StatusChip.vue';
+    import Tabs from '../../components/ui/Tabs.vue';
     import {BACKGROUND_HANDLES} from '../../shell/poll.js';
     import {requestLiveRefresh, setToolbar} from '../../shell/store.js';
     import {closedRunPanel, runPanelCaption, runPanelClosed, runPanelFailed, runPanelForRef, runPanelOpened, runPanelRead, runRecordBody} from '../../support/bulk.js';
@@ -51,7 +52,7 @@
         writeRequest,
     } from './detail.js';
     import {enforcedRuleText, livenessText, signalText, signalsEmptyText} from './rules.js';
-    import PayloadTree from './PayloadTree.vue';
+    import PayloadTree from '../../components/ui/PayloadTree.vue';
 
     /** The detail polls every 10 s, as the shell does. */
     const POLL_SECONDS = 10;
@@ -87,7 +88,9 @@
      * The rules are in detail.js and rules.js; this file only draws them.
      */
     export default {
-        components: {'o-button': Button, ConfirmSheet, Notice, PayloadTree, StatusChip},
+        DATA_TABS: [{key: 'command', label: 'Command'}, {key: 'envelope', label: 'Envelope'}, {key: 'context', label: 'Context'}],
+
+        components: {'o-button': Button, ConfirmSheet, Notice, PayloadTree, StatusChip, Tabs},
 
         props: {
             uuid: {type: String, default: null},
@@ -888,7 +891,7 @@
                         <div v-if="worker" class="o-jd__worker">
                             <span class="o-jd__caps">Worker</span>
                             <span class="o-jd__mono">{{ worker.worker || '—' }}</span>
-                            <span class="o-jd__liveness" :class="`o-jd__liveness--${worker.tone}`"><span class="o-jd__chip-dot"></span>{{ worker.label }}</span>
+                            <status-chip :tone="worker.tone" :label="worker.label" :title="worker.label" dot size="compact" data-liveness />
                             <span class="o-jd__muted">{{ worker.lease }}</span>
                         </div>
                         <div class="o-jd__signals">
@@ -909,13 +912,8 @@
                     <section class="o-jd__section" aria-label="Cycles">
                         <div class="o-jd__section-head">
                             <h3 class="o-jd__section-title">Cycles</h3>
-                            <div v-if="tabs.length" class="o-jd__segmented" role="tablist" aria-label="Cycles">
-                                <button v-for="tab in tabs" :key="tab.key" type="button" role="tab" class="o-jd__segment"
-                                        :class="{'o-jd__segment--on': currentTab && tab.key === currentTab.key}"
-                                        :aria-selected="currentTab && tab.key === currentTab.key ? 'true' : 'false'" @click="selectCycle(tab.key)">
-                                    {{ tab.label }}<span class="o-jd__dot" :class="`o-jd__dot--${tab.tone}`"></span>
-                                </button>
-                            </div>
+                            <tabs v-if="tabs.length" :items="tabs" :model-value="currentTab ? currentTab.key : null" label="Cycles" scroll
+                                  @update:model-value="selectCycle" />
                         </div>
 
                         <div v-if="!tabs.length" class="o-jd__muted">The cycles could not be read.</div>
@@ -1051,10 +1049,8 @@
                                 <h3 class="o-jd__section-title">Data</h3><span class="o-jd__fold-chevron" :class="{'o-jd__fold-chevron--open': sectionOpen('data')}">›</span>
                             </button>
                             <h3 v-else class="o-jd__section-title">Data</h3>
-                            <div v-if="sectionOpen('data')" class="o-jd__segmented" role="tablist" aria-label="Data">
-                                <button v-for="tab in [['command', 'Command'], ['envelope', 'Envelope'], ['context', 'Context']]" :key="tab[0]" type="button" role="tab"
-                                        class="o-jd__segment" :class="{'o-jd__segment--on': dataTab === tab[0]}" :aria-selected="dataTab === tab[0] ? 'true' : 'false'" @click="dataTab = tab[0]">{{ tab[1] }}</button>
-                            </div>
+                            <tabs v-if="sectionOpen('data')" :items="$options.DATA_TABS" :model-value="dataTab" label="Data" scroll
+                                  @update:model-value="dataTab = $event" />
                             <span class="o-jd__data-note">Built on the server from the stored payload. Dashed boxes are values that are not shown.</span>
                         </div>
                         <div v-if="sectionOpen('data')" class="o-jd__card o-jd__tree-box">
@@ -1312,7 +1308,6 @@
     .o-jd__link-button:focus-visible,
     .o-jd__copy:focus-visible,
     .o-jd__icon-button:focus-visible,
-    .o-jd__segment:focus-visible,
     .o-jd__fold:focus-visible,
     .o-jd__history-open:focus-visible,
     .o-jd__tag:focus-visible {
@@ -1402,25 +1397,6 @@
         flex-wrap: wrap;
         gap: 10px;
         min-width: 0;
-    }
-
-    .o-jd__liveness {
-        align-items: center;
-        border-radius: 10px;
-        display: inline-flex;
-        flex-shrink: 0;
-        font-weight: var(--font-weight-semibold);
-        gap: 5px;
-        height: 22px;
-        padding-inline: 9px;
-    }
-
-    .o-jd__chip-dot {
-        background-color: currentColor;
-        border-radius: 50%;
-        flex-shrink: 0;
-        height: 7px;
-        width: 7px;
     }
 
     .o-jd__title {
@@ -1557,10 +1533,6 @@
 
     .o-jd__worker { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
     .o-jd__worker .o-jd__mono { overflow-wrap: anywhere; }
-    .o-jd__liveness { font-size: var(--text-caption); height: 20px; padding-inline: 8px; }
-    .o-jd__liveness--success { background-color: var(--color-success-tint); color: var(--color-success-text); }
-    .o-jd__liveness--warning { background-color: var(--color-warning-tint); color: var(--color-warning-text); }
-    .o-jd__liveness--unknown { background-color: var(--color-sidebar); color: var(--color-text-secondary); }
     .o-jd__signals, .o-jd__rule-now { display: flex; flex-direction: column; gap: 6px; }
     .o-jd__signal-list { margin: 0; padding-left: 18px; }
     .o-jd__signal-list li { color: var(--color-warning-text); overflow-wrap: anywhere; }
@@ -1611,51 +1583,6 @@
     }
 
     .o-jd--phone .o-jd__data-note { text-align: left; }
-
-    /* Up to 52 cycle tabs: the control scrolls inside itself, never the page. */
-    .o-jd__segmented {
-        align-items: center;
-        background-color: var(--color-separator);
-        border-radius: 7px;
-        display: flex;
-        flex-shrink: 1;
-        flex-wrap: nowrap;
-        gap: 0;
-        max-width: 100%;
-        min-width: 0;
-        overflow-x: auto;
-        padding: 2px;
-        scrollbar-width: thin;
-    }
-
-    .o-jd__segment {
-        align-items: center;
-        flex-shrink: 0;
-        background: none;
-        border: none;
-        border-radius: 5px;
-        color: var(--color-text);
-        cursor: pointer;
-        display: inline-flex;
-        font-family: var(--font-sans);
-        font-size: var(--text-table);
-        gap: 6px;
-        line-height: 18px;
-        padding: 3px 11px;
-        white-space: nowrap;
-    }
-
-    .o-jd__segment--on {
-        background-color: var(--color-bg);
-        box-shadow: var(--shadow-raised);
-        font-weight: var(--font-weight-semibold);
-    }
-
-    .o-jd__dot { border-radius: 50%; flex-shrink: 0; height: 6px; width: 6px; }
-    .o-jd__dot--danger { background-color: var(--color-danger); }
-    .o-jd__dot--success { background-color: var(--color-success); }
-    .o-jd__dot--accent { background-color: var(--color-accent); }
-    .o-jd__dot--neutral { background-color: var(--color-text-tertiary); }
 
     .o-jd__card {
         background-color: var(--color-bg);

@@ -11,9 +11,9 @@ import {
     clearSheet,
     connectionSections,
     controlBodies,
-    controlNotice,
     controlConfirmLabel,
     controlMessage,
+    controlNotice,
     controlTitle,
     currentJob,
     diffText,
@@ -29,9 +29,9 @@ import {
     growthText,
     inOutBars,
     inOutText,
-    queueRequest,
+    isPaused,
+    keptFor,
     limitText,
-    markerName,
     markersIn,
     mergeFailures,
     MIN_DIFF,
@@ -39,15 +39,14 @@ import {
     normalizeRow,
     normalizeWorkload,
     num,
-    isPaused,
     pausedFrom,
     pausedTitle,
-    keptFor,
-    retentionText,
-    queueJobsLinks,
     pauseHint,
+    queueJobsLinks,
+    queueRequest,
     queueState,
     rateText,
+    retentionText,
     retryLabel,
     runtimeText,
     sectionPausedBroadly,
@@ -436,11 +435,7 @@ test('normalizeMarkers keeps known kinds, oldest first', () => {
 });
 
 // Rejects: a closed window that keeps a marker at `to`.
-test('markerName and markersIn', () => {
-    assert.equal(markerName({kind: 'deploy', label: 'v2'}), 'Deploy v2');
-    assert.equal(markerName({kind: 'restart'}), 'Restart requested');
-    assert.equal(markerName(null), '');
-
+test('markersIn keeps the markers inside the window', () => {
     const markers = [{at: 0}, {at: 60}, {at: 120}];
     assert.deepEqual(markersIn(markers, {from: 0, to: 120}).map(marker => marker.at), [0, 60]);
     assert.deepEqual(markersIn(markers, null), []);

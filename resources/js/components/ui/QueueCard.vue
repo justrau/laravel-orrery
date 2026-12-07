@@ -1,10 +1,10 @@
 <script>
-    import Button from '../../components/ui/Button.vue';
-    import StatusChip from '../../components/ui/StatusChip.vue';
-    import WaitGauge from '../../components/ui/WaitGauge.vue';
+    import Button from './Button.vue';
+    import StatusChip from './StatusChip.vue';
+    import WaitGauge from './WaitGauge.vue';
     import {queueStateChip} from '../../support/chips.js';
     import {gaugePause, queueContinueApplies} from '../../support/pause.js';
-    import {countOf, limitFooter, num, queueState} from './overview';
+    import {countOf, limitFooter, num, queueState} from '../../support/queue-card.js';
 
     /**
      * One queue card of the Overview:

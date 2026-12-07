@@ -343,6 +343,16 @@ export function formatClockZoned(epoch) {
     return `${formatClock(epoch)} ${timeZoneLabel(epoch)}`;
 }
 
+/** "09:32:07 GMT+3", or "2026-09-27 09:32:07 GMT+3" for a time of an earlier display day than now. */
+export function formatDayClockZoned(epoch, now = nowSeconds()) {
+    epoch = toSeconds(epoch);
+    if (epoch === null) return '—';
+
+    const time = formatClockZoned(epoch);
+
+    return isSameDisplayDay(epoch, now) ? time : `${formatDate(epoch)} ${time}`;
+}
+
 /** "2026-09-28 09:32 GMT+3": the date and minute in the display zone with its label. */
 export function formatDateTimeZoned(epoch) {
     epoch = toSeconds(epoch);
