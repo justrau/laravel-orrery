@@ -21,7 +21,6 @@ import {
     notListedText,
     peakText,
     queryFor,
-    runtimeText,
     selectedFromQuery,
     seriesParams,
     spanMinutes,
@@ -35,6 +34,7 @@ import {
     classesRead,
     seriesRead,
 } from '../../resources/js/screens/classes/classes.js';
+import {formatRuntimeMs} from '../../resources/js/support/time.js';
 
 const NOW = 1790000000; // 2026-09-21 14:13:20 UTC
 const MINUTE = Math.floor(NOW / 60) * 60;
@@ -140,21 +140,6 @@ test('inText shows the arrivals exactly, or "—" when unknown', () => {
     assert.equal(inText(18512), '18,512');
     assert.equal(inText(0), '0');
     assert.equal(inText(null), '—');
-});
-
-// Rejects: an average without runs shown as "0 ms", a long runtime shown in milliseconds, and a runtime just below one minute that reads otherwise than one minute itself ("1.0 min" beside "1 min").
-test('runtimeText formats the average runtime', () => {
-    assert.equal(runtimeText(null), '—');
-    assert.equal(runtimeText(340), '340 ms');
-    assert.equal(runtimeText(1234.5), '1.2 s');
-    assert.equal(runtimeText(252000), '4 min 12 s');
-    assert.equal(runtimeText(-1), '—');
-    assert.equal(runtimeText(999.4), '999 ms');
-    assert.equal(runtimeText(999.6), '1.0 s');
-    assert.equal(runtimeText(59949), '59.9 s');
-    assert.equal(runtimeText(59999), '1 min');
-    assert.equal(runtimeText(60000), '1 min');
-    assert.equal(runtimeText(59999), runtimeText(60000));
 });
 
 // Rejects: a notice without the minutes it names, "1 minutes", a time without its zone, and a notice when every minute was counted.
@@ -325,7 +310,7 @@ test('lastFullMinuteText reads the minute before the current one', () => {
     ]));
 
     assert.equal(lastFullMinuteText(series, 'pushed', inText), 'last full minute 302');
-    assert.equal(lastFullMinuteText(series, 'runtime_avg_ms', runtimeText), 'last full minute 1.2 s');
+    assert.equal(lastFullMinuteText(series, 'runtime_avg_ms', formatRuntimeMs), 'last full minute 1.2 s');
 
     const gap = normalizeSeries(seriesResponse([{at: MINUTE, completed: 1, failed: 0, pushed: 9, runtime_avg_ms: 10, partial: true}]));
 

@@ -7,6 +7,7 @@
     import Icon from '../../components/ui/Icon.vue';
     import Notice from '../../components/ui/Notice.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
+    import TopClasses from '../../components/ui/TopClasses.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {failureGroups, groupsIncomplete, sidebarQueues} from '../../shell/data';
     import {live, liveWatcherHealth, requestLiveRefresh, setToolbar} from '../../shell/store';
@@ -22,6 +23,7 @@
         queueName,
         shortName,
     } from '../failed/failures';
+    import {normalizeClasses} from '../classes/classes.js';
     import QueueCard from './QueueCard.vue';
     import {
         GROUP_RANGE_SECONDS,
@@ -89,7 +91,8 @@
      *   them again. A part whose last read failed keeps its last data and
      *   shows its own error.
      * - Every poll reads the rest: the control signals, the throughput (and
-     *   from it the rate of the last five minutes) and the markers. A
+     *   from it the rate of the last five minutes), the markers and the job
+     *   classes of the past hour (the Top job classes card). A
      *   response is applied only while its poll is the newest one.
      * - The attention notices follow the spec's rule (attentionItems()), and
      *   the subtitle also names the watcher health.
@@ -125,6 +128,7 @@
             Notice,
             QueueCard,
             Sparkline,
+            TopClasses,
             'o-button': Button,
         },
 
@@ -146,8 +150,9 @@
                 control: null,
                 throughput: null,
                 markers: [],
-                errors: {throughput: null, control: null},
-                loaded: {throughput: false, control: false},
+                classes: null,
+                errors: {throughput: null, control: null, classes: null},
+                loaded: {throughput: false, control: false, classes: false},
                 sheet: null,
                 sheetOpen: false,
                 snapshotKey: 0,
@@ -411,7 +416,7 @@
              */
             refresh() {
                 const sequence = this.startRequest('overview');
-                const [control, throughput, markers] = overviewRequests(nowSeconds());
+                const [control, throughput, markers, classes] = overviewRequests(nowSeconds());
                 const current = () => this.isCurrentRequest('overview', sequence);
                 const read = (path, params, assign, section) => this.get(path, params)
                     .then(data => {
@@ -445,6 +450,13 @@
                             .map(marker => ({...marker, at: num(marker && marker.at)}))
                             .filter(marker => marker.at !== null);
                     }),
+                    read(classes.url, classes.params, data => {
+                        const normalized = normalizeClasses(data);
+
+                        if (normalized === null) throw new TypeError('The classes answer has another shape.');
+
+                        this.classes = normalized;
+                    }, 'classes'),
                 ]);
             },
 
@@ -661,6 +673,15 @@
                 <queue-card v-for="entry in queueEntries" :key="entry.key" :row="entry.row" :label="entry.label" :now="now"
                             :busy="busy" @control="openControl($event, entry)" />
             </div>
+        </section>
+
+        <section class="o-overview__section" data-top-classes-section>
+            <div class="o-section-head">
+                <div class="o-section-head__title">Top job classes</div>
+                <div class="o-section-head__subtitle o-overview__grow">Past hour</div>
+                <o-button variant="link" to="/classes" data-classes-all>Show all</o-button>
+            </div>
+            <top-classes :data="classes" :loaded="loaded.classes" :error="errors.classes" />
         </section>
 
         <div class="o-overview__bottom">

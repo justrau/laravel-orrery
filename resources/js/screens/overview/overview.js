@@ -873,8 +873,9 @@ export function hasGlobalPause(signals) {
 
 /**
  * The Overview's first reads, as refresh() asks them: the control signals,
- * the throughput of the past hour and the markers since the live window
- * (MARKER_LEAD_SECONDS before it). The route's `meta.load` (routes.js)
+ * the throughput of the past hour, the markers since the live window
+ * (MARKER_LEAD_SECONDS before it) and the job classes of the past hour
+ * (the Top job classes card). The route's `meta.load` (routes.js)
  * prefetches them for a held navigation (support/navigation.js); `since`
  * is computed from the clock, so it matches within the prefetch tolerance.
  */
@@ -885,5 +886,6 @@ export function overviewRequests(now) {
         {url: '/api/control', params: {}},
         {url: '/api/throughput', params: {minutes: 60}},
         {url: '/api/markers', params: {since: window.from - MARKER_LEAD_SECONDS}, timeKeys: ['since']},
+        {url: '/api/classes', params: {minutes: 60}},
     ];
 }

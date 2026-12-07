@@ -8,6 +8,7 @@
     import Notice from '../../components/ui/Notice.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
+    import TopClasses from '../../components/ui/TopClasses.vue';
     import WaitGauge from '../../components/ui/WaitGauge.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
@@ -114,7 +115,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, ToolbarControls, WaitGauge},
+        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, ToolbarControls, TopClasses, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -136,6 +137,24 @@
                     {key: 'pending', label: 'Pending', value: 128},
                     {key: 'failed', label: 'Failed', value: 23, unknown: true},
                 ],
+                topClasses: {
+                    classes: [
+                        {name: 'App\\Jobs\\SendInvoice', completed: 1204, failed: 27, pushed: 1231, runtimeAvgMs: 340, complete: true},
+                        {name: 'App\\Jobs\\ImportCatalogue', completed: 12, failed: 3, pushed: 15, runtimeAvgMs: 252000, complete: true},
+                        {name: 'App\\Notifications\\OrderShipped', completed: 860, failed: 0, pushed: 860, runtimeAvgMs: 1234.5, complete: true},
+                        {name: 'App\\Jobs\\ResizeImage', completed: 300, failed: 1, pushed: 301, runtimeAvgMs: 820, complete: true},
+                    ],
+                    truncated: false,
+                    unknownMinutes: null,
+                },
+                topClassesPartial: {
+                    classes: [
+                        {name: 'App\\Jobs\\SendInvoice', completed: 1204, failed: 27, pushed: null, runtimeAvgMs: 340, complete: false},
+                    ],
+                    truncated: true,
+                    unknownMinutes: {count: 3, first: 1800000000, last: 1800000120},
+                },
+                topClassesEmpty: {classes: [], truncated: false, unknownMinutes: null},
                 statTilesAtLeast: [
                     {key: 'progress', label: 'Progress', value: '76%', wide: true},
                     {key: 'kept', label: 'Kept records', value: 10000, atLeast: true},
@@ -349,6 +368,18 @@
             <stat-tiles :tiles="statTilesUnknown" />
             <div class="g-label">At least, a wide tile, stale</div>
             <stat-tiles :tiles="statTilesAtLeast" :stale="true" />
+        </section>
+
+        <section class="g-section" data-gallery="top-classes">
+            <h2 class="g-heading">TopClasses</h2>
+            <div class="g-label">Ranked, links to Job classes</div>
+            <top-classes :data="topClasses" :loaded="true" />
+            <div class="g-label">A partial read: "at least" and a note</div>
+            <top-classes :data="topClassesPartial" :loaded="true" />
+            <div class="g-label">No job in the past hour</div>
+            <top-classes :data="topClassesEmpty" :loaded="true" />
+            <div class="g-label">A failed first read</div>
+            <top-classes :data="null" :loaded="true" error="HTTP 500" />
         </section>
 
         <section class="g-section" data-gallery="gauges">

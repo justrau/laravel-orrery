@@ -456,6 +456,21 @@ export function formatDuration(seconds) {
     return rest ? `${Math.floor(total / 86400)} d ${rest} h` : `${Math.floor(total / 86400)} d`;
 }
 
+/** An average runtime in milliseconds: "340 ms", "1.2 s", "4 min 12 s", or "—" without a run. */
+export function formatRuntimeMs(ms) {
+    const value = toSeconds(ms);
+
+    if (value === null || value < 0) return '—';
+    if (Math.round(value) < 1000) return `${Math.round(value)} ms`;
+
+    // Rounded to a tenth: 999.6 ms is "1.0 s", and 59,999 ms is "1 min" as 60,000 ms is, never "1000 ms" or "60.0 s".
+    const seconds = (value / 1000).toFixed(1);
+
+    if (value < 60000) return seconds === '60.0' ? formatDuration(60) : `${seconds} s`;
+
+    return formatDuration(value / 1000);
+}
+
 /** A compact duration for a badge: "45s", "2m 14s", "1h 5m", "3d 4h". */
 export function formatDurationShort(seconds) {
     seconds = toSeconds(seconds);

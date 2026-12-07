@@ -8,6 +8,7 @@
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import ToolbarControls from '../../shell/ToolbarControls.vue';
     import {setToolbar} from '../../shell/store';
+    import {formatRuntimeMs} from '../../support/time.js';
     import {
         POLL_SECONDS,
         SPANS,
@@ -29,7 +30,6 @@
         notListedText,
         peakText,
         queryFor,
-        runtimeText,
         selectedFromQuery,
         seriesParams,
         unexpectedAnswer,
@@ -201,7 +201,7 @@
             compactParts,
             emptyText,
             inText,
-            runtimeText,
+            formatRuntimeMs,
             windowLine,
             peakText,
             lastFullMinuteText,
@@ -419,7 +419,7 @@
                             <span class="o-classes__num o-classes__num--in" :class="{'o-classes__num--unknown': row.pushed === null}"
                                   :title="row.pushed === null ? 'Arrivals unknown for a minute of the window' : null" data-in>{{ inText(row.pushed) }}</span>
                             <span class="o-classes__num o-classes__num--runtime" :class="{'o-classes__num--unknown': row.runtimeAvgMs === null}"
-                                  data-runtime>{{ runtimeText(row.runtimeAvgMs) }}</span>
+                                  data-runtime>{{ formatRuntimeMs(row.runtimeAvgMs) }}</span>
                             <span class="o-classes__compact" data-compact>
                                 <span v-for="part in compactParts(row)" :key="part.key" :class="{'o-classes__compact--danger': part.tone === 'danger'}">{{ part.text }}</span>
                             </span>
@@ -500,7 +500,7 @@
                     <div class="o-inspector__section o-inspector__section--ruled">
                         <div class="o-inspector__section-head">
                             <span class="o-inspector__section-title">Average runtime</span>
-                            <span class="o-inspector__section-note" data-window-runtime>{{ selectedRow ? `${runtimeText(selectedRow.runtimeAvgMs)} · last ${window} min` : lastFullMinuteText(shownSeries, 'runtime_avg_ms', runtimeText) }}</span>
+                            <span class="o-inspector__section-note" data-window-runtime>{{ selectedRow ? `${formatRuntimeMs(selectedRow.runtimeAvgMs)} · last ${window} min` : lastFullMinuteText(shownSeries, 'runtime_avg_ms', formatRuntimeMs) }}</span>
                         </div>
                         <sparkline v-if="sparkMinutes" :from="sparkMinutes.from" :to="sparkMinutes.to" :bucket-seconds="shownSeries.bucketSeconds" :buckets="sparkMinutes.buckets"
                                    value-key="runtime_avg_ms" :retention-from="shownSeries.retentionFrom.completed" variant="line" color="var(--color-warning-text)"
