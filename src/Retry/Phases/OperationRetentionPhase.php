@@ -301,7 +301,17 @@ final class OperationRetentionPhase implements TickPhase
 
     private function days(string $key, int $default): float
     {
-        $days = $this->config()->get($key, $default);
+        return self::retentionDays($this->config(), $key, $default);
+    }
+
+    /**
+     * The retention in days of $key (orrery.retry.fence_retention_days,
+     * orrery.operations.retention_days): a number from 0 up, else $default.
+     * orrery:install reports the same values.
+     */
+    public static function retentionDays(Repository $config, string $key, int $default = 30): float
+    {
+        $days = $config->get($key, $default);
 
         return is_numeric($days) && (float) $days >= 0 ? (float) $days : (float) $default;
     }
