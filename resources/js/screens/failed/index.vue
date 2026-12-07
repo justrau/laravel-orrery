@@ -7,6 +7,7 @@
     import Notice from '../../components/ui/Notice.vue';
     import Segmented from '../../components/ui/Segmented.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
+    import Tabs from '../../components/ui/Tabs.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {bodyWith, isShapeError, objectBody} from '../../shell/data.js';
     import {live, requestLiveRefresh, revealInspector, setToolbar} from '../../shell/store';
@@ -91,6 +92,8 @@
     export default {
         BULK_STORAGE_KEY: GROUPS_BULK_STORAGE_KEY,
 
+        VIEWS: [{key: 'groups', label: 'Groups'}, {key: 'jobs', label: 'Jobs', to: {path: '/jobs', query: {status: 'failed'}}}],
+
         components: {
             BarChart,
             BulkRun,
@@ -100,6 +103,7 @@
             Notice,
             Segmented,
             Sparkline,
+            Tabs,
             'o-button': Button,
         },
 
@@ -741,10 +745,7 @@
         <poll :request="poll" :interval="pollSeconds" />
 
         <toolbar-controls>
-            <div class="o-segmented o-failed__views" role="tablist" aria-label="View">
-                <span class="o-segmented__item o-segmented__item--active" role="tab" aria-selected="true">Groups</span>
-                <router-link :to="{path: '/jobs', query: {status: 'failed'}}" class="o-segmented__item" role="tab" aria-selected="false" data-jobs-view>Jobs</router-link>
-            </div>
+            <tabs class="o-failed__views" :items="$options.VIEWS" model-value="groups" label="View" />
         </toolbar-controls>
 
         <div class="o-failed__filters">
@@ -989,39 +990,6 @@
         line-height: 18px;
         outline: none;
         padding: 0 2px;
-    }
-
-    .o-segmented {
-        align-items: center;
-        background-color: var(--color-separator);
-        border-radius: 7px;
-        display: flex;
-        padding: 2px;
-    }
-
-    .o-segmented__item {
-        background: none;
-        border: none;
-        border-radius: 5px;
-        color: var(--color-text);
-        cursor: pointer;
-        font-family: var(--font-sans);
-        font-size: var(--text-table);
-        line-height: 18px;
-        padding: 3px 11px;
-        text-decoration: none;
-    }
-
-    .o-segmented__item:hover {
-        color: var(--color-text);
-        text-decoration: none;
-    }
-
-    .o-segmented__item--active {
-        background-color: var(--color-bg);
-        box-shadow: var(--shadow-raised);
-        cursor: default;
-        font-weight: var(--font-weight-semibold);
     }
 
     .o-card {

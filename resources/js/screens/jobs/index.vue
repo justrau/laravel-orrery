@@ -7,6 +7,7 @@
     import EmptyState from '../../components/ui/EmptyState.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
     import StaleLine from '../../components/ui/StaleLine.vue';
+    import Tabs from '../../components/ui/Tabs.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {bodyWith} from '../../shell/data.js';
     import {live, setToolbar} from '../../shell/store';
@@ -112,7 +113,7 @@
      * - A row opens /jobs/:uuid (the Job detail).
      */
     export default {
-        components: {BulkRun, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, StaleLine, 'o-button': Button},
+        components: {BulkRun, ConfirmSheet, CursorPager, EmptyState, FilterBar, InspectorLayout, StaleLine, Tabs, 'o-button': Button},
 
         beforeRouteLeave(to) {
             // A run stops when the screen unmounts: ask first (BulkRun keeps nothing running elsewhere).
@@ -647,14 +648,7 @@
             <filter-bar :filters="barFilters" tabs :counts="counts" :fields="fields" :sync-url="!isStuck" @change="onBarChange" />
 
             <div v-if="isStuck" class="o-jobs__signals">
-                <div class="o-jobs__segmented" role="group" aria-label="Stuck signal">
-                    <button v-for="tab in signalTabs" :key="tab.key" type="button" class="o-jobs__segment"
-                            :class="{'o-jobs__segment--active': tab.active}" :aria-pressed="tab.active ? 'true' : 'false'"
-                            @click="selectSignal(tab.key)">
-                        <span>{{ tab.label }}</span>
-                        <span v-if="tab.count !== null" class="o-jobs__segment-count">{{ tab.count }}</span>
-                    </button>
-                </div>
+                <tabs :items="signalTabs" :model-value="signal" label="Stuck signal" kind="pressed" @update:model-value="selectSignal" />
                 <span class="o-jobs__muted">Evidence only: a signal never says that a process crashed or that the job will be picked up.</span>
             </div>
 
@@ -919,43 +913,6 @@
         line-height: var(--leading-table);
     }
 
-    .o-jobs__segmented {
-        align-items: center;
-        background-color: var(--color-separator);
-        border-radius: 7px;
-        display: flex;
-        flex-wrap: wrap;
-        padding: 2px;
-    }
-
-    .o-jobs__segment {
-        align-items: baseline;
-        background: transparent;
-        border: 0;
-        border-radius: 5px;
-        color: var(--color-text);
-        cursor: pointer;
-        display: flex;
-        font-family: var(--font-sans);
-        font-size: var(--text-table);
-        gap: 6px;
-        line-height: var(--leading-table);
-        padding: 3px 11px;
-    }
-
-    .o-jobs__segment--active {
-        background-color: var(--color-bg);
-        box-shadow: var(--shadow-raised);
-        font-weight: var(--font-weight-semibold);
-    }
-
-    .o-jobs__segment-count {
-        color: var(--color-text-secondary);
-        font-size: var(--text-caption);
-        font-weight: var(--font-weight-regular);
-    }
-
-    .o-jobs__segment:focus-visible,
     .o-jobs__link:focus-visible,
     .o-jobs__new:focus-visible,
     .o-jobs__switch:focus-visible,
