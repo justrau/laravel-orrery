@@ -6,6 +6,7 @@
     import CursorPager from '../../components/ui/CursorPager.vue';
     import FilterBar from '../../components/ui/FilterBar.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import QueueDepthChart from '../../components/ui/QueueDepthChart.vue';
     import Sparkline from '../../components/ui/Sparkline.vue';
     import StatTiles from '../../components/ui/StatTiles.vue';
     import StatusChip from '../../components/ui/StatusChip.vue';
@@ -17,6 +18,7 @@
     import {jobStatusChip, queueStateChip} from '../../support/chips.js';
     import {filtersFromQuery, pageRows} from '../../support/lists.js';
     import {formatCount, formatHourMinute, nowSeconds} from '../../support/time';
+    import {depthHistory} from '../../support/queue-depth.js';
 
     /** The rows of the sample list of the pager: ids 1–137, the newest first. */
     const SAMPLE_ROWS = 137;
@@ -116,7 +118,7 @@
      * local environment. Remove it with the last task of the UI work.
      */
     export default {
-        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, Sparkline, StatTiles, StatusChip, ToolbarControls, WaitGauge},
+        components: {BarChart, BulkRun, 'o-button': Button, ConfirmSheet, CursorPager, FilterBar, InspectorLayout, Notice, QueueDepthChart, Sparkline, StatTiles, StatusChip, ToolbarControls, WaitGauge},
 
         data() {
             // The past hour: 60 buckets, the last one the current, partial minute.
@@ -185,6 +187,25 @@
         },
 
         computed: {
+            /** Three queues for QueueDepthChart: a steady one, one with a gap, and one whose read failed. */
+            depthSeries() {
+                const to = Math.floor(nowSeconds() / 60) * 60 + 30;
+                // As the API sends it: from the minute of `to` less 59 minutes.
+                const first = to - 30 - 59 * 60;
+                const history = value => depthHistory({
+                    from: first,
+                    to,
+                    retention_from: null,
+                    buckets: Array.from({length: 60}, (unused, index) => ({at: first + index * 60, ready: value(index)})),
+                });
+
+                return [
+                    {key: 'database:emails', label: 'emails', history: history(index => 20 + Math.round(12 * Math.sin(index / 6))), error: null},
+                    {key: 'database:reports', label: 'reports', history: history(index => (index > 25 && index < 33 ? null : Math.max(0, 48 - index))), error: null},
+                    {key: 'database:default', label: 'default', history: null, error: 'HTTP 500'},
+                ];
+            },
+
             listFilters() {
                 return filtersFromQuery(this.$route.query);
             },
@@ -362,6 +383,12 @@
             <stat-tiles :tiles="statTilesAtLeast" :stale="true" />
         </section>
 
+        <section class="g-section" data-gallery="queue-depth">
+            <h2 class="g-heading">QueueDepthChart</h2>
+            <div class="g-label">Three queues, one with a gap, one failed read, and queues not drawn</div>
+            <div class="g-card g-card--wide"><queue-depth-chart :series="depthSeries" :more="3" /></div>
+        </section>
+
         <section class="g-section" data-gallery="status-chip">
             <h2 class="g-heading">StatusChip</h2>
             <div class="g-label">Job statuses (md, with a dot)</div>
@@ -536,6 +563,7 @@
     .g-row { display: flex; flex-wrap: wrap; gap: 16px; }
     .g-row--center { align-items: center; }
     .g-card { border: 1px solid var(--color-separator); border-radius: var(--radius-card); display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 16px; }
+    .g-card--wide { align-items: stretch; max-width: 720px; }
     .g-card--over { border-color: color-mix(in srgb, var(--color-warning) 65%, transparent); box-shadow: color-mix(in srgb, var(--color-warning) 12%, transparent) 0 0 0 3px; }
     .g-card--paused { background-color: var(--color-subtle); }
     .g-label { align-self: flex-start; color: var(--color-text-secondary); font-size: var(--text-caption); line-height: 16px; }
