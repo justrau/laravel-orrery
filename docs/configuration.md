@@ -31,7 +31,7 @@
 | `control.signal_cache_seconds` | `1` (`ORRERY_SIGNAL_CACHE_SECONDS`) | How long a worker keeps the signals that it read. |
 | `retry.fence_retention_days` | `30` | Days to keep a fence row after its operation ended and its deadline passed. |
 | `retry.publish_timeout` | `60` | Seconds that a retry may take from its claim to its publication. |
-| `operations.retention_days` | `30` | Days to keep a finished retry or forget operation and the bulk-run audit rows. |
+| `operations.retention_days` | `30` | Days to keep a finished retry or forget operation and the bulk-run audit rows, counted from their start (a bulk run at least 1 hour). |
 | `bulk.forget_max` | `10000` (`ORRERY_BULK_FORGET_MAX`) | The largest exact total of a bulk forget, from 1 to 100,000. Another value refuses every bulk forget. |
 | `connections` | `[]` | More queues to measure: `'connection' => ['queue', …]`, or `'connection:queue'` entries. |
 | `schedule` | `true` (`ORRERY_SCHEDULE`) | The package schedules `orrery:tick`. `false` schedules nothing. |
