@@ -3,7 +3,9 @@
     import Button from '../../components/ui/Button.vue';
     import ConfirmSheet from '../../components/ui/ConfirmSheet.vue';
     import CursorPager from '../../components/ui/CursorPager.vue';
+    import EmptyState from '../../components/ui/EmptyState.vue';
     import Notice from '../../components/ui/Notice.vue';
+    import StaleLine from '../../components/ui/StaleLine.vue';
     import {setToolbar} from '../../shell/store';
     import {pageRows, phpTrim} from '../../support/lists.js';
     import {nowSeconds} from '../../support/time.js';
@@ -71,7 +73,7 @@
      *   says "Stale"; a failed first read shows a retry.
      */
     export default {
-        components: {ConfirmSheet, CursorPager, Notice, 'o-button': Button},
+        components: {ConfirmSheet, CursorPager, EmptyState, Notice, 'o-button': Button, StaleLine},
 
         data() {
             return {
@@ -504,18 +506,16 @@
                 <template #actions><o-button size="sm" @click="dismissNotice">Dismiss</o-button></template>
             </notice>
 
-            <div v-if="tags.loading && !tags.response && !tags.failure" class="o-tags__state">Loading the monitored tags…</div>
+            <empty-state v-if="tags.loading && !tags.response && !tags.failure" text="Loading the monitored tags…" variant="inline" />
 
-            <div v-else-if="tags.failure && !tags.response" class="o-tags__state o-tags__state--error" role="alert">
-                <div class="o-tags__state-title">The monitored tags could not be loaded</div>
-                <div>{{ tags.failure }}</div>
+            <empty-state v-else-if="tags.failure && !tags.response" title="The monitored tags could not be loaded" :text="tags.failure" variant="inline" role="alert">
                 <o-button size="sm" @click="retryTags">Try again</o-button>
-            </div>
+            </empty-state>
 
             <template v-else-if="tags.response">
-                <div v-if="tags.stale" class="o-tags__stale" role="status">Stale: the last read failed; showing the data from before.</div>
+                <stale-line v-if="tags.stale" text="Stale: the last read failed; showing the data from before." variant="text" role="status" />
 
-                <div v-if="notes.empty" class="o-tags__state">{{ notes.empty }}</div>
+                <empty-state v-if="notes.empty" :text="notes.empty" variant="inline" />
 
                 <div v-else class="o-tags__table" role="table" aria-label="Monitored tags">
                     <div class="o-tags__head" role="row">
@@ -559,10 +559,7 @@
                 <div>Open a monitored tag, or look up any tag: every tag of every retained job can be viewed.</div>
             </div>
 
-            <div v-else-if="!selected.valid" class="o-tags__state o-tags__state--error" role="alert">
-                <div class="o-tags__state-title">This is not a tag</div>
-                <div>A tag is not blank and has no NUL character. Look up the tag again.</div>
-            </div>
+            <empty-state v-else-if="!selected.valid" title="This is not a tag" text="A tag is not blank and has no NUL character. Look up the tag again." variant="inline" role="alert" />
 
             <template v-else>
                 <div class="o-tags__header">
@@ -597,16 +594,14 @@
                     </span>
                 </div>
 
-                <div v-if="view.loading && !view.response && !view.failure" class="o-tags__state">Loading the jobs of this tag…</div>
+                <empty-state v-if="view.loading && !view.response && !view.failure" text="Loading the jobs of this tag…" variant="inline" />
 
-                <div v-else-if="view.failure && !view.response" class="o-tags__state o-tags__state--error" role="alert">
-                    <div class="o-tags__state-title">The jobs of this tag could not be loaded</div>
-                    <div>{{ view.failure }}</div>
+                <empty-state v-else-if="view.failure && !view.response" title="The jobs of this tag could not be loaded" :text="view.failure" variant="inline" role="alert">
                     <o-button size="sm" @click="retryView">Try again</o-button>
-                </div>
+                </empty-state>
 
                 <template v-else-if="view.response">
-                    <div v-if="!jobRows.length" class="o-tags__state">{{ tagRowsEmpty(tab) }}</div>
+                    <empty-state v-if="!jobRows.length" :text="tagRowsEmpty(tab)" variant="inline" />
 
                     <div v-else class="o-tags__jobs" role="table" :aria-label="tab === 'failed' ? 'Failed jobs with this tag' : 'Jobs with this tag'">
                         <div class="o-tags__jobs-head" role="row">
@@ -854,21 +849,8 @@
     .o-tags__menu-item:hover,
     .o-tags__menu-item:focus-visible { background: var(--color-danger-tint); }
 
-    .o-tags__state {
-        color: var(--color-text-secondary);
-        display: flex;
-        flex-direction: column;
-        font-size: var(--text-table);
-        gap: 8px;
-        line-height: 18px;
-        padding: 12px 0;
-    }
-
-    .o-tags__state--error { color: var(--color-text); }
-    .o-tags__state--error > :deep(.o-button) { align-self: flex-start; }
     .o-tags__state-title { color: var(--color-text); font-size: var(--text-body); font-weight: var(--font-weight-semibold); }
 
-    .o-tags__stale,
     .o-tags__stale-inline { color: var(--color-warning-text); }
 
     .o-tags__placeholder {
