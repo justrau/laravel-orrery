@@ -112,9 +112,10 @@ export function topClassesEmptyText(data, by) {
 
     // Jobs ran, but none has a measured runtime (only failures, or no runtime recorded).
     if (classes.length > 0) {
-        return data.truncated === true
-            ? 'No runtime was measured among the busiest classes in the past hour.'
-            : 'No runtime was measured in the past hour.';
+        if (data.truncated === true) return 'No runtime was measured among the busiest classes in the past hour.';
+        if (unknownMinutes) return 'No runtime was measured in the past hour, and some minutes could not be counted.';
+
+        return 'No runtime was measured in the past hour.';
     }
 
     if (unknownMinutes) return 'No job run was counted in the past hour, and some minutes could not be counted.';

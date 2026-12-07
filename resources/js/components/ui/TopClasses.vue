@@ -1,7 +1,10 @@
 <script>
-    import {TOP_CLASSES_BY, topClassRows, topClassesEmptyText, topClassesNote} from '../../support/top-classes.js';
+    import {TOP_CLASSES_BY, TOP_CLASSES_LIMIT, topClassRows, topClassesEmptyText, topClassesNote} from '../../support/top-classes.js';
 
     const LABELS = {failures: 'By failures', runtime: 'By runtime'};
+
+    /** The height of a row (`.o-top-classes__row`), in px. */
+    const ROW_HEIGHT = 40;
 
     /**
      * The job classes of the past hour that fail most or run slowest (the
@@ -33,6 +36,11 @@
             note() {
                 return topClassesNote(this.data, this.by);
             },
+
+            /** Room for TOP_CLASSES_LIMIT rows of ROW_HEIGHT and the separators between them. */
+            bodyStyle() {
+                return {minHeight: `${TOP_CLASSES_LIMIT * ROW_HEIGHT + (TOP_CLASSES_LIMIT - 1)}px`};
+            },
         },
     };
 </script>
@@ -52,7 +60,7 @@
             {{ data ? 'The job classes could not be refreshed' : 'The job classes could not be loaded' }} ({{ error }}).
         </div>
         <!-- Holds TOP_CLASSES_LIMIT rows, so a switch of the ranking or a short list never moves the page. -->
-        <div class="o-top-classes__body">
+        <div class="o-top-classes__body" :style="bodyStyle">
             <div v-if="!loaded" class="o-top-classes__message" data-loading="classes">Loading…</div>
             <template v-else-if="data">
                 <div v-if="!rows.length" class="o-top-classes__message" data-empty="classes">{{ emptyText }}</div>
@@ -139,11 +147,6 @@
 
     .o-top-classes__message--error {
         color: var(--color-danger-text);
-    }
-
-    /* Five rows of 40px and their four separators. */
-    .o-top-classes__body {
-        min-height: calc(5 * 40px + 4 * 1px);
     }
 
     .o-top-classes__list {

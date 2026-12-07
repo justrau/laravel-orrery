@@ -83,6 +83,9 @@ test('topClassesEmptyText never reads an unknown count as none', () => {
     assert.equal(topClassesEmptyText(data([]), 'runtime'), 'No job ran in the past hour.');
     // Jobs ran (failures only, or no runtime recorded), so "No job ran" would be false.
     assert.equal(topClassesEmptyText(data([row('A', {runtimeAvgMs: null, failed: 3})]), 'runtime'), 'No runtime was measured in the past hour.');
+    // Some minutes are unknown: a runtime may be in them, so never a definite "none".
+    assert.equal(topClassesEmptyText(data([row('A', {runtimeAvgMs: null})], {unknownMinutes: {count: 3, first: 1, last: 2}}), 'runtime'),
+        'No runtime was measured in the past hour, and some minutes could not be counted.');
     // A truncated list holds only the busiest classes: never a definite "none".
     assert.equal(topClassesEmptyText(data([row('A')], {truncated: true}), 'failures'), 'No failed job among the busiest classes in the past hour.');
     assert.equal(topClassesEmptyText(data([row('A', {runtimeAvgMs: null})], {truncated: true}), 'runtime'), 'No runtime was measured among the busiest classes in the past hour.');

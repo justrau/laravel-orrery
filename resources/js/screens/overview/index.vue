@@ -421,12 +421,13 @@
              * touched here.
              */
             refresh() {
-                const now = nowSeconds();
                 const sequence = this.startRequest('overview');
-                const [control, throughput, markers, classes] = overviewRequests(now);
+                const [control, throughput, markers, classes] = overviewRequests(nowSeconds());
+                // The browser clock, not nowSeconds(): that one jumps when the shell learns the server offset.
+                const readAt = Date.now() / 1000;
                 const current = () => this.isCurrentRequest('overview', sequence);
                 // Half a poll of slack, so a poll that runs a little early still reads.
-                const classesDue = this.classesReadAt === null || now - this.classesReadAt >= TOP_CLASSES_POLL_SECONDS - POLL_SECONDS / 2;
+                const classesDue = this.classesReadAt === null || readAt - this.classesReadAt >= TOP_CLASSES_POLL_SECONDS - POLL_SECONDS / 2;
                 const classesSequence = classesDue ? this.startRequest('overview-classes') : null;
                 const read = (path, params, assign, section, isCurrent = current) => this.get(path, params)
                     .then(data => {
@@ -463,7 +464,7 @@
                 ];
 
                 if (classesDue) {
-                    this.classesReadAt = now;
+                    this.classesReadAt = readAt;
                     reads.push(read(classes.url, classes.params, data => {
                         const normalized = normalizeClasses(data);
 
