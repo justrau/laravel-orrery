@@ -150,6 +150,43 @@ test('an unknown native state is never Running, and a possible pause is not Paus
     assert.deepEqual(queueState({...known, native_unknown: true, pauses: [cause('queue', 'orrery', {possible: true})], over_limit: true, processes: 3}).pill, {key: 'over', label: 'Over limit'});
 });
 
+// A rollback-mode SQLite file reads neither the backlog nor the pause, as on the Queues screen. Rejects: "Backlog unknown"
+// that hides the possible pause, a possible pause shown as "Paused", and a card that drops the unknown backlog (its gauge).
+// It still passes a pill that names no actor of the possible pause.
+test('a possible pause over an unknown backlog shows as Possibly paused', () => {
+    const state = queueState({...known, native_unknown: true, pauses: [cause('queue', 'orrery', {possible: true})], backlog_unknown: true, over_limit: null, length: null, processes: 2});
+    assert.deepEqual(state.pill, {key: 'unknown', label: 'Possibly paused'});
+    assert.equal(state.backlogUnknown, true, 'the gauge still says the backlog could not be read');
+    assert.equal(state.pause.paused, false);
+    assert.deepEqual(queueState({...known, native_unknown: true, backlog_unknown: true, processes: 2}).pill, {key: 'unknown', label: 'Backlog unknown'});
+
+    // Laravel's global pause masks the queue's own cause: the label names it, and the hint says why.
+    const masked = queueState({...known, queue_cause_unknown: true, pauses: [cause('queue', 'orrery', {possible: true})], backlog_unknown: true, over_limit: null, length: null, processes: 2});
+    assert.deepEqual(masked.pill, {key: 'unknown', label: 'Possibly paused (queue:pause)'});
+    assert.equal(masked.hint, "Own pause state unknown while Laravel's global pause is on");
+});
+
+// Rejects: an unread pause state hidden behind "Backlog unknown" without a word (the Queues detail says it), and a
+// hint that repeats it when the pill already names the pause. It still passes a hint that orders its notes differently.
+test('an unknown pause state over an unknown backlog says so in the hint', () => {
+    const unread = queueState({pauses: [], paused_unknown: true, backlog_unknown: true, over_limit: null, length: null, processes: 2});
+    assert.deepEqual(unread.pill, {key: 'unknown', label: 'Backlog unknown'});
+    assert.equal(unread.hint, 'pause state unknown');
+    assert.equal(queueState({backlog_unknown: true, processes: 2}).hint, 'pause state unknown', 'no pauses list');
+    assert.equal(queueState({...known, backlog_unknown: true, processes: 2}).hint, null);
+    assert.equal(queueState({pauses: [], paused_unknown: true, processes: 2}).hint, null, 'the pill says "Pause state unknown"');
+});
+
+// Rejects: an over-limit card that never says the queue is possibly paused (the attention list does), and a hint that
+// says it while the pause is known off. It still passes a hint that orders its notes differently.
+test('over limit with a possible pause says possibly paused in the hint', () => {
+    const over = queueState({...known, pauses: [cause('queue', 'orrery', {possible: true})], over_limit: true, processes: 2});
+    assert.deepEqual(over.pill, {key: 'over', label: 'Over limit'});
+    assert.equal(over.hint, 'possibly paused');
+    assert.equal(queueState({...known, over_limit: true, processes: 2}).hint, null);
+    assert.equal(queueState({pauses: [], paused_unknown: true, over_limit: true, processes: 2}).hint, 'pause state unknown');
+});
+
 // Rejects: "No workers" for an unknown worker count, and a throw (or "No workers") for a missing row.
 test('queueState of unknown workers or a missing row is unknown', () => {
     assert.deepEqual(queueState({...known, processes: null}).pill, {key: 'unknown', label: 'Workers unknown'});
