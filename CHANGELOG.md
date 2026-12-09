@@ -4,6 +4,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
+## [Unreleased]
+
+### Fixed
+
+- **Values in database failure text.** Stored exceptions and dashboard messages now mask SQL bindings and values repeated by MySQL and PostgreSQL errors, such as an email in a duplicate-key error. New traces omit function arguments. Existing failure-group keys stay unchanged.
+
 ## [0.5.0] - 2026-12-09
 
 **Upgrade: run `php artisan migrate` in the same deploy.** This release adds the schema migration `2026_12_06_000000_upgrade_orrery_schema_to_v11.php`; until it runs, the ping fails with `schema: migrate_needed`. With `ORRERY_LOAD_MIGRATIONS=false`, publish it first with `php artisan vendor:publish --tag=orrery-migrations` and run it as you run the main migration ([Upgrading](docs/upgrading.md#upgrading-to-schema-version-11)).

@@ -214,7 +214,7 @@ class JobProjection
             return ['omitted' => 'too_large', 'bytes' => max($bytes, $text === null ? 0 : strlen($text))];
         }
 
-        return $text === null ? null : $this->redactText($text);
+        return $text === null ? null : $this->redactText($text, trace: true);
     }
 
     /**
@@ -647,10 +647,10 @@ class JobProjection
         return $out;
     }
 
-    private function redactText(string $text): string
+    private function redactText(string $text, bool $trace = false): string
     {
         try {
-            return $this->redactor->text($text);
+            return $this->redactor->text($text, $trace);
         } catch (RedactionConfigInvalid $invalid) {
             throw $invalid;
         } catch (Throwable $error) {

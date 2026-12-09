@@ -395,6 +395,7 @@ final class JobProjectionTest extends TestCase
      * Rejects: an exception that reaches the host's exception handler with
      * the job value in its message or trace, or a field that keeps the
      * unredacted value.
+     * Still passes: message and trace projection both fail closed.
      */
     public function test_a_throwing_redactor_fails_closed_and_reports_no_job_value(): void
     {
@@ -406,7 +407,7 @@ final class JobProjectionTest extends TestCase
                 throw new RuntimeException('canary-redactor-error '.json_encode($value));
             }
 
-            public function text(string $text): string
+            public function text(string $text, bool $trace = false): string
             {
                 throw new RuntimeException('canary-redactor-error '.$text);
             }
