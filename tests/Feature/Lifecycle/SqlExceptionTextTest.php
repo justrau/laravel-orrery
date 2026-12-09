@@ -179,8 +179,11 @@ final class SqlExceptionTextTest extends TestCase
     public function test_trace_rejects_arguments_and_keeps_native_layout(): void
     {
         $before = ini_get('zend.exception_ignore_args');
+        $maxLength = ini_get('zend.exception_string_param_max_len');
         try {
+            // A runner's php.ini can shorten string arguments to '...' (max_len 0): set both.
             ini_set('zend.exception_ignore_args', '0');
+            ini_set('zend.exception_string_param_max_len', '15');
             $exception = $this->withArgument('trace_canary');
             self::assertStringContainsString('trace_canary', (string) $exception);
             $stored = ExceptionText::columns($exception);
@@ -197,6 +200,7 @@ final class SqlExceptionTextTest extends TestCase
             self::assertSame($native, $formatted);
         } finally {
             ini_set('zend.exception_ignore_args', $before === false ? '1' : $before);
+            ini_set('zend.exception_string_param_max_len', $maxLength === false ? '15' : $maxLength);
         }
     }
 
