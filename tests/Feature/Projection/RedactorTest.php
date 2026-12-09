@@ -374,7 +374,8 @@ final class RedactorTest extends TestCase
      * redacted only to its first quote (the text after it may still hold the
      * rest of the secret); an escaped one redacted to the end of the text
      * (the rest of the JSON goes); a rule that takes `s:` or `s:5` without a
-     * quote for an opener.
+     * quote for an opener; an escaped one whose length runs past a bare quote
+     * redacted only to that quote (the rest of its content stays).
      * Still passes: a rule that ends a raw one at the end of its line.
      *
      * @return array<string, array{string, string}>
@@ -390,6 +391,7 @@ final class RedactorTest extends TestCase
             'escaped once, cut in its closing' => ['{"k":"s:20:\\"Zq9X7wPkLm3VbN2c8RtY\\', '{"k":"[redacted]'],
             'escaped once, a length that overshoots' => ['{"k":"s:22:\\"Zq9X7wPkLm3VbN2c8RtY\\";","n":1} end', '{"k":"[redacted]","n":1} end'],
             'escaped once, a length that falls short' => ['{"k":"s:18:\\"Zq9X7wPkLm3VbN2c8RtY\\";"} end', '{"k":"[redacted]"} end'],
+            'escaped once, a bare quote inside its length (to the end of the text)' => ['{"k":"s:21:\\"Zq9X7wPk"Lm3VbN2c8RtY\\";"} end', '{"k":"[redacted]'],
             'text with s: but no opener stays' => ['plain s: text and s:5 here', 'plain s: text and s:5 here'],
             's:5 with no quote stays' => ['retry in s:5;"later"', 'retry in s:5;"later"'],
             'a name before the opener stays' => ['class:5:"Abcde" x', 'class:5:"Abcde" x'],
