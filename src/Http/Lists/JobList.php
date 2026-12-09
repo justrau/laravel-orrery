@@ -2,6 +2,7 @@
 
 namespace Justrau\Orrery\Http\Lists;
 
+use Closure;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
@@ -10,6 +11,7 @@ use Justrau\Orrery\Database\Schema\IndexName;
 use Justrau\Orrery\Http\Projection\JobProjection;
 use Justrau\Orrery\Http\Tags;
 use Justrau\Orrery\Maintenance\Reconciliation;
+use Justrau\Orrery\Monitoring\QueueLeases;
 use Justrau\Orrery\Retry\Operations;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\PackageSession;
@@ -227,9 +229,9 @@ final class JobList
      * read() and totals() share it, so a page and its total read alike.
      *
      * @param  array{kind: 'jobs'|'tags'|'uuid', ranges: list<ListRange>, residual: bool, tab_order: bool}  $plan
-     * @return \Closure(ListRange, bool, ?array<int, mixed>, int): list<ScanItem>
+     * @return Closure(ListRange, bool, ?array<int, mixed>, int): list<ScanItem>
      */
-    private function fetcher(Connection $session, ListRequest $request, array $plan): \Closure
+    private function fetcher(Connection $session, ListRequest $request, array $plan): Closure
     {
         $tagExists = $request->q !== null && Tags::exactly($session, $session->table('orrery_job_tags'), $request->q)->limit(1)->exists();
         $qTag = $tagExists ? $request->q : null;
@@ -352,18 +354,20 @@ final class JobList
      * The parts of one row's summary that a list reads for its page (the
      * job detail): `tags`, and for a running row `lease_expires_at`
      * and `worker` by the same rule as a list row. $row has
-     * JobProjection::SUMMARY_COLUMNS.
+     * JobProjection::SUMMARY_COLUMNS. $queues gives the queue leases (the
+     * caller's snapshot, StuckSignals::lazyQueueLeases()); null reads them.
      *
+     * @param  (Closure(): QueueLeases)|null  $queues
      * @return array{tags: list<string>, lease_expires_at?: float|null, worker?: array{id: string|null, heartbeat_at: float|null, liveness: string, silent_since: float|null}}
      */
-    public function rowParts(Connection $session, stdClass $row): array
+    public function rowParts(Connection $session, stdClass $row, ?Closure $queues = null): array
     {
         $tags = array_map('strval', $session->table('orrery_job_tags')->where('job_uuid', (string) $row->uuid)->pluck('tag')->all());
         sort($tags, SORT_STRING);
         $parts = ['tags' => $tags];
 
         if ($row->status === 'reserved') {
-            $lease = $this->liveness->leaseExpiresAt($row, null, $this->liveness->queueLeases());
+            $lease = $this->liveness->leaseExpiresAt($row, null, $queues === null ? $this->liveness->queueLeases() : $queues());
             $parts['lease_expires_at'] = $lease;
             $parts['worker'] = $this->liveness->of($row, $lease, $this->liveness->heartbeats($session, [$row]), Clock::now());
         }
@@ -737,10 +741,10 @@ final class JobList
      * spends its budget, and without `newer_than` or with order asc.
      *
      * @param  array{kind: string, ranges: list<ListRange>, residual: bool, tab_order: bool}  $plan
-     * @param  \Closure(ListRange, bool, array{0: string|null, 1: int|string}|null, int): list<ScanItem>  $fetch
-     * @param  \Closure(ScanItem): bool  $matches
+     * @param  Closure(ListRange, bool, array{0: string|null, 1: int|string}|null, int): list<ScanItem>  $fetch
+     * @param  Closure(ScanItem): bool  $matches
      */
-    private function hasNewer(ListRequest $request, array $plan, \Closure $fetch, \Closure $matches): ?bool
+    private function hasNewer(ListRequest $request, array $plan, Closure $fetch, Closure $matches): ?bool
     {
         $head = $request->newerThan;
 
@@ -848,12 +852,12 @@ final class JobList
      * the parts of one row to its summary (the stuck signals).
      *
      * @param  list<int>  $ids
-     * @param  \Closure(stdClass): bool  $keep
+     * @param  Closure(stdClass): bool  $keep
      * @param  list<string>  $columns  more orrery_jobs columns for $keep and $more
-     * @param  (\Closure(stdClass, float): array<string, mixed>)|null  $more
+     * @param  (Closure(stdClass, float): array<string, mixed>)|null  $more
      * @return list<array<string, mixed>>
      */
-    public function summaryRows(Connection $session, array $ids, \Closure $keep, array $columns = [], ?\Closure $more = null): array
+    public function summaryRows(Connection $session, array $ids, Closure $keep, array $columns = [], ?Closure $more = null): array
     {
         if ($ids === []) {
             return [];

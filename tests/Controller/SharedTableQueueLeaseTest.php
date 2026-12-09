@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Justrau\Orrery\Tests\Controller;
 
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Justrau\Orrery\Events\LongWaitDetected;
 use Justrau\Orrery\Monitoring\QueueLeases;
@@ -129,6 +131,32 @@ final class SharedTableQueueLeaseTest extends ControllerTest
             $signals->facts(StuckSignals::RESERVATION_EXPIRED, $job, self::NOW + 200, null, $leases),
             'expired after the queue lease',
         );
+    }
+
+    /**
+     * Rejects: a job detail that reads the held heartbeat rows twice (once
+     * for `lease_expires_at`, once for the signals), so the lease and the
+     * `reservation_expired` signal of one response can come from two
+     * snapshots; and a detail lease by the own connection's 90 s.
+     * Still passes: two reads that happen to see the same rows (the count
+     * rejects it).
+     */
+    public function test_the_job_detail_reads_the_queue_leases_once(): void
+    {
+        $this->poppers();
+        $uuid = $this->reservation('exports', self::NOW - 120, 'database');
+        $reads = 0;
+        DB::listen(static function (QueryExecuted $query) use (&$reads): void {
+            if (str_contains($query->sql, 'orrery_worker_heartbeats') && str_contains($query->sql, 'subscribed_queues')) {
+                $reads++;
+            }
+        });
+
+        $detail = $this->getJson('/orrery/api/jobs/'.$uuid)->assertOk();
+
+        self::assertEqualsWithDelta(floor(self::NOW - 120) + 300, $detail->json('lease_expires_at'), 0.001);
+        self::assertNotContains(StuckSignals::RESERVATION_EXPIRED, array_column((array) $detail->json('signals'), 'signal'));
+        self::assertSame(1, $reads, 'one read of the held heartbeat rows for the lease and the signals');
     }
 
     /**
@@ -307,8 +335,8 @@ final class SharedTableQueueLeaseTest extends ControllerTest
         return $rows[0];
     }
 
-    /** A reserved job in the host's jobs table and its mirror row on $connection. */
-    private function reservation(string $queue, float $reservedAt, string $connection): void
+    /** A reserved job in the host's jobs table and its mirror row on $connection; the mirror row's uuid. */
+    private function reservation(string $queue, float $reservedAt, string $connection): string
     {
         $this->app['db']->connection()->table('jobs')->insert([
             'queue' => $queue,
@@ -318,6 +346,7 @@ final class SharedTableQueueLeaseTest extends ControllerTest
             'available_at' => (int) floor($reservedAt) - 5,
             'created_at' => (int) floor($reservedAt) - 5,
         ]);
-        $this->reservedJob(null, (float) floor($reservedAt), $connection, $queue);
+
+        return $this->reservedJob(null, (float) floor($reservedAt), $connection, $queue);
     }
 }
