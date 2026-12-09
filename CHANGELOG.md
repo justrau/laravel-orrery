@@ -4,7 +4,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-09
 
 **Upgrade: run `php artisan migrate` in the same deploy.** This release adds the schema migration `2026_12_06_000000_upgrade_orrery_schema_to_v11.php`; until it runs, the ping fails with `schema: migrate_needed`. With `ORRERY_LOAD_MIGRATIONS=false`, publish it first with `php artisan vendor:publish --tag=orrery-migrations` and run it as you run the main migration ([Upgrading](docs/upgrading.md#upgrading-to-schema-version-11)).
 
@@ -15,7 +15,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ### Changed
 
-- **On Packagist.** Install with `composer require justrau/laravel-orrery:^0.4`; the `composer config repositories.orrery vcs …` step is no longer needed. An application that added the GitHub repository can remove it with `composer config --unset repositories.orrery`.
+- **On Packagist.** Install with `composer require justrau/laravel-orrery:^0.5`; the `composer config repositories.orrery vcs …` step is no longer needed. An application that added the GitHub repository can remove it with `composer config --unset repositories.orrery`.
 - **Known limits names the paging of the Failure groups.** A group that fails, or leaves the list (retried or forgotten), while you page moves the later groups, so the next page can show a group again or skip one ([Known limits](docs/known-limits.md)).
 
 ### Fixed
@@ -167,7 +167,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/justrau/laravel-orrery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/justrau/laravel-orrery/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/justrau/laravel-orrery/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/justrau/laravel-orrery/compare/v0.1.0...v0.2.0

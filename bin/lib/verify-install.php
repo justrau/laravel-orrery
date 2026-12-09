@@ -165,7 +165,7 @@ final class Docs
 
     public const UPGRADING = 'docs/upgrading.md';
 
-    public const REQUIRE_LINE = 'composer require justrau/laravel-orrery:^0.4';
+    public const REQUIRE_LINE = 'composer require justrau/laravel-orrery:^0.5';
 
     public const CANDIDATE_REQUIRE = 'composer require justrau/laravel-orrery:dev-candidate';
 
