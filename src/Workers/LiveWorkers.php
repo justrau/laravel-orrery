@@ -57,6 +57,7 @@ use Justrau\Orrery\Storage\PackageSession;
  * @phpstan-type WorkerRow object{worker_id: string, host: string, pid: int, ppid: ?int, started_at: float, mode: string,
  *     connection: string, subscribed_queues: list<string>, current_queue: ?string, options: array<string, mixed>,
  *     last_seen_at: float, heartbeat_fresh: bool, active_leases: int, quiet_seconds: float, state: string, children: list<object>}
+ * @phpstan-type PopperRow object{connection: string, subscribed_queues: list<string>}
  */
 final class LiveWorkers
 {
@@ -148,11 +149,75 @@ final class LiveWorkers
      */
     public function list(?array $uninstrumented = null): array
     {
-        $now = Clock::now();
-        $instrumented = $this->instrumented($uninstrumented);
+        return $this->read($uninstrumented)['live'];
+    }
 
+    /**
+     * list() (`live`) and the poppers of every heartbeat row that the table
+     * still holds (`held`, as held()), from the same read of the heartbeats.
+     *
+     * @param  list<string>|null  $uninstrumented
+     * @return array{live: list<WorkerRow>, held: list<PopperRow>}
+     */
+    public function read(?array $uninstrumented = null): array
+    {
         /** @var list<WorkerHeartbeat> $heartbeats */
         $heartbeats = WorkerHeartbeat::query()->orderBy('host')->orderBy('pid')->orderBy('worker_id')->get()->all();
+
+        return ['live' => $this->rows($heartbeats, $uninstrumented), 'held' => self::poppers($heartbeats)];
+    }
+
+    /**
+     * The connection and the subscribed queues of every heartbeat row that
+     * the table still holds, live or not, in one read of two columns: the
+     * workers that pop each queue (QueueLeases::of()). A worker inside
+     * a long job writes no heartbeat, so a row older than the listing window
+     * still names a popper; the heartbeat sweep keeps a row at least
+     * max(300, the longest retry_after + 60) seconds (HeartbeatSweepPhase),
+     * and a normal stop deletes it (Listeners\ForgetStoppedWorker).
+     *
+     * @return list<PopperRow>
+     */
+    public function held(): array
+    {
+        /** @var list<WorkerHeartbeat> $heartbeats */
+        $heartbeats = WorkerHeartbeat::query()->orderBy('worker_id')->get(['worker_id', 'connection', 'subscribed_queues'])->all();
+
+        return self::poppers($heartbeats);
+    }
+
+    /**
+     * @param  list<WorkerHeartbeat>  $heartbeats
+     * @return list<PopperRow>
+     */
+    private static function poppers(array $heartbeats): array
+    {
+        $rows = [];
+
+        foreach ($heartbeats as $heartbeat) {
+            $rows[] = (object) ['connection' => (string) $heartbeat->connection, 'subscribed_queues' => self::queues((string) $heartbeat->subscribed_queues)];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function queues(string $subscribed): array
+    {
+        return array_values(array_filter(explode(',', $subscribed), static fn (string $queue): bool => $queue !== ''));
+    }
+
+    /**
+     * @param  list<WorkerHeartbeat>  $heartbeats
+     * @param  list<string>|null  $uninstrumented
+     * @return list<WorkerRow>
+     */
+    private function rows(array $heartbeats, ?array $uninstrumented): array
+    {
+        $now = Clock::now();
+        $instrumented = $this->instrumented($uninstrumented);
         $leases = $this->leases($heartbeats, $now);
 
         $rows = [];
@@ -418,7 +483,7 @@ final class LiveWorkers
             'started_at' => (float) $heartbeat->started_at,
             'mode' => (string) $heartbeat->mode,
             'connection' => (string) $heartbeat->connection,
-            'subscribed_queues' => array_values(array_filter(explode(',', (string) $heartbeat->subscribed_queues), static fn (string $queue): bool => $queue !== '')),
+            'subscribed_queues' => self::queues((string) $heartbeat->subscribed_queues),
             'current_queue' => $heartbeat->current_queue === null ? null : (string) $heartbeat->current_queue,
             'options' => $options,
             'last_seen_at' => (float) $heartbeat->last_seen_at,

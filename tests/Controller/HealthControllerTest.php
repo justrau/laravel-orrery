@@ -174,7 +174,8 @@ final class HealthControllerTest extends ControllerTest
      * with different retry_after values. A job that a worker of the longer
      * one holds becomes ready for a worker of the shorter one after its
      * shorter retry_after, so it can run twice. The hint names the
-     * connections, the table and each retry_after; the backlog math stays.
+     * connections, the table and each retry_after, and the lease of each
+     * queue that a live worker pops (SharedTableQueueLeaseTest).
      *
      * Rejects: no hint for the hazard, a hint for aliases with one
      * retry_after or for connections on different tables, and values that
@@ -198,7 +199,8 @@ final class HealthControllerTest extends ControllerTest
         $response = $this->actingAs(new User)->getJson('/orrery/api/health')->assertOk();
 
         self::assertSame([
-            ['connections' => ['database', 'shared-long', 'shared-same'], 'table' => 'jobs', 'values' => [90, 900, 90]],
+            // No live worker: no queue has a known popper, so every queue has the table's shortest lease.
+            ['connections' => ['database', 'shared-long', 'shared-same'], 'table' => 'jobs', 'values' => [90, 900, 90], 'queues' => []],
         ], $response->json('shared_jobs_table_retry_after'));
 
         unset($connections['shared-long']);
