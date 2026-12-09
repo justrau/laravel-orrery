@@ -39,7 +39,11 @@ use Throwable;
  *   its `";` sits at its declared length. Its string lengths are followed, raw or
  *   JSON-escaped once, so a `}` inside a string never ends it; a fragment
  *   that does not end where its lengths and braces say is redacted to the
- *   end of the string (serialized()).
+ *   end of the string (serialized()). A fragment escaped two or more levels
+ *   (two or more backslashes before its quote: a payload JSON-encoded
+ *   twice) cannot be measured: a string alone is redacted to the end of the
+ *   string value that holds it, or of the text when none ends; an object
+ *   or array to the end of the text.
  * - **Pattern rules** (text()), on every string of job data, whole: the
  *   built-in bearer token, URL password (also without a user and with
  *   JSON-escaped slashes) and webhook URLs of known hosts (defaults only);
@@ -123,9 +127,9 @@ class Redactor
      * quotes a job payload): an object `O:<n>:"`, a custom-serialized object
      * `C:<n>:"`, a string `s:<n>:"` (the quote also escaped: `O:<n>:\"`) or
      * an array `a:<n>:{`, after a non-name character or a JSON-escaped line
-     * break.
+     * break. Group 1 holds the backslashes before the quote.
      */
-    private const SERIALIZED = '/(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:[OCs]:\d{1,10}:\\\\*+"|a:\d{1,10}:\{)/';
+    private const SERIALIZED = '/(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:[OCs]:\d{1,10}:(\\\\*+)"|a:\d{1,10}:\{)/';
 
     /** A serialized token with a byte length and a quoted value at the offset: group 1 its type, group 2 the length, group 3 the backslashes before the quote. */
     private const SERIALIZED_STRING = '/\G([sOCE]):(\d{1,10}):(\\\\*+)"/';
@@ -410,8 +414,11 @@ class Redactor
      * Each fragment of serialized PHP (SERIALIZED) becomes REDACTED, from
      * its start to its end (serializedEnd()), or to the end of the text when
      * it has none. A string alone (`s:<n>:"…";`) is a fragment only when it
-     * ends where its length says (serializedStringEnd()); else it stays. A job payload inside an exception text (Laravel writes a
-     * failed insert's bindings into the message) never reaches the browser.
+     * ends where its length says (serializedStringEnd()); else it stays. A
+     * string alone escaped two or more levels is always a fragment, to the
+     * end of the string value that holds it (enclosingStringEnd()). A job
+     * payload inside an exception text (Laravel writes a failed insert's
+     * bindings into the message) never reaches the browser.
      */
     private static function serialized(string $text): string
     {
@@ -433,7 +440,10 @@ class Redactor
 
             $start = $match[0][1];
 
-            if ($text[$start] === 's') {
+            if ($text[$start] === 's' && strlen($match[1][0] ?? '') >= 2) {
+                // A string escaped two or more levels: its length cannot be followed, so it fails closed.
+                $end = self::enclosingStringEnd($text, $start + strlen($match[0][0]), $length);
+            } elseif ($text[$start] === 's') {
                 // A string alone (a cache value in a failed upsert): only when its `";` sits at its declared length.
                 $end = self::serializedStringEnd($text, $start, $length);
 
@@ -451,6 +461,35 @@ class Redactor
         }
 
         return $redacted === '' ? $text : $redacted.substr($text, $cursor);
+    }
+
+    /**
+     * The offset of the quote that ends the outermost string value around
+     * $from: the first quote after it with an even run of backslashes before
+     * it (none, or escaped backslashes), which no quote of a deeper escaping
+     * level has. The end of the text when there is none. The escaped
+     * backslashes before that quote are part of the string and are redacted
+     * with it. Each backslash is counted once: linear.
+     */
+    private static function enclosingStringEnd(string $text, int $from, int $length): int
+    {
+        $search = $from;
+
+        while (($position = strpos($text, '"', $search)) !== false) {
+            $run = 0;
+
+            while ($position - $run - 1 >= $from && $text[$position - $run - 1] === '\\') {
+                $run++;
+            }
+
+            if ($run % 2 === 0) {
+                return $position;
+            }
+
+            $search = $position + 1;
+        }
+
+        return $length;
     }
 
     /**
