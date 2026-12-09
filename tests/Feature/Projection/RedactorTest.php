@@ -333,9 +333,11 @@ final class RedactorTest extends TestCase
      * first quote of any escaping (the secret after the opener's quote
      * stays); an end only at a quote with no backslash before it (the
      * closing quote after an escaped backslash is missed, so the rest of the
-     * text goes).
-     * Still passes: a rule that ends at the closing quote of the innermost
-     * string that holds the fragment instead of the outermost one.
+     * text goes); an end at a quote after an even run of two backslashes
+     * only (the run of four is missed); an opener after an even run that
+     * ends at a string value (it cannot come from JSON escaping).
+     * Still passes: a rule that takes a quote after six or more backslashes
+     * for an escaped one (no case has such a run).
      *
      * @return array<string, array{string, string}>
      */
@@ -354,7 +356,8 @@ final class RedactorTest extends TestCase
             'a cut string, two levels' => [substr($twice, 0, (int) strpos($twice, 'Lm3') + 3), '{"log":"{\\"k\\":\\"[redacted]'],
             'a string, two levels, without a closing quote' => ['note s:20:\\\\\\"Zq9X7wPkLm3VbN2c8RtY\\\\\\"; tail', 'note [redacted]'],
             'a string, two levels, closed after an escaped backslash' => ['{"k":"s:20:\\\\\\"Zq9X7wPkLm3VbN2c8RtY\\\\\\"; c:\\\\"} end', '{"k":"[redacted]"} end'],
-            'a string with two backslashes before its quote' => ['{"k":"s:20:\\\\"Zq9X7wPkLm3VbN2c8RtY" end', '{"k":"[redacted]" end'],
+            'a string with two backslashes before its quote (to the end of the text)' => ['{"k":"s:20:\\\\"Zq9X7wPkLm3VbN2c8RtY" end', '{"k":"[redacted]'],
+            'a string, two levels, closed after four backslashes' => ['{"k":"s:20:\\\\\\"Zq9X7wPkLm3VbN2c8RtY\\\\\\"; c:\\\\\\\\"} end', '{"k":"[redacted]"} end'],
             'a whole object, two levels (to the end of the text)' => [$objectTwice.' end', '{"log":"{\\"k\\":\\"[redacted]'],
             'a cut object, two levels' => [substr($objectTwice, 0, (int) strpos($objectTwice, 'Lm3') + 3), '{"log":"{\\"k\\":\\"[redacted]'],
         ];
@@ -391,6 +394,30 @@ final class RedactorTest extends TestCase
             's:5 with no quote stays' => ['retry in s:5;"later"', 'retry in s:5;"later"'],
             'a name before the opener stays' => ['class:5:"Abcde" x', 'class:5:"Abcde" x'],
         ];
+    }
+
+    /**
+     * var_export() of a JSON line that holds a serialized string whose
+     * secret holds a `"`: the opener's quote, and the secret's, have two
+     * backslashes before them, a run that JSON escaping never makes. It is
+     * redacted to the end of the text, whole and cut at each point.
+     *
+     * Rejects: an end at the next quote with an even run of backslashes (the
+     * secret's own quote, so its rest stays).
+     * Still passes: a rule that redacts such an opener only when its quote
+     * has exactly two backslashes before it.
+     */
+    public function test_an_opener_after_an_even_run_of_backslashes_is_redacted_to_the_end(): void
+    {
+        $text = 'v='.var_export((string) json_encode(['k' => serialize('Zq9X"7wPkLm3VbN2c8RtY')]), true).' tail';
+
+        self::assertStringContainsString('s:21:\\\\"Zq9X\\\\"7wPk', $text, 'Two backslashes before each quote.');
+
+        foreach ([strlen($text), (int) strpos($text, '7wPk') + 2, (int) strpos($text, '7wPk'), (int) strpos($text, 'Zq9X') + 2] as $cut) {
+            $redacted = $this->redactor()->text(substr($text, 0, $cut));
+
+            self::assertSame('v=\'{"k":"[redacted]', $redacted, "Cut at {$cut}.");
+        }
     }
 
     #[DataProvider('unmeasuredStrings')]
@@ -504,6 +531,7 @@ final class RedactorTest extends TestCase
             'open parentheses on the next line' => "password:\n".str_repeat('(', 65_000),
             'deep string openers' => str_repeat('s:1:\\\\"', 9_000),
             'escaped quotes after a deep string opener' => 's:1:\\\\\\"'.str_repeat('\\\\\\"', 16_000),
+            'escaped-once string openers with long lengths' => str_repeat('s:9999999:\\"x"', 4_400),
         ];
 
         foreach ($rows as $name => $row) {

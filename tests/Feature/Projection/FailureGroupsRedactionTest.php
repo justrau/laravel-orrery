@@ -68,7 +68,8 @@ final class FailureGroupsRedactionTest extends ControllerTest
      *
      * Rejects: a message or trace whose serialized string escaped two
      * levels is shown, because its `";` is not found at its declared length.
-     * Still passes: a rule that redacts the rest of the message too.
+     * Still passes: a projection that redacts the message and the trace but
+     * not another text field of the group (only these two are checked).
      */
     public function test_a_serialized_string_escaped_two_levels_is_redacted(): void
     {

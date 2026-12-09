@@ -43,7 +43,8 @@ use Throwable;
  *   two or more levels, is redacted to the end of the text; a string alone
  *   that is cut, has a wrong length, or is escaped two or more levels (a
  *   payload JSON-encoded twice) is redacted to the end of the string value
- *   that holds it when its quote is escaped, else to the end of the text.
+ *   that holds it when its quote is JSON-escaped (an odd run of
+ *   backslashes before it), else to the end of the text.
  * - **Pattern rules** (text()), on every string of job data, whole: the
  *   built-in bearer token, URL password (also without a user and with
  *   JSON-escaped slashes) and webhook URLs of known hosts (defaults only);
@@ -416,8 +417,9 @@ class Redactor
      * it has none. A string alone (`s:<n>:"…";`) ends after the `";` at its
      * declared length (serializedStringEnd()); when it does not (cut, a wrong
      * length, or escaped two or more levels), it is redacted to the end of
-     * the string value that holds it when its quote is escaped
-     * (enclosingStringEnd()), else to the end of the text. A job
+     * the string value that holds it when its quote is JSON-escaped (an odd
+     * run of backslashes; enclosingStringEnd()), else to the end of the
+     * text. A job
      * payload inside an exception text (Laravel writes a failed insert's
      * bindings into the message) never reaches the browser.
      */
@@ -444,9 +446,11 @@ class Redactor
             if ($text[$start] === 's') {
                 // A string alone (a cache value in a failed upsert) ends after the `";` at its declared length.
                 // Escaped two or more levels, cut, or of a wrong length (null), it cannot be measured, so it fails
-                // closed: to the end of the string value that holds it when escaped, else to the end of the text.
+                // closed: to the end of the string value that holds it when its quote is JSON-escaped (an odd run
+                // of backslashes before it), else to the end of the text. An even run (raw, or var_export() of a
+                // JSON line, whose quotes stay unescaped) has no string value that a secret's quote cannot end.
                 $end = self::serializedStringEnd($text, $start, $length)
-                    ?? (($match[1][0] ?? '') === '' ? $length : self::enclosingStringEnd($text, $start + strlen($match[0][0]), $length));
+                    ?? (strlen($match[1][0] ?? '') % 2 === 0 ? $length : self::enclosingStringEnd($text, $start + strlen($match[0][0]), $length));
             } else {
                 $end = self::serializedEnd($text, $start, $length) ?? $length;
             }
@@ -573,8 +577,10 @@ class Redactor
      * The offset after $bytes bytes of string content from $from: raw
      * ($level 0), or JSON-escaped once ($level 1: `\x` is one byte, `\uXXXX`
      * the bytes of its UTF-8 form, a surrogate pair four). Null for a deeper
-     * escaping, a text that ends first, or a length that ends inside an
-     * escape.
+     * escaping, a text that ends first, a length that ends inside an
+     * escape, or, at level 1, a quote that is not escaped: the JSON string
+     * that holds the content ends there. That stop keeps each skip inside
+     * its string, so many openers with long lengths cost linear time.
      */
     private static function skipString(string $text, int $from, int $bytes, int $level, int $length): ?int
     {
@@ -591,6 +597,10 @@ class Redactor
 
         while ($count < $bytes) {
             if ($at >= $length) {
+                return null;
+            }
+
+            if ($text[$at] === '"') {
                 return null;
             }
 
