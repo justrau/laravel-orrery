@@ -41,14 +41,15 @@ final class ExceptionText
             ];
         }
 
-        $text = self::sanitise(self::describe($e));
+        $messages = self::maskedMessages($e);
+        $text = self::sanitise(self::describe($e, $messages));
         $context = self::context($e);
 
         return [
             'exception' => $text,
             'exception_bytes' => strlen($text),
             'exception_class' => mb_substr(self::className($e), 0, self::CLASS_CHARACTERS),
-            'exception_message' => mb_strcut(self::sanitise(self::maskedMessage($e->getMessage(), $e)), 0, self::MESSAGE_BYTES, 'UTF-8'),
+            'exception_message' => mb_strcut(self::sanitise($messages[spl_object_id($e)]), 0, self::MESSAGE_BYTES, 'UTF-8'),
             'context' => $context,
             'context_bytes' => $context === null ? null : strlen($context),
         ];
@@ -75,11 +76,12 @@ final class ExceptionText
         return str_replace("\0", '\\0', mb_scrub($text, 'UTF-8'));
     }
 
-    private static function describe(Throwable $e): string
+    /** @param array<int, string> $messages */
+    private static function describe(Throwable $e, array $messages): string
     {
         $entries = [];
         for ($current = $e; $current !== null; $current = $current->getPrevious()) {
-            $entry = $current::class.': '.self::maskedMessage($current->getMessage(), $e)
+            $entry = $current::class.': '.$messages[spl_object_id($current)]
                 .' in '.$current->getFile().':'.$current->getLine()."\nStack trace:\n";
             $frames = $current->getTrace();
             foreach ($frames as $index => $frame) {
@@ -92,31 +94,58 @@ final class ExceptionText
         return implode("\n\nNext ", array_reverse($entries));
     }
 
-    /** Match complete messages using objects, so markers inside values cannot create boundaries. */
-    private static function maskedMessage(string $message, Throwable $e): string
+    /** @return array<int, string> */
+    private static function maskedMessages(Throwable $e): array
     {
+        $chain = [];
         for ($current = $e; $current !== null; $current = $current->getPrevious()) {
-            if (! $current instanceof QueryException || $current->getPrevious() === null || $current->getMessage() === '') {
-                continue;
-            }
-            $parts = explode($current->getMessage(), $message);
-            if (count($parts) === 1) {
-                continue;
-            }
-
+            $chain[] = $current;
+        }
+        $messages = [];
+        $replacements = [];
+        foreach (array_reverse($chain) as $current) {
             $previous = $current->getPrevious();
+            if (! $current instanceof QueryException || $previous === null || $current->getMessage() === '') {
+                $messages[spl_object_id($current)] = self::maskedMessage($current->getMessage(), $replacements);
+
+                continue;
+            }
             $masked = new QueryException(
                 $current->getConnectionName(), $current->getSql(), $current->getBindings(),
                 $previous, $current->getConnectionDetails(), $current->readWriteType,
                 maskBindings: true,
             );
             $tail = substr($masked->getMessage(), strlen($previous->getMessage()));
-            $replacement = self::maskedMessage($previous->getMessage(), $previous).$tail;
+            $replacement = $messages[spl_object_id($previous)].$tail;
+            $messages[spl_object_id($current)] = $replacement;
+            $replacements[$current->getMessage()] = $replacement;
+        }
 
-            return implode($replacement, array_map(
-                static fn (string $part): string => self::maskedMessage($part, $previous),
-                $parts,
-            ));
+        return $messages;
+    }
+
+    /**
+     * Match complete messages using objects, so markers inside values cannot create boundaries.
+     *
+     * @param  array<non-empty-string, string>  $replacements
+     */
+    private static function maskedMessage(string $message, array $replacements): string
+    {
+        if (isset($replacements[$message])) {
+            return $replacements[$message];
+        }
+        if (str_contains($message, ' (Connection: ')) {
+            foreach (array_reverse($replacements, true) as $original => $replacement) {
+                $parts = explode($original, $message);
+                if (count($parts) === 1) {
+                    continue;
+                }
+
+                return implode($replacement, array_map(
+                    static fn (string $part): string => self::maskedMessage($part, $replacements),
+                    $parts,
+                ));
+            }
         }
 
         return DriverValues::redact(self::queryTail($message));
@@ -168,7 +197,51 @@ final class ExceptionText
             $cursor = $offset;
         }
 
-        return $result.$transform(substr($text, $cursor));
+        return self::withoutStoredArguments($result.$transform(substr($text, $cursor)));
+    }
+
+    /** Legacy frames are scrubbed one line at a time; multiline arguments remain best effort. */
+    private static function withoutStoredArguments(string $text): string
+    {
+        $lines = explode("\n", $text);
+        $previous = '';
+        $inTrace = false;
+        foreach ($lines as &$line) {
+            if (str_starts_with($line, 'Next ')) {
+                $inTrace = false;
+            }
+            if (rtrim($line, "\r") === 'Stack trace:') {
+                $in = strrpos($previous, ' in ');
+                $colon = strrpos($previous, ':');
+                $inTrace = $in !== false && $colon !== false && $colon > $in + 4
+                    && ctype_digit(substr($previous, $colon + 1));
+            }
+            $previous = rtrim($line, "\r");
+            if (! $inTrace || ! str_starts_with($line, '#')) {
+                continue;
+            }
+            $digits = strspn($line, '0123456789', 1);
+            if ($digits === 0 || substr($line, $digits + 1, 1) !== ' ') {
+                continue;
+            }
+            $location = $digits + 2;
+            if (substr_compare($line, '[internal function]: ', $location, 21) === 0) {
+                $callable = $location + 21;
+            } else {
+                $end = strpos($line, '): ', $location);
+                $open = $end === false ? false : strrpos(substr($line, $location, $end - $location), '(');
+                if ($end === false || $open === false || ! ctype_digit(substr($line, $location + $open + 1, $end - $location - $open - 1))) {
+                    continue;
+                }
+                $callable = $end + 3;
+            }
+            $arguments = strpos($line, '(', $callable);
+            if ($arguments !== false) {
+                $line = substr($line, 0, $arguments).'()'.(str_ends_with($line, "\r") ? "\r" : '');
+            }
+        }
+
+        return implode("\n", $lines);
     }
 
     private static function context(Throwable $e): ?string

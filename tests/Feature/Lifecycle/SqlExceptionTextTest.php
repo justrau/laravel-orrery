@@ -251,6 +251,112 @@ final class SqlExceptionTextTest extends TestCase
         }
     }
 
+    /**
+     * Rejects: exposing arguments from stored file or internal-function frames.
+     * Still passes: frame locations and ordinary message lines beginning with #1 survive.
+     */
+    public function test_old_frames_reject_stored_arguments(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        foreach (["\n", "\r\n"] as $newline) {
+            $trace = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline
+                ."#0 /example.php(24): Example->save('demo-secret')".$newline
+                ."#1 [internal function]: save('demo-secret')".$newline.'#2 {main}';
+            $expected = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline
+                .'#0 /example.php(24): Example->save()'.$newline
+                .'#1 [internal function]: save()'.$newline.'#2 {main}';
+            self::assertSame($expected, $projection->exception($trace, null));
+            $ordinary = "#1 /example.php(24): save('ordinary text')";
+            self::assertSame($ordinary, $projection->message($ordinary));
+            self::assertSame($ordinary, $projection->exception($ordinary, null));
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function cutDriverForms(): array
+    {
+        return [
+            'duplicate' => ["Duplicate entry '"],
+            'key without detail' => ['Key (email)=('],
+            'row without detail' => ['Failing row contains ('],
+            'syntax' => ['invalid input syntax for type uuid: "'],
+            'enum' => ['invalid input value for enum mood: "'],
+            'array' => ['malformed array literal: "'],
+            'date' => ['date/time field value out of range: "'],
+            'token without detail' => ['Token "'],
+            'range state' => ['SQLSTATE[22003]: value "'],
+            'range diagnostic' => ['out of range: value "'],
+        ];
+    }
+
+    /**
+     * Rejects: requiring a closer or DETAIL label before masking a cut driver value.
+     * Still passes: the diagnostic prefix survives; generic value text needs earlier range context.
+     */
+    #[DataProvider('cutDriverForms')]
+    public function test_cut_driver_forms_reject_unclosed_values(string $prefix): void
+    {
+        $redactor = $this->app->make(Redactor::class);
+        $text = $prefix.'demo-secret';
+        self::assertSame($prefix.'[redacted]', $redactor->text($text));
+        self::assertSame($prefix.'[redacted]', ExceptionText::columns(new RuntimeException($text))['exception_message']);
+        self::assertSame('ordinary value "x', $redactor->text('ordinary value "x'));
+        self::assertSame('value "x out of range', $redactor->text('value "x out of range'));
+    }
+
+    /**
+     * Rejects: treating JSON-escaped driver quotes as ordinary text in wrappers or job data.
+     * Still passes: driver diagnostics remain identifiable when closed or cut.
+     */
+    public function test_json_driver_quotes_reject_values_in_wrappers_and_job_data(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        $redactor = $this->app->make(Redactor::class);
+        $message = json_encode(['error' => 'invalid input syntax for type uuid: "demo-secret"'], JSON_THROW_ON_ERROR);
+        $row = $this->record(new RuntimeException($message));
+        foreach ([$row->exception, $row->exception_message, $projection->exception($row->exception, (int) $row->exception_bytes), $projection->message($row->exception_message), $redactor->tree(['note' => $message])] as $value) {
+            self::assertStringNotContainsString('demo-secret', (string) json_encode($value));
+            self::assertStringContainsString('invalid input syntax', (string) json_encode($value));
+        }
+    }
+
+    /**
+     * Rejects: handling only bare quote openers or leaving cut escaped values visible.
+     * Still passes: diagnostics survive both quote forms, with or without their closing suffix.
+     */
+    #[DataProvider('driverForms')]
+    public function test_escaped_driver_forms_reject_quoted_values(string $prefix, string $suffix): void
+    {
+        $prefix = str_replace(['"', "'"], ['\\"', "\\'"], $prefix);
+        $suffix = str_replace(['"', "'"], ['\\"', "\\'"], $suffix);
+        foreach ([$suffix, ''] as $end) {
+            $text = 'SQLSTATE[22003]: '.$prefix.'demo-secret'.$end;
+            self::assertStringNotContainsString('demo-secret', DriverValues::redact($text));
+            self::assertStringContainsString('[redacted]', DriverValues::redact($text));
+        }
+    }
+
+    /**
+     * Rejects: rebuilding masked query replacements by walking the chain for every entry.
+     * Still passes: all 2,000 entries are formatted for storage with their SQL bindings hidden.
+     */
+    public function test_chain_recording_rejects_per_entry_chain_walks(): void
+    {
+        $exception = null;
+        for ($index = 0; $index < 2000; $index++) {
+            $exception = $index % 2 === 0
+                ? new RuntimeException('ordinary diagnostic '.$index.' '.str_repeat('x', 32768), 0, $exception)
+                : new QueryException('example', 'insert into notes values (?)', ['demo-secret-'.$index], $exception);
+        }
+        self::assertNotNull($exception);
+        $start = hrtime(true);
+        $columns = ExceptionText::columns($exception);
+        $seconds = (hrtime(true) - $start) / 1_000_000_000;
+        self::assertLessThan(1.0, $seconds, 'Recording 2,000 chained exceptions took '.$seconds.' seconds');
+        self::assertSame(2000, substr_count($columns['exception'], "\nStack trace:\n"));
+        self::assertStringNotContainsString('demo-secret', $columns['exception']);
+    }
+
     private function record(Throwable $exception): stdClass
     {
         $uuid = (string) Str::uuid();

@@ -8,7 +8,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ### Fixed
 
-- **Values in database failure text.** Stored exceptions and dashboard messages now mask SQL bindings and values repeated by MySQL and PostgreSQL errors, such as an email in a duplicate-key error. New traces omit function arguments. Existing failure-group keys stay unchanged.
+- **Values in database failure text.** Stored exceptions and dashboard messages now mask SQL bindings and values repeated by MySQL and PostgreSQL errors, such as an email in a duplicate-key error, including cut messages and JSON-escaped quotes. New traces omit function arguments, and stored frame lines have their arguments removed when shown. Rows recorded before the upgrade are masked on a best-effort basis; new rows are masked when stored. Masked query messages are computed once per exception chain. Existing failure-group keys stay unchanged.
 
 ## [0.5.0] - 2026-12-09
 
