@@ -4,6 +4,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
+## [Unreleased]
+
+### Added
+
+- **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
+
 ## [0.5.0] - 2026-12-09
 
 **Upgrade: run `php artisan migrate` in the same deploy.** This release adds the schema migration `2026_12_06_000000_upgrade_orrery_schema_to_v11.php`; until it runs, the ping fails with `schema: migrate_needed`. With `ORRERY_LOAD_MIGRATIONS=false`, publish it first with `php artisan vendor:publish --tag=orrery-migrations` and run it as you run the main migration ([Upgrading](docs/upgrading.md#upgrading-to-schema-version-11)).
@@ -11,7 +17,6 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 ### Added
 
 - **MariaDB 11.8 is tested.** A second nightly CI job runs the suite on MariaDB 11.8 (the previous LTS release) with PHP 8.3 and Laravel 12, next to the job on MariaDB 12.3.
-- **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
 - **The bulk run of a held job.** When an operation of a bulk run holds a job, the Job detail's operation panel says "Part of bulk run <ref>" with a "Show run" button. It reads the run's record (`GET /orrery/api/bulk/{ref}`) each time it opens and shows it read-only: the action, the source, who started it, when it started and last ran, the total ("at least" when capped), the confirmed total of a forget run, the members claimed, the counted pages and the operation states (at least, when the ledger's retention may have removed older operations). A run whose record is gone says so; another failed read offers "Try again", and after a failed read again the last rows stay with the time they were read. A run still continues only from the screen that started it.
 
 ### Changed
