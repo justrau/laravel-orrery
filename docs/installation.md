@@ -20,7 +20,7 @@ Orrery is on [Packagist](https://packagist.org/packages/justrau/laravel-orrery).
 1. Require the package:
 
    ```bash
-   composer require justrau/laravel-orrery:^0.4
+   composer require justrau/laravel-orrery:^0.5
    ```
 
 2. Run the installer and the migrations:
