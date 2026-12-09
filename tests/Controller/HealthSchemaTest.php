@@ -206,7 +206,8 @@ final class HealthSchemaTest extends ControllerTest
      * Rejects: a server mirror without any package table (before the
      * first `migrate`, or after a change of orrery.database) that answers 500 because the health
      * reads tables that do not exist, or that is told to drop its tables (UPGRADE_STEPS) instead
-     * of INSTALL_HINT; its mirror fields are unknown.
+     * of INSTALL_HINT; its mirror fields are unknown, also the poppers of a shared jobs table
+     * (`queues` null: the heartbeats table does not exist).
      */
     #[FreshSchema]
     public function test_a_server_mirror_without_package_tables_gets_the_install_hint(): void
@@ -215,12 +216,15 @@ final class HealthSchemaTest extends ControllerTest
             self::markTestSkipped('The run\'s mirror is the sibling file, which installs itself.');
         }
 
+        // A jobs table that two connections share with different retry_after values: its health entry reads no heartbeat row.
+        $this->app['config']->set('queue.connections.archive', [...(array) $this->app['config']->get('queue.connections.database'), 'retry_after' => 300]);
         $schema = $this->mirror()->getSchemaBuilder();
         PackageSchema::drop($schema);
 
         try {
             $health = $this->actingAs(new User)->getJson('/orrery/api/health')->assertOk();
             self::assertSame(['installed' => null, 'expected' => PackageSchema::VERSION, 'hint' => PackageSchema::INSTALL_HINT], $health->json('schema'));
+            self::assertSame([['connections' => ['archive', 'database'], 'table' => 'jobs', 'values' => [300, 90], 'queues' => null]], $health->json('shared_jobs_table_retry_after'));
             self::assertNull($health->json('windows'));
             self::assertNull($health->json('tick.observer_tick_at'));
             self::assertSame(0, Degradation::record()['dropped'] ?? 0, 'The health tried no read of a missing package table.');

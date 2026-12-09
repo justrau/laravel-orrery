@@ -2,8 +2,11 @@
 
 namespace Justrau\Orrery\Workers;
 
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Connection;
+use Justrau\Orrery\Monitoring\QueueLeases;
+use Justrau\Orrery\Monitoring\WaitTime;
 use Justrau\Orrery\Storage\Clock;
 
 /**
@@ -11,18 +14,22 @@ use Justrau\Orrery\Storage\Clock;
  * stuck signal. A running row carries `worker: {id, heartbeat_at,
  * liveness, silent_since}` and `lease_expires_at`.
  *
- * - **The lease.** `lease_expires_at` is `reserved_at` + retryAfter() of
- *   the row's queue connection: its own `retry_after`, the time after which
- *   Laravel's pop of that connection can give the job to another worker.
- *   Another connection on the same jobs table does not shorten it:
- *   Laravel's pop reads the worker's own queue names, so a connection with a
- *   short `retry_after` for queue `default` does not take a long job of
- *   queue `long` (a worker of the shorter connection that works the same
- *   queue name can, which this rule does not see). A missing or null
- *   `retry_after` is Laravel's 60. A row whose connection is not a
- *   configured `database` queue connection of this application has an
- *   unknown lease (null): no expiry is claimed, and its liveness comes from
- *   the heartbeat only.
+ * - **The lease.** `lease_expires_at` is `reserved_at` + rowRetryAfter():
+ *   the `retry_after` of the row's own queue connection, the time after
+ *   which Laravel's pop of that connection can give the job to another
+ *   worker; with the queue leases of the read (QueueLeases, the caller
+ *   passes them) max(that, the queue's lease). The mirror row keeps the
+ *   connection that pushed the job, and a job pushed through a 90 s
+ *   connection onto a queue that only a 300 s connection pops stays with
+ *   its worker for 300 s. Another connection on the same jobs table does
+ *   not shorten it: Laravel's pop reads the worker's own queue names, so a
+ *   connection with a short `retry_after` for queue `default` does not take
+ *   a long job of queue `long` (a worker of the shorter connection that
+ *   works the same queue name can, which this rule does not see). A
+ *   missing or null `retry_after` is Laravel's 60. A row whose connection
+ *   is not a configured `database` queue connection of this application
+ *   has an unknown lease (null): no expiry is claimed, and its liveness
+ *   comes from the heartbeat only.
  * - **The order of `liveness`**: `reserved_by` is null →
  *   `unknown`; else the lease is live (`lease_expires_at > now`) → `live`;
  *   else the worker's heartbeat is younger than
@@ -112,16 +119,44 @@ final class WorkerLiveness
     }
 
     /**
-     * `reserved_at` + retryAfter() of the row's connection, or null without
-     * a reserved_at or with an unknown lease. $row has `connection` and
-     * `reserved_at`. $leases as for retryAfter().
+     * The lease interval of a reserved row: retryAfter() of its connection,
+     * and with $queues max(that, the lease of the row's `queue`)
+     * (QueueLeases::effective()). Null when the connection's lease is
+     * unknown. $leases as for retryAfter().
      *
      * @param  array<string, int>|null  $leases
      */
-    public function leaseExpiresAt(object $row, ?array $leases = null): ?float
+    public function rowRetryAfter(object $row, ?array $leases = null, ?QueueLeases $queues = null): ?int
+    {
+        $connection = (string) ($row->connection ?? '');
+        $own = $this->retryAfter($connection, $leases);
+
+        if ($own === null || $queues === null) {
+            return $own;
+        }
+
+        return QueueLeases::effective($own, $queues->forConnection($connection, (string) ($row->queue ?? '')));
+    }
+
+    /**
+     * The queue leases of one read (WaitTime::queueLeases(): one read of the
+     * held heartbeat rows), for rowRetryAfter().
+     */
+    public function queueLeases(): QueueLeases
+    {
+        return Container::getInstance()->make(WaitTime::class)->queueLeases(true);
+    }
+
+    /**
+     * `reserved_at` + rowRetryAfter(), or null without a reserved_at or with
+     * an unknown lease. $row has `connection`, `queue` and `reserved_at`.
+     *
+     * @param  array<string, int>|null  $leases
+     */
+    public function leaseExpiresAt(object $row, ?array $leases = null, ?QueueLeases $queues = null): ?float
     {
         $reservedAt = $row->reserved_at ?? null;
-        $retryAfter = $this->retryAfter((string) ($row->connection ?? ''), $leases);
+        $retryAfter = $this->rowRetryAfter($row, $leases, $queues);
 
         return is_numeric($reservedAt) && $retryAfter !== null ? Clock::stored($reservedAt) + $retryAfter : null;
     }

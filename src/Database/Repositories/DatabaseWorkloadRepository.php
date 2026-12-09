@@ -7,6 +7,7 @@ use Justrau\Orrery\Contracts\WorkloadRepository;
 use Justrau\Orrery\Control\PauseCauses;
 use Justrau\Orrery\Control\SignalState;
 use Justrau\Orrery\Monitoring\MeasurementCache;
+use Justrau\Orrery\Monitoring\QueueLeases;
 use Justrau\Orrery\Monitoring\SampleCounts;
 use Justrau\Orrery\Monitoring\SampleCoverage;
 use Justrau\Orrery\Monitoring\Samples;
@@ -15,7 +16,9 @@ use Justrau\Orrery\Monitoring\WaitTime;
 use Justrau\Orrery\Queue\Instrumentation;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\EscapedValue;
 use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Storage\TrustedSql;
 use Justrau\Orrery\Workers\LiveWorkers;
 
 /**
@@ -37,15 +40,19 @@ use Justrau\Orrery\Workers\LiveWorkers;
  * - `oldest_age` and `threshold` from WaitTime, and `over_limit`
  *   (WaitTime::overLimit(), the predicate of the queue samples).
  * - `running`: the reserved mirror rows of the queue on every alias with a
- *   live lease: `reserved_at` later than now − the retry_after of the
+ *   live lease: `reserved_at` later than now − max(the retry_after of the
  *   mirror row's own connection (its queue object, WaitTime::retryAfter()),
- *   as LiveWorkers takes the lease of each worker's own connection. The
- *   expired reservations of a dead worker are not running. The backlog
- *   (`length`) keeps the shortest retry_after of the table on purpose:
- *   Laravel's pop uses the popping connection's lease, so a worker of the
- *   shortest-lease alias can take such a job again. A reservation that
- *   expired for the shortest lease but not for its own therefore counts in
- *   both `running` and `length`.
+ *   the queue's lease) (QueueLeases::effective()). The backlog (`length`,
+ *   `oldest_age`) uses the queue's lease, the row's `lease` from the same
+ *   measurement (QueueLeases::of()): the shortest retry_after of the
+ *   connections whose workers pop the queue, as Laravel's pop uses the
+ *   popping connection's lease; the shortest of the table when no popper is
+ *   known. A mirror row keeps the connection that pushed it, so a job
+ *   pushed through a 90 s connection onto a queue that only a 300 s
+ *   connection pops runs for 300 s, not 90 s. The expired reservations of
+ *   a dead worker are not running. A reservation that expired for the
+ *   queue's lease but not for its own connection's counts in both
+ *   `running` and `length`.
  * - `in_per_min` and `out_per_min`: the rates of the
  *   per-minute samples over the five complete minutes before the current
  *   minute m_now, [m_now − 300, m_now) (`rates_from`, `rates_to`), through
@@ -84,10 +91,11 @@ use Justrau\Orrery\Workers\LiveWorkers;
  *   mirrored.
  *
  * The cost per request: one resolution of the queue objects
- * (Instrumentation, no statement), one LiveWorkers read, one measurement (shared for a
+ * (Instrumentation, no statement), one LiveWorkers read (the live workers and the poppers
+ * of the held heartbeat rows), one measurement (shared for a
  * few seconds through the MeasurementCache, with the native pause state inside
- * it), one signal read, the running read (one statement per distinct
- * retry_after of the measured aliases, on the index `st_reserved`), the rates read of the samples
+ * it), one signal read, the running read (one conditional count per distinct
+ * lease of the measured rows, as one statement on the index `st_reserved`), the rates read of the samples
  * (two settings reads and one samples statement for all rows, plus one
  * grouped scan per kind of the minutes from the counts frontier M on, none
  * while M is at the current minute), and, only when a row is over its
@@ -121,8 +129,9 @@ class DatabaseWorkloadRepository implements WorkloadRepository
         // Once per request: the connections whose pushes and reservations are not mirrored.
         $uninstrumented = array_column($this->instrumentation->uninstrumented(), 'connection');
         // One read of the live workers for every row, shared with the measurement.
-        $workers = $this->workers->list($uninstrumented);
-        $measured = $this->measurements->measure($workers);
+        $read = $this->workers->read($uninstrumented);
+        $workers = $read['live'];
+        $measured = $this->measurements->measure($workers, $read['held']);
         $quietWorkers = array_values(array_filter($workers, static fn (object $worker): bool => $worker->state === LiveWorkers::QUIET));
         $unknownWorkers = array_values(array_filter($workers, static fn (object $worker): bool => $worker->state === LiveWorkers::UNKNOWN));
         $now = Clock::now();
@@ -131,17 +140,16 @@ class DatabaseWorkloadRepository implements WorkloadRepository
             return [];
         }
 
-        // The aliases of every row per lease interval: the retry_after of each alias's own queue object.
-        $aliases = [];
+        // The running lease of each (alias, queue) of the rows: max(the alias's own retry_after, the queue's lease).
+        $leases = [];
 
         foreach ($measured as $row) {
             foreach ($row['connections'] as $alias) {
-                $aliases[$this->waitTime->retryAfter([$alias])][$alias] = true;
+                $leases[$alias."\0".$row['queue']] = QueueLeases::effective($this->waitTime->retryAfter([$alias]), $row['lease']);
             }
         }
 
-        $aliases = array_map(static fn (array $names): array => array_map('strval', array_keys($names)), $aliases);
-        $running = Watcher::instance()->run('workload:running', fn (): array => $this->running($now, $aliases), null);
+        $running = Watcher::instance()->run('workload:running', fn (): array => $this->running($now, $leases), null);
         // The five complete minutes before the current minute, from the samples (one read for all rows).
         $ratesTo = SampleCounts::minuteOf($now);
         $ratesFrom = $ratesTo - self::RATE_MINUTES * SampleCounts::MINUTE;
@@ -199,27 +207,47 @@ class DatabaseWorkloadRepository implements WorkloadRepository
 
     /**
      * The running rows per `connection\0queue`: `status` reserved with a
-     * live lease, `reserved_at` later than now − the retry_after of the
-     * row's own connection. One statement per distinct retry_after (usually
-     * one), filtered to the aliases with that lease.
+     * live lease, `reserved_at` later than now − the row's running lease
+     * ($leases). One statement on the measured aliases with one conditional
+     * count per distinct lease (usually one or two); each (connection,
+     * queue) takes the count of its own lease.
      *
-     * @param  array<int, list<string>>  $aliases  the aliases per retry_after
+     * @param  array<string, int>  $leases  the running lease per `connection\0queue`
      * @return array<string, int>
      */
-    private function running(float $now, array $aliases): array
+    private function running(float $now, array $leases): array
     {
+        if ($leases === []) {
+            return [];
+        }
+
         $session = Container::getInstance()->make(PackageSession::class)->mirror();
+        $distinct = array_values(array_unique($leases));
+        $connections = [];
+
+        foreach (array_keys($leases) as $key) {
+            $connections[explode("\0", (string) $key, 2)[0]] = true;
+        }
+
+        $query = $session->table('orrery_jobs')
+            ->where('status', 'reserved')
+            ->whereIn('connection', array_map('strval', array_keys($connections)))
+            ->where('reserved_at', '>', Clock::toDecimal($now - max($distinct)))
+            ->groupBy('connection', 'queue')
+            ->select(['connection', 'queue']);
+
+        foreach ($distinct as $index => $lease) {
+            $query->addSelect(TrustedSql::expression('SUM(CASE WHEN reserved_at > %s THEN 1 ELSE 0 END) AS running_%s', EscapedValue::of($session, Clock::toDecimal($now - $lease)), $index));
+        }
+
         $counts = [];
 
-        foreach ($aliases as $lease => $names) {
-            $query = $session->table('orrery_jobs')
-                ->where('status', 'reserved')
-                ->whereIn('connection', $names)
-                ->where('reserved_at', '>', Clock::toDecimal($now - $lease));
+        foreach ($query->get() as $row) {
+            $key = $row->connection."\0".$row->queue;
+            $index = array_search($leases[$key] ?? null, $distinct, true);
 
-            foreach ($query->groupBy('connection', 'queue')->select(['connection', 'queue'])->selectRaw('COUNT(*) AS n')->get() as $row) {
-                $key = $row->connection."\0".$row->queue;
-                $counts[$key] = ($counts[$key] ?? 0) + (int) $row->n;
+            if (is_int($index)) {
+                $counts[$key] = ($counts[$key] ?? 0) + (int) $row->{'running_'.$index};
             }
         }
 
