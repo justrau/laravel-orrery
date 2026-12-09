@@ -2,6 +2,7 @@
 
 namespace Justrau\Orrery\Http\Lists;
 
+use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Justrau\Orrery\Database\Schema\DeferredIndexes;
@@ -25,7 +26,7 @@ use stdClass;
  *
  * | Signal | Index | Range | Order | Residual |
  * | --- | --- | --- | --- | --- |
- * | reservation_expired | st_reserved; with connection + queue cq_reserved | `status = reserved`, `reserved_at <= now − the shortest lease interval` (that connection's own with a queue) | reserved_at, oldest first | the lease of the row's own connection |
+ * | reservation_expired | st_reserved; with connection + queue cq_reserved | `status = reserved`, `reserved_at <= now − the shortest lease interval` (that connection's and queue's with a queue) | reserved_at, oldest first | the lease of the row |
  * | outcome_not_observed | st_gap (deferred) | `status = pending` and `status = reserved`, `observed_gap > 0`: two ranges merged | observed_gap, largest first | none |
  * | repeated_releases | st_releases (deferred) | the two statuses, `releases >= release_threshold`: two ranges merged | releases, largest first | none |
  * | attempts_not_capped | st_attempts (deferred) | the two statuses, `attempts >= attempt_threshold`: two ranges merged | attempts, largest first | the enforced rule |
@@ -33,9 +34,11 @@ use stdClass;
  * - "Repeated releases" reads its own index: a cycle's releases can exceed
  *   its attempts (two lineages after a reclaim;
  *   ReleasesBeyondAttemptsTest), so an attempts range would miss rows.
- * - The lease interval is WorkerLiveness::retryAfter(): the retry_after
- *   of the row's own queue connection. The expiry range uses the shortest
- *   of all configured `database` queue connections;
+ * - The lease interval is WorkerLiveness::rowRetryAfter() with the queue
+ *   leases of the read (one read of the held heartbeat rows): max(the
+ *   retry_after of the row's own queue connection, the queue's lease,
+ *   QueueLeases). The expiry range uses the shortest own retry_after of
+ *   all configured `database` queue connections (no row expires sooner);
  *   without a configured `database` queue connection the list is empty, and
  *   a row of a connection that is not configured is never listed (its lease
  *   is unknown).
@@ -151,13 +154,13 @@ final class StuckList
      *
      * @return list<ListRange>
      */
-    public function ranges(Connection $session, string $signal, ?string $connection, ?string $queue, float $now): array
+    public function ranges(Connection $session, string $signal, ?string $connection, ?string $queue, float $now, ?Closure $queues = null): array
     {
         $order = self::ORDER[$signal];
 
         if ($signal === StuckSignals::RESERVATION_EXPIRED) {
             if ($connection !== null && $queue !== null) {
-                $retryAfter = $this->liveness->retryAfter($connection);
+                $retryAfter = $this->liveness->rowRetryAfter((object) ['connection' => $connection, 'queue' => $queue], null, $queues === null ? $this->liveness->queueLeases() : $queues());
 
                 if ($retryAfter === null) {
                     // Not a configured database queue connection: its lease is unknown.
@@ -261,7 +264,9 @@ final class StuckList
     private function read(Connection $session, StuckRequest $request, float $now): array
     {
         $signal = $request->signal;
-        $ranges = $this->ranges($session, $signal, $request->connection, $request->queue, $now);
+        // At most one read of the held heartbeat rows for the whole read: the queue leases.
+        $queues = $this->signals->lazyQueueLeases();
+        $ranges = $this->ranges($session, $signal, $request->connection, $request->queue, $now, $queues);
         $residual = self::residual($request);
         $hash = $request->filterHash();
         $fetch = function (ListRange $range, bool $ascending, ?array $after, int $limit) use ($session): array {
@@ -270,7 +275,7 @@ final class StuckList
         };
         // One walk of the queue configuration for the whole read, not one per row.
         $leases = $this->liveness->leases();
-        $matches = fn (ScanItem $item): bool => $item->job !== null && $this->matches($request, $item->job, $now, $leases);
+        $matches = fn (ScanItem $item): bool => $item->job !== null && $this->matches($request, $item->job, $now, $leases, $queues);
         $listAscending = self::ascending($signal);
         $cursor = $request->cursor;
         $backwards = $cursor !== null && $cursor->direction === Cursor::BEFORE;
@@ -381,9 +386,9 @@ final class StuckList
         $jobs = $this->jobs->summaryRows(
             $session,
             $ids,
-            fn (stdClass $row): bool => $this->signals->facts($signal, $row, $now, $leases) !== null,
+            fn (stdClass $row): bool => $this->signals->facts($signal, $row, $now, $leases, $queues) !== null,
             StuckSignals::COLUMNS,
-            fn (stdClass $row): array => ['signals' => $this->signals->of($row, $now, $leases), 'enforced_rule' => EnforcedRule::forRow($row, $now)],
+            fn (stdClass $row): array => ['signals' => $this->signals->of($row, $now, $leases, $queues), 'enforced_rule' => EnforcedRule::forRow($row, $now)],
         );
 
         return [
@@ -407,7 +412,7 @@ final class StuckList
      *
      * @param  array<string, int>  $leases  WorkerLiveness::leases() of the read
      */
-    private function matches(StuckRequest $request, stdClass $job, float $now, array $leases): bool
+    private function matches(StuckRequest $request, stdClass $job, float $now, array $leases, Closure $queues): bool
     {
         if (($request->connection !== null && $job->connection !== $request->connection)
             || ($request->queue !== null && $job->queue !== $request->queue)
@@ -415,7 +420,7 @@ final class StuckList
             return false;
         }
 
-        return $this->signals->facts($request->signal, $job, $now, $leases) !== null;
+        return $this->signals->facts($request->signal, $job, $now, $leases, $queues) !== null;
     }
 
     /**

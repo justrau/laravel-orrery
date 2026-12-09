@@ -20,6 +20,7 @@ use Justrau\Orrery\Lifecycle\Diagnostics;
 use Justrau\Orrery\Lifecycle\EnforcedRule;
 use Justrau\Orrery\Lifecycle\History;
 use Justrau\Orrery\Lifecycle\JobStore;
+use Justrau\Orrery\Monitoring\QueueLeases;
 use Justrau\Orrery\Monitoring\StuckSignals;
 use Justrau\Orrery\Retry\Operations;
 use Justrau\Orrery\Runtime\Watcher;
@@ -260,7 +261,9 @@ class JobController extends Controller
     {
         $now = Clock::now();
         $uuid = (string) $row->uuid;
-        $parts = $this->section($mirror, 'parts', fn (Connection $session): array => $this->jobs->rowParts($session, $row));
+        // One snapshot of the queue leases for the lease and the signals (at most one read of the held heartbeat rows).
+        $queues = $this->stuck->lazyQueueLeases();
+        $parts = $this->section($mirror, 'parts', fn (Connection $session): array => $this->jobs->rowParts($session, $row, $queues));
         $operation = self::string($row->operation_id ?? null) === null ? null
             : ($this->section($mirror, 'operation', fn (Connection $session): ?array => $this->operation($session, (string) $row->operation_id))
                 ?? self::unknownOperation((string) $row->operation_id));
@@ -294,7 +297,7 @@ class JobController extends Controller
         ];
 
         if (in_array($row->status, ['pending', 'reserved'], true)) {
-            $detail['signals'] = $this->signals($row, $now);
+            $detail['signals'] = $this->signals($row, $now, $queues);
             $detail['enforced_rule'] = EnforcedRule::forRow($row, $now);
         }
 
@@ -363,13 +366,15 @@ class JobController extends Controller
     /**
      * The stuck signals of a pending or reserved row: every
      * signal that holds at $now, `[{signal, facts}]`. The row has
-     * ROW_COLUMNS, which hold StuckSignals::COLUMNS.
+     * ROW_COLUMNS, which hold StuckSignals::COLUMNS. $queues is the detail's
+     * snapshot of the queue leases (StuckSignals::lazyQueueLeases()).
      *
+     * @param  Closure(): QueueLeases  $queues
      * @return list<array{signal: string, facts: array<string, int|float|string>}>
      */
-    private function signals(stdClass $row, float $now): array
+    private function signals(stdClass $row, float $now, Closure $queues): array
     {
-        return $this->stuck->of($row, $now);
+        return $this->stuck->of($row, $now, null, $queues);
     }
 
     /**
