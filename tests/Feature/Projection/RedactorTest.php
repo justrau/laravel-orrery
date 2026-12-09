@@ -321,6 +321,121 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * Serialized PHP escaped two or more levels (a payload JSON-encoded
+     * twice: an exception message that holds a JSON log line that holds a
+     * serialized value). Its lengths cannot be followed, so it is redacted
+     * from its opener to the end of the string value that holds it (the
+     * first quote with an even run of backslashes before it), or to the end
+     * of the text.
+     *
+     * Rejects: a string alone at two or three levels that stays because its
+     * `";` is not found at its declared length (whole or cut); an end at the
+     * first quote of any escaping (the secret after the opener's quote
+     * stays); an end only at a quote with no backslash before it (the
+     * closing quote after an escaped backslash is missed, so the rest of the
+     * text goes); an end at a quote after an even run of two backslashes
+     * only (the run of four is missed); an opener after an even run that
+     * ends at a string value (it cannot come from JSON escaping).
+     * Still passes: a rule that takes a quote after six or more backslashes
+     * for an escaped one (no case has such a run).
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function deeplyEscapedTexts(): array
+    {
+        $string = serialize('Zq9X7wPkLm3VbN2c8RtY');
+        $twice = (string) json_encode(['log' => json_encode(['k' => $string])]);
+        $thrice = (string) json_encode(['outer' => json_encode(['log' => json_encode(['k' => $string])])]);
+        $object = new stdClass;
+        $object->note = 'Zq9X7wPkLm3VbN2c8RtY';
+        $objectTwice = (string) json_encode(['log' => json_encode(['k' => serialize($object)])]);
+
+        return [
+            'a whole string, two levels' => [$twice.' end', '{"log":"{\\"k\\":\\"[redacted]"} end'],
+            'a whole string, three levels' => [$thrice.' end', '{"outer":"{\\"log\\":\\"{\\\\\\"k\\\\\\":\\\\\\"[redacted]"} end'],
+            'a cut string, two levels' => [substr($twice, 0, (int) strpos($twice, 'Lm3') + 3), '{"log":"{\\"k\\":\\"[redacted]'],
+            'a string, two levels, without a closing quote' => ['note s:20:\\\\\\"Zq9X7wPkLm3VbN2c8RtY\\\\\\"; tail', 'note [redacted]'],
+            'a string, two levels, closed after an escaped backslash' => ['{"k":"s:20:\\\\\\"Zq9X7wPkLm3VbN2c8RtY\\\\\\"; c:\\\\"} end', '{"k":"[redacted]"} end'],
+            'a string with two backslashes before its quote (to the end of the text)' => ['{"k":"s:20:\\\\"Zq9X7wPkLm3VbN2c8RtY" end', '{"k":"[redacted]'],
+            'a string, two levels, closed after four backslashes' => ['{"k":"s:20:\\\\\\"Zq9X7wPkLm3VbN2c8RtY\\\\\\"; c:\\\\\\\\"} end', '{"k":"[redacted]"} end'],
+            'a whole object, two levels (to the end of the text)' => [$objectTwice.' end', '{"log":"{\\"k\\":\\"[redacted]'],
+            'a cut object, two levels' => [substr($objectTwice, 0, (int) strpos($objectTwice, 'Lm3') + 3), '{"log":"{\\"k\\":\\"[redacted]'],
+        ];
+    }
+
+    /**
+     * A serialized string alone, raw or escaped once, whose `";` is not at
+     * its declared length (cut, or a wrong length): it cannot be measured,
+     * so it is redacted from its opener to the end of the string value that
+     * holds it when escaped, or to the end of the text when raw. Text with
+     * `s:` but no opener stays.
+     *
+     * Rejects: such a string shown because its end was not found; a raw one
+     * redacted only to its first quote (the text after it may still hold the
+     * rest of the secret); an escaped one redacted to the end of the text
+     * (the rest of the JSON goes); a rule that takes `s:` or `s:5` without a
+     * quote for an opener; an escaped one whose length runs past a bare quote
+     * redacted only to that quote (the rest of its content stays).
+     * Still passes: a rule that ends a raw one at the end of its line.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function unmeasuredStrings(): array
+    {
+        return [
+            'raw, cut in its content' => ['note s:20:"Zq9X7wPkLm', 'note [redacted]'],
+            'raw, cut in its closing' => ['note s:20:"Zq9X7wPkLm3VbN2c8RtY"', 'note [redacted]'],
+            'raw, a length that overshoots' => ['note s:22:"Zq9X7wPkLm3VbN2c8RtY"; end tail', 'note [redacted]'],
+            'raw, a length that falls short' => ['note s:18:"Zq9X7wPkLm3VbN2c8RtY"; end', 'note [redacted]'],
+            'escaped once, cut in its content' => ['{"k":"s:20:\\"Zq9X7wPkLm', '{"k":"[redacted]'],
+            'escaped once, cut in its closing' => ['{"k":"s:20:\\"Zq9X7wPkLm3VbN2c8RtY\\', '{"k":"[redacted]'],
+            'escaped once, a length that overshoots' => ['{"k":"s:22:\\"Zq9X7wPkLm3VbN2c8RtY\\";","n":1} end', '{"k":"[redacted]","n":1} end'],
+            'escaped once, a length that falls short' => ['{"k":"s:18:\\"Zq9X7wPkLm3VbN2c8RtY\\";"} end', '{"k":"[redacted]"} end'],
+            'escaped once, a bare quote inside its length (to the end of the text)' => ['{"k":"s:21:\\"Zq9X7wPk"Lm3VbN2c8RtY\\";"} end', '{"k":"[redacted]'],
+            'text with s: but no opener stays' => ['plain s: text and s:5 here', 'plain s: text and s:5 here'],
+            's:5 with no quote stays' => ['retry in s:5;"later"', 'retry in s:5;"later"'],
+            'a name before the opener stays' => ['class:5:"Abcde" x', 'class:5:"Abcde" x'],
+        ];
+    }
+
+    /**
+     * var_export() of a JSON line that holds a serialized string whose
+     * secret holds a `"`: the opener's quote, and the secret's, have two
+     * backslashes before them, a run that JSON escaping never makes. It is
+     * redacted to the end of the text, whole and cut at each point.
+     *
+     * Rejects: an end at the next quote with an even run of backslashes (the
+     * secret's own quote, so its rest stays).
+     * Still passes: a rule that redacts such an opener only when its quote
+     * has exactly two backslashes before it.
+     */
+    public function test_an_opener_after_an_even_run_of_backslashes_is_redacted_to_the_end(): void
+    {
+        $text = 'v='.var_export((string) json_encode(['k' => serialize('Zq9X"7wPkLm3VbN2c8RtY')]), true).' tail';
+
+        self::assertStringContainsString('s:21:\\\\"Zq9X\\\\"7wPk', $text, 'Two backslashes before each quote.');
+
+        foreach ([strlen($text), (int) strpos($text, '7wPk') + 2, (int) strpos($text, '7wPk'), (int) strpos($text, 'Zq9X') + 2] as $cut) {
+            $redacted = $this->redactor()->text(substr($text, 0, $cut));
+
+            self::assertSame('v=\'{"k":"[redacted]', $redacted, "Cut at {$cut}.");
+        }
+    }
+
+    #[DataProvider('unmeasuredStrings')]
+    public function test_a_serialized_string_that_does_not_end_at_its_length_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    #[DataProvider('deeplyEscapedTexts')]
+    public function test_serialized_php_escaped_two_or_more_levels_is_redacted(string $text, string $expected): void
+    {
+        self::assertStringContainsString('\\\\"', $text, 'At least two backslashes before a quote.');
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
      * The limit that docs/security.md states: the URL rule cannot tell a password
      * with an unencoded `/` or space from a port and a path
      * (`host:8080/path?mail=a@b`) or from the text after a URL, so it leaves
@@ -368,7 +483,7 @@ final class RedactorTest extends TestCase
             'GET http://example.com:8080/a@b failed',
             'header x-api-key missing; classname=Foo tokens_count=3',
             'payload {\\"api_key_id\\":5}',
-            'Retry a:1 at O:2 with s:9:"abc"; and s:3:"abcd";',
+            'Retry a:1 at O:2 with s:9 and s:3;',
             'PROTO:12:"x" and LOGIC:3:"abc"',
         ] as $text) {
             self::assertSame($text, $this->redactor()->text($text));
@@ -416,6 +531,9 @@ final class RedactorTest extends TestCase
             'YAML keys with sequences' => str_repeat("api_key:\n- x\n", 6_000),
             'deeper YAML lines' => "password:\n".str_repeat("   x\n", 16_000),
             'open parentheses on the next line' => "password:\n".str_repeat('(', 65_000),
+            'deep string openers' => str_repeat('s:1:\\\\"', 9_000),
+            'escaped quotes after a deep string opener' => 's:1:\\\\\\"'.str_repeat('\\\\\\"', 16_000),
+            'escaped-once string openers with long lengths' => str_repeat('s:9999999:\\"x"', 4_400),
         ];
 
         foreach ($rows as $name => $row) {

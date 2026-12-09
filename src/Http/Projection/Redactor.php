@@ -35,11 +35,17 @@ use Throwable;
  * - **Serialized PHP** (text()), on every string of job data, first and
  *   whatever the configuration: each fragment of serialized PHP (an
  *   object, a custom-serialized object or an array) becomes REDACTED, from
- *   its start to its matching `}`; a string alone (`s:<n>:"…";`) only when
- *   its `";` sits at its declared length. Its string lengths are followed, raw or
- *   JSON-escaped once, so a `}` inside a string never ends it; a fragment
- *   that does not end where its lengths and braces say is redacted to the
- *   end of the string (serialized()).
+ *   its start to its matching `}`; a string alone (`s:<n>:"…";`) through
+ *   the `";` at its declared length. Its string lengths are followed, raw or
+ *   JSON-escaped once, so a `}` inside a string never ends it. A fragment
+ *   that cannot be measured fails closed (serialized()): an object or array
+ *   that does not end where its lengths and braces say, or that is escaped
+ *   two or more levels, is redacted to the end of the text; a string alone
+ *   that is cut, has a wrong length, or is escaped two or more levels (a
+ *   payload JSON-encoded twice) is redacted to the end of the string value
+ *   that holds it when its quote is JSON-escaped (an odd run of
+ *   backslashes before it) and no bare quote falls inside its declared
+ *   length, else to the end of the text.
  * - **Pattern rules** (text()), on every string of job data, whole: the
  *   built-in bearer token, URL password (also without a user and with
  *   JSON-escaped slashes) and webhook URLs of known hosts (defaults only);
@@ -123,9 +129,9 @@ class Redactor
      * quotes a job payload): an object `O:<n>:"`, a custom-serialized object
      * `C:<n>:"`, a string `s:<n>:"` (the quote also escaped: `O:<n>:\"`) or
      * an array `a:<n>:{`, after a non-name character or a JSON-escaped line
-     * break.
+     * break. Group 1 holds the backslashes before the quote.
      */
-    private const SERIALIZED = '/(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:[OCs]:\d{1,10}:\\\\*+"|a:\d{1,10}:\{)/';
+    private const SERIALIZED = '/(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:[OCs]:\d{1,10}:(\\\\*+)"|a:\d{1,10}:\{)/';
 
     /** A serialized token with a byte length and a quoted value at the offset: group 1 its type, group 2 the length, group 3 the backslashes before the quote. */
     private const SERIALIZED_STRING = '/\G([sOCE]):(\d{1,10}):(\\\\*+)"/';
@@ -143,6 +149,9 @@ class Redactor
     private const LEADING_END = '&,;<>)}]';
 
     private const MEMO = 4096;
+
+    /** What skipString() returns at a quote that is not escaped inside a JSON-escaped string's declared length. */
+    private const BARE_QUOTE = -1;
 
     private ?string $hash = null;
 
@@ -409,9 +418,14 @@ class Redactor
     /**
      * Each fragment of serialized PHP (SERIALIZED) becomes REDACTED, from
      * its start to its end (serializedEnd()), or to the end of the text when
-     * it has none. A string alone (`s:<n>:"…";`) is a fragment only when it
-     * ends where its length says (serializedStringEnd()); else it stays. A job payload inside an exception text (Laravel writes a
-     * failed insert's bindings into the message) never reaches the browser.
+     * it has none. A string alone (`s:<n>:"…";`) ends after the `";` at its
+     * declared length (serializedStringEnd()); when it does not (cut, a wrong
+     * length, or escaped two or more levels), it is redacted to the end of
+     * the string value that holds it when its quote is JSON-escaped (an odd
+     * run of backslashes; enclosingStringEnd()), else to the end of the
+     * text. A job
+     * payload inside an exception text (Laravel writes a failed insert's
+     * bindings into the message) never reaches the browser.
      */
     private static function serialized(string $text): string
     {
@@ -434,14 +448,16 @@ class Redactor
             $start = $match[0][1];
 
             if ($text[$start] === 's') {
-                // A string alone (a cache value in a failed upsert): only when its `";` sits at its declared length.
-                $end = self::serializedStringEnd($text, $start, $length);
-
-                if ($end === null) {
-                    $offset = $start + 1;
-
-                    continue;
-                }
+                // A string alone (a cache value in a failed upsert) ends after the `";` at its declared length.
+                // Escaped two or more levels, cut, or of a wrong length (null), it cannot be measured, so it fails
+                // closed: to the end of the string value that holds it when its quote is JSON-escaped (an odd run
+                // of backslashes before it), else to the end of the text. An even run (raw, or var_export() of a
+                // JSON line, whose quotes stay unescaped) has no string value that a secret's quote cannot end.
+                // A bare quote inside its declared length: the string value that holds it may end there while the
+                // secret goes on, so it is redacted to the end of the text too.
+                $end = self::serializedStringEnd($text, $start, $length)
+                    ?? (strlen($match[1][0] ?? '') % 2 === 0 ? $length : self::enclosingStringEnd($text, $start + strlen($match[0][0]), $length));
+                $end = $end === self::BARE_QUOTE ? $length : $end;
             } else {
                 $end = self::serializedEnd($text, $start, $length) ?? $length;
             }
@@ -454,9 +470,39 @@ class Redactor
     }
 
     /**
+     * The offset of the quote that ends the outermost string value around
+     * $from: the first quote after it with an even run of backslashes before
+     * it (none, or escaped backslashes), which no quote of a deeper escaping
+     * level has. The end of the text when there is none. The escaped
+     * backslashes before that quote are part of the string and are redacted
+     * with it. Each backslash is counted once: linear.
+     */
+    private static function enclosingStringEnd(string $text, int $from, int $length): int
+    {
+        $search = $from;
+
+        while (($position = strpos($text, '"', $search)) !== false) {
+            $run = 0;
+
+            while ($position - $run - 1 >= $from && $text[$position - $run - 1] === '\\') {
+                $run++;
+            }
+
+            if ($run % 2 === 0) {
+                return $position;
+            }
+
+            $search = $position + 1;
+        }
+
+        return $length;
+    }
+
+    /**
      * The offset after the serialized string that starts at $start (`s:<n>:"`,
      * raw or JSON-escaped once), through its closing quote and `;`. Null when
-     * the quote and `;` are not at its declared byte length.
+     * the quote and `;` are not at its declared byte length; BARE_QUOTE when
+     * a quote that is not escaped comes first (skipString()).
      */
     private static function serializedStringEnd(string $text, int $start, int $length): ?int
     {
@@ -466,6 +512,10 @@ class Redactor
 
         $level = $token[3];
         $after = self::skipString($text, $start + strlen($token[0]), (int) $token[2], strlen($level), $length);
+
+        if ($after === self::BARE_QUOTE) {
+            return self::BARE_QUOTE;
+        }
 
         if ($after === null || substr($text, $after, strlen($level) + 2) !== $level.'";') {
             return null;
@@ -510,7 +560,7 @@ class Redactor
             $level = $token[3];
             $after = self::skipString($text, $at + strlen($token[0]), (int) $token[2], strlen($level), $length);
 
-            if ($after === null || substr($text, $after, strlen($level) + 1) !== $level.'"') {
+            if ($after === null || $after === self::BARE_QUOTE || substr($text, $after, strlen($level) + 1) !== $level.'"') {
                 return null;
             }
 
@@ -520,7 +570,7 @@ class Redactor
             if ($token[1] === 'C' && preg_match('/\G:(\d{1,10}):\{/', $text, $data, 0, $at) === 1) {
                 $inner = self::skipString($text, $at + strlen($data[0]), (int) $data[1], strlen($level), $length);
 
-                if ($inner === null || ($text[$inner] ?? '') !== '}') {
+                if ($inner === null || $inner === self::BARE_QUOTE || ($text[$inner] ?? '') !== '}') {
                     return null;
                 }
 
@@ -540,7 +590,11 @@ class Redactor
      * ($level 0), or JSON-escaped once ($level 1: `\x` is one byte, `\uXXXX`
      * the bytes of its UTF-8 form, a surrogate pair four). Null for a deeper
      * escaping, a text that ends first, or a length that ends inside an
-     * escape.
+     * escape. BARE_QUOTE at level 1 when a quote that is not escaped comes
+     * before the length is used up: the JSON string that holds the content
+     * may end there, or the secret may hold that quote, so the caller
+     * redacts to the end of the text. That stop keeps each skip inside its
+     * string, so many openers with long lengths cost linear time.
      */
     private static function skipString(string $text, int $from, int $bytes, int $level, int $length): ?int
     {
@@ -558,6 +612,10 @@ class Redactor
         while ($count < $bytes) {
             if ($at >= $length) {
                 return null;
+            }
+
+            if ($text[$at] === '"') {
+                return self::BARE_QUOTE;
             }
 
             if ($text[$at] !== '\\') {
