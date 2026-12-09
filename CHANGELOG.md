@@ -4,7 +4,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
-## [Unreleased]
+## [0.5.1] - 2026-12-09
 
 ### Fixed
 
@@ -174,7 +174,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/justrau/laravel-orrery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/justrau/laravel-orrery/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/justrau/laravel-orrery/compare/v0.2.0...v0.3.0
