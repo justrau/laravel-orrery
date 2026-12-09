@@ -10,6 +10,8 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
 
+## [0.5.1] - 2026-12-09
+
 ### Fixed
 
 - **A redact key on `data` still showed the job's command.** The job detail's command view was redacted in a pass of its own, which never saw a rule on its parent: with `redact.keys` set to `['data']`, the payload showed `data` as `[redacted]`, but the command view showed every property of the job. The command view now comes from the redacted payload: it shows the marker that stands in place of `data`, and `[redacted]` when a pattern renamed `data` or `command`. When the payload view shows a projection limit or error marker, the command view now shows that marker too, where before it still showed the command.
@@ -178,7 +180,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/justrau/laravel-orrery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/justrau/laravel-orrery/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/justrau/laravel-orrery/compare/v0.2.0...v0.3.0
