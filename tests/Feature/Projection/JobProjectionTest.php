@@ -195,6 +195,84 @@ final class JobProjectionTest extends TestCase
     }
 
     /**
+     * A key rule on `data` hides the command too.
+     *
+     * Rejects: a command view redacted in a pass of its own, which never sees the rule on its
+     * parent and shows every property of a job whose data the host hid.
+     * Still passes: envelope fields outside `data` stay visible.
+     */
+    public function test_a_hidden_data_key_hides_the_command_so_a_separately_redacted_command_fails(): void
+    {
+        config()->set('orrery.redact.keys', ['data']);
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
+        $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
+
+        self::assertSame('[redacted]', self::plain($projected['payload'])['data']);
+        self::assertSame('[redacted]', $projected['command']);
+        self::assertStringNotContainsString('tok_example_123', self::encode($projected));
+        self::assertStringNotContainsString('480213775301', self::encode($projected));
+        self::assertSame(LargeJob::class, self::plain($projected['payload'])['displayName']);
+    }
+
+    /**
+     * A key rule on `command` hides it in both views.
+     *
+     * Rejects: a command redacted separately whenever `data` is still an object.
+     */
+    public function test_a_hidden_command_key_hides_both_views_so_a_separately_redacted_command_fails(): void
+    {
+        config()->set('orrery.redact.keys', ['command']);
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
+        $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
+
+        self::assertSame('[redacted]', $projected['command']);
+        self::assertSame('[redacted]', self::plain($projected['payload'])['data']['command']);
+        self::assertStringNotContainsString('tok_example_123', self::encode($projected));
+    }
+
+    /**
+     * Rejects: a command view that shows the data object or the whole envelope when a pattern
+     * renamed the `command` key.
+     */
+    public function test_a_pattern_that_renames_the_command_key_shows_the_marker_so_a_view_of_the_whole_data_fails(): void
+    {
+        config()->set('orrery.redact.patterns', ['~command~']);
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
+        $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
+
+        self::assertSame('[redacted]', $projected['command']);
+    }
+
+    /**
+     * Rejects: a command view read from the whole envelope (or null) when a pattern renamed the
+     * `data` key.
+     */
+    public function test_a_pattern_that_renames_the_data_key_shows_the_marker_so_a_view_of_the_envelope_fails(): void
+    {
+        config()->set('orrery.redact.patterns', ['~^data$~']);
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
+        $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
+
+        self::assertSame('[redacted]', $projected['command']);
+    }
+
+    /**
+     * Rejects: a property rule that hides the whole command or none of it.
+     */
+    public function test_a_property_rule_hides_only_that_property_so_hiding_the_whole_command_fails(): void
+    {
+        config()->set('orrery.redact.keys', ['snapshot']);
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
+        $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
+        $command = self::plain($projected['command']);
+
+        self::assertSame(LargeJob::class, $command['class']);
+        self::assertSame($command, self::plain($projected['payload'])['data']['command']);
+        self::assertStringNotContainsString('tok_example_123', self::encode($projected));
+        self::assertStringContainsString('480213775301', self::encode($projected));
+    }
+
+    /**
      * The exception text: redacted as a whole, omitted whole above 64 KB.
      *
      * Rejects: a prefix of an oversized text, a limit in characters instead
