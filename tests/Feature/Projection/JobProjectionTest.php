@@ -204,13 +204,13 @@ final class JobProjectionTest extends TestCase
     public function test_a_hidden_data_key_hides_the_command_so_a_separately_redacted_command_fails(): void
     {
         config()->set('orrery.redact.keys', ['data']);
-        $row = $this->push(new LargeJob([48213], 'tok_example_123'));
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
         $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
 
         self::assertSame('[redacted]', self::plain($projected['payload'])['data']);
         self::assertSame('[redacted]', $projected['command']);
         self::assertStringNotContainsString('tok_example_123', self::encode($projected));
-        self::assertStringNotContainsString('48213', self::encode($projected));
+        self::assertStringNotContainsString('480213775301', self::encode($projected));
         self::assertSame(LargeJob::class, self::plain($projected['payload'])['displayName']);
     }
 
@@ -222,7 +222,7 @@ final class JobProjectionTest extends TestCase
     public function test_a_hidden_command_key_hides_both_views_so_a_separately_redacted_command_fails(): void
     {
         config()->set('orrery.redact.keys', ['command']);
-        $row = $this->push(new LargeJob([48213], 'tok_example_123'));
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
         $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
 
         self::assertSame('[redacted]', $projected['command']);
@@ -237,7 +237,20 @@ final class JobProjectionTest extends TestCase
     public function test_a_pattern_that_renames_the_command_key_shows_the_marker_so_a_view_of_the_whole_data_fails(): void
     {
         config()->set('orrery.redact.patterns', ['~command~']);
-        $row = $this->push(new LargeJob([48213], 'tok_example_123'));
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
+        $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
+
+        self::assertSame('[redacted]', $projected['command']);
+    }
+
+    /**
+     * Rejects: a command view read from the whole envelope (or null) when a pattern renamed the
+     * `data` key.
+     */
+    public function test_a_pattern_that_renames_the_data_key_shows_the_marker_so_a_view_of_the_envelope_fails(): void
+    {
+        config()->set('orrery.redact.patterns', ['~^data$~']);
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
         $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
 
         self::assertSame('[redacted]', $projected['command']);
@@ -249,14 +262,14 @@ final class JobProjectionTest extends TestCase
     public function test_a_property_rule_hides_only_that_property_so_hiding_the_whole_command_fails(): void
     {
         config()->set('orrery.redact.keys', ['snapshot']);
-        $row = $this->push(new LargeJob([48213], 'tok_example_123'));
+        $row = $this->push(new LargeJob([480213775301], 'tok_example_123'));
         $projected = $this->projection()->payload($row->payload, (int) $row->payload_bytes);
         $command = self::plain($projected['command']);
 
         self::assertSame(LargeJob::class, $command['class']);
         self::assertSame($command, self::plain($projected['payload'])['data']['command']);
         self::assertStringNotContainsString('tok_example_123', self::encode($projected));
-        self::assertStringContainsString('48213', self::encode($projected));
+        self::assertStringContainsString('480213775301', self::encode($projected));
     }
 
     /**

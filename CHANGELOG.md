@@ -8,7 +8,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ### Fixed
 
-- **A redact key on `data` or `command` still showed the job's command.** The job detail's command view was redacted in a pass of its own, which never saw a rule on its parent: with `redact.keys` set to `['data']`, the payload showed `data` as `[redacted]`, but the command view showed every property of the job. The command view now comes from the redacted payload: it shows the marker that stands in place of `data` or `command` (hidden, or a projection limit or error), and `[redacted]` when a pattern renamed one of those keys.
+- **A redact key on `data` still showed the job's command.** The job detail's command view was redacted in a pass of its own, which never saw a rule on its parent: with `redact.keys` set to `['data']`, the payload showed `data` as `[redacted]`, but the command view showed every property of the job. The command view now comes from the redacted payload: it shows the marker that stands in place of `data`, and `[redacted]` when a pattern renamed `data` or `command`. When the payload view shows a projection limit or error marker, the command view now shows that marker too, where before it still showed the command.
 
 ## [0.5.0] - 2026-12-09
 
