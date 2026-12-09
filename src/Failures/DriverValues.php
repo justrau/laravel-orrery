@@ -67,7 +67,8 @@ final class DriverValues
         $close = $start >= 2 && substr($text, $start - 2, 2) === '\\"' ? strrpos($text, '\\"') : false;
         $suffix = $close !== false && $close >= $start ? substr($text, $close) : '';
 
-        return substr($text, 0, $start).'[redacted]'.$suffix;
+        // The suffix has no escaped opener after its leading quote: at most one more scan.
+        return substr($text, 0, $start).'[redacted]'.self::postgres($suffix);
     }
 
     /** A missing delimiter advances past the entire line already examined. */

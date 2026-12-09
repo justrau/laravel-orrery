@@ -111,9 +111,8 @@ final class ExceptionText
                 continue;
             }
             $masked = new QueryException(
-                $current->getConnectionName(), $current->getSql(), $current->getBindings(),
+                $current->getConnectionName(), $current->getSql(), [],
                 $previous, $current->getConnectionDetails(), $current->readWriteType,
-                maskBindings: true,
             );
             $tail = substr($masked->getMessage(), strlen($previous->getMessage()));
             $replacement = $messages[spl_object_id($previous)].$tail;
@@ -235,8 +234,22 @@ final class ExceptionText
                 }
                 $callable = $end + 3;
             }
-            $arguments = strpos($line, '(', $callable);
-            if ($arguments !== false) {
+            $arguments = $callable;
+            $depth = 0;
+            $length = strlen($line);
+            while ($arguments < $length) {
+                $character = $line[$arguments];
+                if ($depth === 0 && $character === '(') {
+                    break;
+                }
+                if ($character === '{' && ($depth > 0 || substr_compare($line, '{closure:', $arguments, 9) === 0)) {
+                    $depth++;
+                } elseif ($character === '}' && $depth > 0) {
+                    $depth--;
+                }
+                $arguments++;
+            }
+            if ($arguments < $length) {
                 $line = substr($line, 0, $arguments).'()'.(str_ends_with($line, "\r") ? "\r" : '');
             }
         }
