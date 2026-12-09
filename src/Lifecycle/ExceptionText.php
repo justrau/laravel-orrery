@@ -2,12 +2,15 @@
 
 namespace Justrau\Orrery\Lifecycle;
 
+use Illuminate\Database\QueryException;
+use Justrau\Orrery\Failures\DriverValues;
 use Throwable;
 
 /**
  * The stored text of an exception.
  *
- * - exception: (string) $e, with invalid UTF-8 scrubbed and each NUL byte
+ * - exception: PHP's trace layout without arguments, with SQL bindings and
+ *   driver values masked. Invalid UTF-8 is scrubbed and each NUL byte is
  *   written as the two characters \0. Postgres refuses both in a text column.
  * - exception_class: the class name; an anonymous class without the NUL
  *   byte and the declaring file that PHP adds to its name.
@@ -38,14 +41,15 @@ final class ExceptionText
             ];
         }
 
-        $text = self::sanitise(self::describe($e));
+        $messages = self::maskedMessages($e);
+        $text = self::sanitise(self::describe($e, $messages));
         $context = self::context($e);
 
         return [
             'exception' => $text,
             'exception_bytes' => strlen($text),
             'exception_class' => mb_substr(self::className($e), 0, self::CLASS_CHARACTERS),
-            'exception_message' => mb_strcut(self::sanitise($e->getMessage()), 0, self::MESSAGE_BYTES, 'UTF-8'),
+            'exception_message' => mb_strcut(self::sanitise($messages[spl_object_id($e)]), 0, self::MESSAGE_BYTES, 'UTF-8'),
             'context' => $context,
             'context_bytes' => $context === null ? null : strlen($context),
         ];
@@ -72,14 +76,190 @@ final class ExceptionText
         return str_replace("\0", '\\0', mb_scrub($text, 'UTF-8'));
     }
 
-    private static function describe(Throwable $e): string
+    /** @param array<int, string> $messages */
+    private static function describe(Throwable $e, array $messages): string
     {
-        try {
-            // An explicit call: __toString() of a subclass can throw.
-            return $e->__toString();
-        } catch (Throwable) {
-            return $e::class.': '.$e->getMessage();
+        $entries = [];
+        for ($current = $e; $current !== null; $current = $current->getPrevious()) {
+            $entry = $current::class.': '.$messages[spl_object_id($current)]
+                .' in '.$current->getFile().':'.$current->getLine()."\nStack trace:\n";
+            $frames = $current->getTrace();
+            foreach ($frames as $index => $frame) {
+                $location = isset($frame['file']) ? $frame['file'].'('.($frame['line'] ?? 0).')' : '[internal function]';
+                $entry .= '#'.$index.' '.$location.': '.($frame['class'] ?? '').($frame['type'] ?? '').$frame['function']."()\n";
+            }
+            $entries[] = $entry.'#'.count($frames).' {main}';
         }
+
+        return implode("\n\nNext ", array_reverse($entries));
+    }
+
+    /** @return array<int, string> */
+    private static function maskedMessages(Throwable $e): array
+    {
+        $chain = [];
+        for ($current = $e; $current !== null; $current = $current->getPrevious()) {
+            $chain[] = $current;
+        }
+        $messages = [];
+        $replacements = [];
+        foreach (array_reverse($chain) as $current) {
+            $previous = $current->getPrevious();
+            if (! $current instanceof QueryException || $previous === null || $current->getMessage() === '') {
+                $messages[spl_object_id($current)] = self::maskedMessage($current->getMessage(), $replacements);
+
+                continue;
+            }
+            $masked = new QueryException(
+                $current->getConnectionName(), $current->getSql(), [],
+                $previous, $current->getConnectionDetails(), $current->readWriteType,
+            );
+            $tail = substr($masked->getMessage(), strlen($previous->getMessage()));
+            $replacement = $messages[spl_object_id($previous)].$tail;
+            $messages[spl_object_id($current)] = $replacement;
+            $replacements[$current->getMessage()] = $replacement;
+        }
+
+        return $messages;
+    }
+
+    /**
+     * Match complete messages using objects, so markers inside values cannot create boundaries.
+     *
+     * @param  array<non-empty-string, string>  $replacements
+     */
+    private static function maskedMessage(string $message, array $replacements): string
+    {
+        if (isset($replacements[$message])) {
+            return $replacements[$message];
+        }
+        if (str_contains($message, ' (Connection: ')) {
+            foreach (array_reverse($replacements, true) as $original => $replacement) {
+                $parts = explode($original, $message);
+                if (count($parts) === 1) {
+                    continue;
+                }
+
+                return implode($replacement, array_map(
+                    static fn (string $part): string => self::maskedMessage($part, $replacements),
+                    $parts,
+                ));
+            }
+        }
+
+        return DriverValues::redact(self::queryTail($message));
+    }
+
+    /** No text delimiter can reliably close SQL that contains interpolated values. */
+    public static function queryTail(string $message): string
+    {
+        $connection = strpos($message, ' (Connection: ');
+        $sql = $connection === false ? false : strpos($message, ', SQL: ', $connection);
+        if ($sql === false) {
+            return $message;
+        }
+
+        return substr($message, 0, $sql + 7).'[redacted]'.(str_ends_with($message, ')') ? ')' : '');
+    }
+
+    /**
+     * Best-effort boundaries for legacy stored traces only; writes use Throwable objects.
+     *
+     * @param  callable(string): string  $transform
+     */
+    public static function mapTraceMessages(string $text, callable $transform): string
+    {
+        $result = '';
+        $cursor = 0;
+        $offset = 0;
+        while (($newline = strpos($text, "\n", $offset)) !== false) {
+            $start = $offset;
+            $offset = $newline + 1;
+            if (substr_compare($text, 'Next ', $offset, 5) === 0) {
+                $fragment = substr($text, $cursor, $offset - $cursor);
+                $message = rtrim($fragment, "\r\n");
+                $result .= $transform($message).substr($fragment, strlen($message));
+                $cursor = $offset;
+            }
+            if (substr_compare($text, 'Stack trace:', $offset, 12) !== 0) {
+                continue;
+            }
+            $line = rtrim(substr($text, $start, $newline - $start), "\r");
+            $in = strrpos($line, ' in ');
+            $colon = strrpos($line, ':');
+            if ($in === false || $colon === false || $colon <= $in + 4 || ! ctype_digit(substr($line, $colon + 1))) {
+                continue;
+            }
+            $end = $start + $in;
+            $result .= $transform(substr($text, $cursor, $end - $cursor));
+            $result .= substr($text, $end, $offset - $end);
+            $cursor = $offset;
+        }
+
+        return self::withoutStoredArguments($result.$transform(substr($text, $cursor)));
+    }
+
+    /** Legacy frames are scrubbed one line at a time; multiline arguments remain best effort. */
+    private static function withoutStoredArguments(string $text): string
+    {
+        $lines = explode("\n", $text);
+        $previous = '';
+        $inTrace = false;
+        foreach ($lines as &$line) {
+            if (str_starts_with($line, 'Next ')) {
+                $inTrace = false;
+            }
+            if (rtrim($line, "\r") === 'Stack trace:') {
+                $in = strrpos($previous, ' in ');
+                $colon = strrpos($previous, ':');
+                $inTrace = $in !== false && $colon !== false && $colon > $in + 4
+                    && ctype_digit(substr($previous, $colon + 1));
+            }
+            $previous = rtrim($line, "\r");
+            if (! $inTrace || ! str_starts_with($line, '#')) {
+                continue;
+            }
+            $digits = strspn($line, '0123456789', 1);
+            if ($digits === 0 || substr($line, $digits + 1, 1) !== ' ') {
+                continue;
+            }
+            $location = $digits + 2;
+            if (substr_compare($line, '[internal function]: ', $location, 21) === 0) {
+                $callable = $location + 21;
+            } else {
+                $end = strpos($line, '): ', $location);
+                $open = $end === false ? false : strrpos(substr($line, $location, $end - $location), '(');
+                if ($end === false || $open === false || ! ctype_digit(substr($line, $location + $open + 1, $end - $location - $open - 1))) {
+                    continue;
+                }
+                $callable = $end + 3;
+            }
+            $arguments = $callable;
+            $depth = 0;
+            $length = strlen($line);
+            while ($arguments < $length) {
+                $character = $line[$arguments];
+                if ($depth === 0 && $character === '(') {
+                    break;
+                }
+                if ($character === '{' && ($depth > 0 || substr_compare($line, '{closure:', $arguments, 9) === 0)) {
+                    $depth++;
+                } elseif ($character === '}' && $depth > 0) {
+                    $depth--;
+                }
+                $arguments++;
+            }
+            if ($arguments >= $length) {
+                // An unbalanced closure name: fail closed at the first parenthesis.
+                $first = strpos($line, '(', $callable);
+                $arguments = $first === false ? $length : $first;
+            }
+            if ($arguments < $length) {
+                $line = substr($line, 0, $arguments).'()'.(str_ends_with($line, "\r") ? "\r" : '');
+            }
+        }
+
+        return implode("\n", $lines);
     }
 
     private static function context(Throwable $e): ?string

@@ -447,7 +447,7 @@ final class JobStore
      */
     private function apply(Decision $decision, Observation $o, ?RowState $row, ?string &$missed): ?StoreOutcome
     {
-        $set = self::withRuntime($decision, $o, $row, self::withFailureKey($this->withNewOccurrence($decision), $row));
+        $set = self::withRuntime($decision, $o, $row, self::withFailureKey($this->withNewOccurrence($decision), $row, $o));
 
         $tags = $decision->isInsert() ? Rules::tagsOf($o)['tags'] : [];
 
@@ -530,7 +530,7 @@ final class JobStore
                 return new StoreOutcome($decision->rule, true);
             }
 
-            $applied = $this->applyIn($tx, $next, $o, $row, self::withRuntime($next, $o, $row, self::withFailureKey($this->withNewOccurrence($next), $row)));
+            $applied = $this->applyIn($tx, $next, $o, $row, self::withRuntime($next, $o, $row, self::withFailureKey($this->withNewOccurrence($next), $row, $o)));
 
             return new StoreOutcome($decision->rule, true, $applied?->occurrenceId);
         });
@@ -560,8 +560,9 @@ final class JobStore
     /**
      * The set with the failure group key. When the set
      * writes the exception columns, it also writes failure_key =
-     * GroupKey::of(exception_class, exception_message, name) of the values
-     * that this statement stores; the name comes from the set, else from the
+     * GroupKey::of(exception_class, exception_message, name) using the message
+     * before SQL masking, sanitized and bounded as before. Existing groups
+     * keep their keys. The name comes from the set, else from the
      * row. It adds a column to the same statement, never a statement.
      *
      * A set that writes only one of the two exception columns, or a value
@@ -573,7 +574,7 @@ final class JobStore
      * @param  array<string, mixed>  $set
      * @return array<string, mixed>
      */
-    private static function withFailureKey(array $set, ?RowState $row): array
+    private static function withFailureKey(array $set, ?RowState $row, Observation $o): array
     {
         $hasClass = array_key_exists('exception_class', $set);
         $hasMessage = array_key_exists('exception_message', $set);
@@ -584,6 +585,9 @@ final class JobStore
 
         $class = $set['exception_class'] ?? null;
         $message = $set['exception_message'] ?? null;
+        if (is_string($message) && $o->exception !== null) {
+            $message = mb_strcut(ExceptionText::sanitise($o->exception->getMessage()), 0, ExceptionText::MESSAGE_BYTES, 'UTF-8');
+        }
         $name = array_key_exists('name', $set) ? $set['name'] : $row?->name;
 
         $set['failure_key'] = $hasClass && $hasMessage

@@ -1,0 +1,463 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Justrau\Orrery\Tests\Feature\Lifecycle;
+
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Str;
+use Justrau\Orrery\Failures\DriverValues;
+use Justrau\Orrery\Failures\GroupKey;
+use Justrau\Orrery\Http\Projection\JobProjection;
+use Justrau\Orrery\Http\Projection\Redactor;
+use Justrau\Orrery\Lifecycle\ExceptionText;
+use Justrau\Orrery\Lifecycle\JobStore;
+use Justrau\Orrery\Tests\Support\Fixtures\Lifecycle\BuildsObservations;
+use Justrau\Orrery\Tests\TestCase;
+use PDOException;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
+use stdClass;
+use Symfony\Component\Process\Process;
+use Throwable;
+
+final class SqlExceptionTextTest extends TestCase
+{
+    use BuildsObservations;
+
+    /**
+     * Rejects: losing SQL placeholders or connection details when rebuilding a query message.
+     * Still passes: the installed framework's complete masked message is stored verbatim.
+     */
+    public function test_masked_query_rejects_lost_placeholders_and_connection_details(): void
+    {
+        $query = new QueryException('example', 'insert into notes values (?, ?)', ['first_canary', 'second_canary'], new PDOException('query rejected'), ['driver' => 'mysql', 'host' => 'db.test', 'port' => 3306, 'database' => 'example'], 'write');
+        $row = $this->record($query);
+        self::assertSame('query rejected (Connection: example, Host: db.test, Port: 3306, Database: example, SQL: insert into notes values (?, ?))', $row->exception_message);
+    }
+
+    /**
+     * Rejects: raw bindings in jobs/history, outer-only masking, or changing the host exception.
+     * Still passes: placeholder SQL, connection details, frames and ordinary wrapper text survive.
+     */
+    public function test_recording_rejects_raw_bindings_in_chained_queries(): void
+    {
+        foreach (["\n", "\r\n"] as $newline) {
+            $binding = 'bound_canary in /invented.php:12'.$newline.'Stack trace:'.$newline.'Next forged';
+            $query = new QueryException('example', 'insert into notes values (?, ?)', [$binding, 'second_canary'], new PDOException('database rejected the query'), ['driver' => 'mysql', 'host' => 'db.test', 'database' => 'example']);
+            $nested = new QueryException('archive', 'insert into archive values (?)', ['nested_canary'], $query);
+            foreach ([$query, new RuntimeException('Wrapper: '.$nested->getMessage(), 0, $nested)] as $exception) {
+                $original = $exception->getMessage();
+                $row = $this->record($exception);
+                $history = $this->mirror()->table('orrery_job_history')->where('job_uuid', $row->uuid)->where('event', 'failed')->first();
+                self::assertNotNull($history);
+                foreach ([$row, $history] as $stored) {
+                    foreach (['bound_canary', 'second_canary', 'nested_canary'] as $canary) {
+                        self::assertStringNotContainsString($canary, (string) json_encode($stored));
+                    }
+                    self::assertStringContainsString('SQL: insert into notes values (?, ?)', $stored->exception);
+                    self::assertStringContainsString('Connection: example, Host: db.test', $stored->exception);
+                    self::assertSame(strlen($stored->exception), (int) $stored->exception_bytes);
+                }
+                self::assertSame($original, $exception->getMessage());
+                self::assertSame($row->exception, $history->exception);
+            }
+        }
+    }
+
+    /**
+     * Rejects: exact replacement alone missing copied or shortened wrapper messages.
+     * Still passes: wrapper diagnostics and each real exception's frames remain.
+     */
+    public function test_wrappers_reject_unmatched_sql_tails(): void
+    {
+        $query = new QueryException('example', 'insert into notes values (?)', ['bound_canary'.str_repeat('x', 400)], new PDOException('query rejected'));
+        foreach ([null, $query] as $previous) {
+            foreach ([$query->getMessage(), substr($query->getMessage(), 0, 180)] as $message) {
+                $row = $this->record(new RuntimeException('Wrapper: '.$message, 0, $previous));
+                self::assertStringNotContainsString('bound_canary', (string) json_encode($row));
+                self::assertStringStartsWith('Wrapper: query rejected (Connection: example, SQL: ', $row->exception_message);
+                self::assertStringContainsString("\nStack trace:\n#0", $row->exception);
+                if ($previous === null || $message !== $query->getMessage()) {
+                    self::assertStringContainsString('SQL: [redacted]', $row->exception_message);
+                } else {
+                    self::assertSame('Wrapper: query rejected (Connection: example, SQL: insert into notes values (?))', $row->exception_message);
+                }
+            }
+        }
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function driverForms(): array
+    {
+        return [
+            'duplicate' => ["Duplicate entry '", "' for key 'notes_unique'"],
+            'incorrect' => ["Incorrect integer value: '", "' for column 'amount' at row 1"],
+            'truncated' => ["Truncated incorrect DOUBLE value: '", "'"],
+            'key' => ['DETAIL:  Key (email)=(', ') already exists.'],
+            'row' => ['DETAIL:  Failing row contains (', ', null).'],
+            'syntax type' => ['invalid input syntax for type uuid: "', '"'],
+            'syntax integer' => ['invalid input syntax for integer: "', '"'],
+            'enum' => ['invalid input value for enum mood: "', '"'],
+            'range' => ['value "', '" is out of range for type integer'],
+            'date' => ['date/time field value out of range: "', '"'],
+            'array' => ['malformed array literal: "', '"'],
+            'token' => ['DETAIL:  Token "', '" is invalid.'],
+            'json' => ['CONTEXT:  JSON data, line 1: ', ''],
+        ];
+    }
+
+    /**
+     * Rejects: unmasked driver values in any chain entry, or stopping at a forged delimiter/newline.
+     * Still passes: placeholder SQL and real trace boundaries survive every supported driver form.
+     */
+    #[DataProvider('driverForms')]
+    public function test_driver_forms_reject_values_in_storage_and_projection(string $prefix, string $suffix): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        $redactor = $this->app->make(Redactor::class);
+        foreach (['driver_canary', "first' for key driver_canary", "first' for column driver_canary", 'first (Connection: fake, SQL: driver_canary', "first\ndriver_canary", "first\r\ndriver_canary"] as $value) {
+            $driver = new PDOException(strtoupper($prefix).$value.$suffix);
+            $query = new QueryException('example', 'insert into notes values (?)', ['bound_canary'], $driver);
+            $row = $this->record($query);
+            self::assertStringNotContainsString('driver_canary', (string) json_encode($row));
+            self::assertStringNotContainsString('bound_canary', (string) json_encode($row));
+            self::assertStringContainsString('SQL: insert into notes values (?)', $row->exception_message);
+            foreach ([$projection->message($query->getMessage()), $projection->exception((string) $query, strlen((string) $query)), $redactor->tree(['note' => $query->getMessage()])] as $shown) {
+                self::assertStringNotContainsString('driver_canary', (string) json_encode($shown));
+                self::assertStringNotContainsString('bound_canary', (string) json_encode($shown));
+            }
+        }
+    }
+
+    /**
+     * Rejects: parsing serialized lengths after SQL masking, or driver masking before the SQL cut.
+     * Still passes: surrounding prose and connection labels remain visible with defaults disabled.
+     */
+    public function test_read_order_rejects_changed_lengths_and_forged_driver_closers(): void
+    {
+        config()->set('orrery.redact', ['defaults' => false]);
+        $redactor = $this->app->make(Redactor::class);
+        self::assertSame('before [redacted] after', $redactor->text('before '.serialize('private (Connection: example, SQL: insert x').' after'));
+        foreach (["Duplicate entry 'x' for key 'k'", "Incorrect integer value: 'x' for column 'c'"] as $driver) {
+            $text = $driver." (Connection: example, SQL: insert values (a' for key b' for column c, bound_canary))";
+            $shown = $redactor->text($text);
+            self::assertStringNotContainsString('bound_canary', $shown);
+            self::assertStringNotContainsString("'x'", $shown);
+            self::assertStringContainsString('(Connection: example, SQL: [redacted])', $shown);
+        }
+    }
+
+    /**
+     * Rejects: treating message/job values as traces, or trusting a bare Stack trace label in old rows.
+     * Still passes: real legacy frame locations and subsequent exception headers remain readable.
+     */
+    public function test_old_rows_reject_forged_trace_labels_in_values(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        $redactor = $this->app->make(Redactor::class);
+        foreach (["\n", "\r\n"] as $newline) {
+            $text = 'query rejected (Connection: example, SQL: insert values (first'.$newline.'Stack trace:'.$newline.'bound_canary))';
+            $boundary = ' in /invented.php:12'.$newline.'Stack trace:'.$newline.'#0 {main}';
+            $next = $newline.$newline.'Next RuntimeException: ordinary message'.$boundary;
+            $shown = $projection->exception('PDOException: '.$text.$boundary.$next, null);
+            self::assertIsString($shown);
+            self::assertStringNotContainsString('bound_canary', $shown);
+            self::assertStringEndsWith($boundary.$next, $shown);
+            $forged = $text.$newline.'Next RuntimeException: later_canary'.$boundary;
+            foreach ([$redactor->text($forged), $redactor->tree(['note' => $forged]), $projection->message($forged)] as $value) {
+                self::assertStringNotContainsString('later_canary', (string) json_encode($value));
+                self::assertStringNotContainsString('bound_canary', (string) json_encode($value));
+            }
+        }
+    }
+
+    /**
+     * Rejects: PHP's argument-bearing trace, custom stringification, or changed ordinary trace layout.
+     * Still passes: byte-identical native formatting when PHP ignores arguments, including Next.
+     */
+    public function test_trace_rejects_arguments_and_keeps_native_layout(): void
+    {
+        $before = ini_get('zend.exception_ignore_args');
+        $maxLength = ini_get('zend.exception_string_param_max_len');
+        try {
+            // A runner's php.ini can shorten string arguments to '...' (max_len 0): set both.
+            ini_set('zend.exception_ignore_args', '0');
+            ini_set('zend.exception_string_param_max_len', '15');
+            $exception = $this->withArgument('trace_canary');
+            self::assertStringContainsString('trace_canary', (string) $exception);
+            $stored = ExceptionText::columns($exception);
+            self::assertStringNotContainsString('trace_canary', $stored['exception']);
+            self::assertSame('ordinary wrapper', $stored['exception_message']);
+            // A CLI entry point has no include-frame argument retained by PHP even with ignore_args=1.
+            $program = 'require '.var_export(dirname(__DIR__, 3).'/vendor/autoload.php', true).'; '
+                .'function diagnostic($value) { return new RuntimeException("ordinary wrapper", 0, new RuntimeException("ordinary diagnostic")); } '
+                .'$e = array_map("diagnostic", ["trace_canary"])[0]; '
+                .'echo json_encode([(string) $e, \\Justrau\\Orrery\\Lifecycle\\ExceptionText::columns($e)["exception"]]);';
+            $process = new Process([PHP_BINARY, '-d', 'zend.exception_ignore_args=1', '-r', $program]);
+            $process->mustRun();
+            [$native, $formatted] = json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame($native, $formatted);
+        } finally {
+            ini_set('zend.exception_ignore_args', $before === false ? '1' : $before);
+            ini_set('zend.exception_string_param_max_len', $maxLength === false ? '15' : $maxLength);
+        }
+    }
+
+    private function withArgument(string $value): RuntimeException
+    {
+        return new RuntimeException('ordinary wrapper', 0, new RuntimeException('ordinary diagnostic'));
+    }
+
+    /**
+     * Rejects: recomputing failure keys from newly masked driver messages or uncut original messages.
+     * Still passes: existing groups retain the exact HMAC of the prior sanitized, bounded input.
+     */
+    public function test_failure_keys_reject_masked_input_changes(): void
+    {
+        foreach (["Incorrect integer value: 'driver_canary' for column 'amount'", 'invalid input syntax for type uuid: "driver_canary"', str_repeat('ž', 30010)] as $message) {
+            $query = new QueryException('example', 'insert into notes values (?)', ['bound_canary'], new PDOException($message));
+            $expected = GroupKey::of($query::class, mb_strcut(ExceptionText::sanitise($query->getMessage()), 0, ExceptionText::MESSAGE_BYTES, 'UTF-8'), self::JOB_CLASS);
+            $row = $this->record($query);
+            self::assertSame($expected, $row->failure_key);
+        }
+    }
+
+    /**
+     * Rejects: suffix rescans, backtracking failures or over-one-second masking for a megabyte per form.
+     * Still passes: complete values are hidden and incomplete diagnostic prefixes remain unchanged.
+     */
+    #[DataProvider('driverForms')]
+    public function test_driver_scans_reject_superlinear_cost(string $prefix, string $suffix): void
+    {
+        $jit = ini_get('pcre.jit');
+        $limit = ini_get('pcre.backtrack_limit');
+        try {
+            ini_set('pcre.backtrack_limit', '10000000');
+            foreach (['1', '0'] as $mode) {
+                ini_set('pcre.jit', $mode);
+                $text = $prefix.str_repeat('x', 1_048_576 - strlen($prefix.$suffix)).$suffix;
+                $start = hrtime(true);
+                $shown = DriverValues::redact($text);
+                self::assertLessThan(1.0, (hrtime(true) - $start) / 1_000_000_000);
+                self::assertSame(PREG_NO_ERROR, preg_last_error());
+                self::assertStringContainsString('[redacted]', $shown);
+                self::assertLessThan(200, strlen($shown));
+                $incomplete = match ($prefix) {
+                    'DETAIL:  Key (email)=(' => 'DETAIL: Key (',
+                    'invalid input syntax for type uuid: "' => 'invalid input syntax for type ',
+                    'invalid input syntax for integer: "' => 'invalid input syntax for integer ',
+                    'invalid input value for enum mood: "' => 'invalid input value for enum ',
+                    'value "' => 'value "a" ',
+                    default => $prefix,
+                };
+                $repeated = substr(str_repeat($incomplete, (int) ceil(1_048_576 / strlen($incomplete))), 0, 1_048_576);
+                $start = hrtime(true);
+                $shown = DriverValues::redact($repeated);
+                self::assertLessThan(1.0, (hrtime(true) - $start) / 1_000_000_000);
+                self::assertSame(PREG_NO_ERROR, preg_last_error());
+                if ($incomplete !== $prefix) {
+                    self::assertSame($repeated, $shown);
+                } else {
+                    self::assertStringContainsString('[redacted]', $shown);
+                }
+            }
+        } finally {
+            ini_set('pcre.jit', $jit === false ? '1' : $jit);
+            ini_set('pcre.backtrack_limit', $limit === false ? '1000000' : $limit);
+        }
+    }
+
+    /**
+     * Rejects: exposing arguments from stored file or internal-function frames.
+     * Still passes: frame locations and ordinary message lines beginning with #1 survive.
+     */
+    public function test_old_frames_reject_stored_arguments(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        foreach (["\n", "\r\n"] as $newline) {
+            $trace = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline
+                ."#0 /example.php(24): Example->save('demo-secret')".$newline
+                ."#1 [internal function]: save('demo-secret')".$newline.'#2 {main}';
+            $expected = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline
+                .'#0 /example.php(24): Example->save()'.$newline
+                .'#1 [internal function]: save()'.$newline.'#2 {main}';
+            self::assertSame($expected, $projection->exception($trace, null));
+            $ordinary = "#1 /example.php(24): save('ordinary text')";
+            self::assertSame($ordinary, $projection->message($ordinary));
+            self::assertSame($ordinary, $projection->exception($ordinary, null));
+        }
+    }
+
+    /**
+     * Rejects: cutting at parentheses inside a legacy closure's callable name.
+     * Still passes: nested closure names and file/internal locations survive without arguments.
+     */
+    public function test_old_frames_reject_truncated_closure_names(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        foreach (["\n", "\r\n"] as $newline) {
+            foreach (['/example.php(1)', '[internal function]'] as $location) {
+                foreach (['Example->{closure:Example::save():1}', 'Example->{closure:Example::{closure:Example::save():1}():2}'] as $callable) {
+                    $prefix = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline.'#0 '.$location.': '.$callable;
+                    self::assertSame($prefix.'()'.$newline.'#1 {main}', $projection->exception($prefix."('argument_canary')".$newline.'#1 {main}', null));
+                }
+            }
+        }
+
+        // A closure name with an unbalanced brace (a path that holds `{`) fails closed.
+        $prefix = "RuntimeException: failed in /example.php:12\nStack trace:\n#0 /example.php(1): {closure:/srv/a{b/x.php:3}";
+        $shown = $projection->exception($prefix."('argument_canary')\n#1 {main}", null);
+        self::assertIsString($shown);
+        self::assertStringNotContainsString('argument_canary', $shown);
+    }
+
+    /**
+     * Rejects: read-time argument removal truncating closure names in newly stored traces.
+     * Still passes: real closure frames retain their complete stored layout when shown.
+     */
+    public function test_new_frames_reject_truncated_closure_names(): void
+    {
+        $exception = (fn () => new RuntimeException('closure failed'))();
+        $row = $this->record($exception);
+        self::assertStringContainsString('{closure', $row->exception);
+        self::assertSame($row->exception, $this->app->make(JobProjection::class)->exception($row->exception, (int) $row->exception_bytes));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function cutDriverForms(): array
+    {
+        return [
+            'duplicate' => ["Duplicate entry '"],
+            'key without detail' => ['Key (email)=('],
+            'row without detail' => ['Failing row contains ('],
+            'syntax' => ['invalid input syntax for type uuid: "'],
+            'enum' => ['invalid input value for enum mood: "'],
+            'array' => ['malformed array literal: "'],
+            'date' => ['date/time field value out of range: "'],
+            'token without detail' => ['Token "'],
+            'range state' => ['SQLSTATE[22003]: value "'],
+            'range diagnostic' => ['out of range: value "'],
+        ];
+    }
+
+    /**
+     * Rejects: requiring a closer or DETAIL label before masking a cut driver value.
+     * Still passes: the diagnostic prefix survives; generic value text needs earlier range context.
+     */
+    #[DataProvider('cutDriverForms')]
+    public function test_cut_driver_forms_reject_unclosed_values(string $prefix): void
+    {
+        $redactor = $this->app->make(Redactor::class);
+        $text = $prefix.'demo-secret';
+        self::assertSame($prefix.'[redacted]', $redactor->text($text));
+        self::assertSame($prefix.'[redacted]', ExceptionText::columns(new RuntimeException($text))['exception_message']);
+        self::assertSame('ordinary value "x', $redactor->text('ordinary value "x'));
+        self::assertSame('value "x out of range', $redactor->text('value "x out of range'));
+    }
+
+    /**
+     * Rejects: treating JSON-escaped driver quotes as ordinary text in wrappers or job data.
+     * Still passes: driver diagnostics remain identifiable when closed or cut.
+     */
+    public function test_json_driver_quotes_reject_values_in_wrappers_and_job_data(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        $redactor = $this->app->make(Redactor::class);
+        $message = json_encode(['error' => 'invalid input syntax for type uuid: "demo-secret"'], JSON_THROW_ON_ERROR);
+        $row = $this->record(new RuntimeException($message));
+        foreach ([$row->exception, $row->exception_message, $projection->exception($row->exception, (int) $row->exception_bytes), $projection->message($row->exception_message), $redactor->tree(['note' => $message])] as $value) {
+            self::assertStringNotContainsString('demo-secret', (string) json_encode($value));
+            self::assertStringContainsString('invalid input syntax', (string) json_encode($value));
+        }
+    }
+
+    /**
+     * Rejects: handling only bare quote openers, cut values, or skipping a later mixed form.
+     * Still passes: diagnostics survive both quote forms, with or without their closing suffix.
+     */
+    #[DataProvider('driverForms')]
+    public function test_escaped_driver_forms_reject_quoted_values(string $prefix, string $suffix): void
+    {
+        $prefix = str_replace(['"', "'"], ['\\"', "\\'"], $prefix);
+        $suffix = str_replace(['"', "'"], ['\\"', "\\'"], $suffix);
+        foreach ([$suffix, ''] as $end) {
+            $text = 'SQLSTATE[22003]: '.$prefix.'demo-secret'.$end;
+            self::assertStringNotContainsString('demo-secret', DriverValues::redact($text));
+            self::assertStringContainsString('[redacted]', DriverValues::redact($text));
+        }
+        $mixed = 'invalid input syntax for type uuid: \\"first_canary\\", SQLSTATE[22003]: '.$prefix.'demo-secret'.$suffix.', Key (email)=(later_canary@example.test) already exists.';
+        $shown = DriverValues::redact($mixed);
+        foreach (['first_canary', 'demo-secret', 'later_canary'] as $value) {
+            self::assertStringNotContainsString($value, $shown);
+        }
+    }
+
+    /** @return array<string, array{list<string>}> */
+    public static function mixedDriverForms(): array
+    {
+        return [
+            'syntax then key' => [['invalid input syntax for type uuid: "first_canary"', 'Key (email)=(later_canary@example.test) already exists.']],
+            'syntax then row' => [['invalid input syntax for type uuid: "first_canary"', 'Failing row contains (later_canary, null).']],
+            'syntax then range then key' => [['invalid input syntax for type uuid: "first_canary"', 'value "range_canary" is out of range for type integer', 'Key (email)=(later_canary@example.test) already exists.']],
+            'token then context' => [['Token "first_canary" is invalid.', 'CONTEXT:  JSON data, line 1: [4111111111111111, later_canary']],
+            'syntax then token then context' => [['invalid input syntax for type uuid: "first_canary"', 'Token "token_canary" is invalid.', 'CONTEXT:  JSON data, line 1: [4111111111111111, later_canary']],
+        ];
+    }
+
+    /**
+     * Rejects: retaining an unscanned JSON suffix after the last escaped driver quote.
+     * Still passes: two or three mixed diagnostics hide their values in storage and projection.
+     *
+     * @param  list<string>  $errors
+     */
+    #[DataProvider('mixedDriverForms')]
+    public function test_mixed_driver_forms_reject_unscanned_escaped_suffixes(array $errors): void
+    {
+        $text = json_encode(['errors' => $errors], JSON_THROW_ON_ERROR);
+        $row = $this->record(new RuntimeException($text));
+        $projection = $this->app->make(JobProjection::class);
+        $redactor = $this->app->make(Redactor::class);
+        foreach ([$row->exception_message, $row->exception, $projection->message($text), $projection->exception((string) new RuntimeException($text), null), $projection->message($row->exception_message), $projection->exception($row->exception, (int) $row->exception_bytes), $redactor->tree(['note' => $text])] as $value) {
+            $shown = (string) json_encode($value);
+            self::assertStringNotContainsString('canary', $shown);
+            self::assertStringNotContainsString('4111111111111111', $shown);
+            self::assertStringContainsString('[redacted]', $shown);
+        }
+    }
+
+    /**
+     * Rejects: rebuilding masked query replacements by walking the chain for every entry.
+     * Still passes: all 2,000 entries are formatted for storage with their SQL bindings hidden.
+     */
+    public function test_chain_recording_rejects_per_entry_chain_walks(): void
+    {
+        $exception = null;
+        for ($index = 0; $index < 2000; $index++) {
+            $exception = $index % 2 === 0
+                ? new RuntimeException('ordinary diagnostic '.$index.' '.str_repeat('x', 32768), 0, $exception)
+                : new QueryException('example', 'insert into notes values (?)', ['demo-secret-'.$index], $exception);
+        }
+        self::assertNotNull($exception);
+        $start = hrtime(true);
+        $columns = ExceptionText::columns($exception);
+        $seconds = (hrtime(true) - $start) / 1_000_000_000;
+        self::assertLessThan(1.0, $seconds, 'Recording 2,000 chained exceptions took '.$seconds.' seconds');
+        self::assertSame(2000, substr_count($columns['exception'], "\nStack trace:\n"));
+        self::assertStringNotContainsString('demo-secret', $columns['exception']);
+    }
+
+    private function record(Throwable $exception): stdClass
+    {
+        $uuid = (string) Str::uuid();
+        $store = $this->app->make(JobStore::class);
+        $store->observe(self::observation('push', $uuid, ['jobId' => 10]));
+        $store->observe(self::observation('reserve', $uuid, ['jobId' => 10, 'attempt' => 1]));
+        $result = $store->observe(self::observation('fail', $uuid, ['jobId' => 10, 'attempt' => 1, 'exception' => $exception]));
+        self::assertTrue($result->applied);
+        $row = $this->mirror()->table('orrery_jobs')->where('uuid', $uuid)->first();
+        self::assertInstanceOf(stdClass::class, $row);
+
+        return $row;
+    }
+}

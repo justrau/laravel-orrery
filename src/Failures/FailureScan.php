@@ -108,7 +108,7 @@ final class FailureScan
             $class = $row->exception_class ?? null;
             $name = (string) $row->name;
             $stored = $row->failure_key ?? null;
-            // The stored key wins: JobStore wrote it from the stored columns.
+            // The stored key wins: JobStore keyed the original sanitized, bounded message before masking.
             $key = GroupKey::valid($stored) ? (string) $stored : GroupKey::of(is_string($class) ? $class : null, $message, $name);
 
             $hydrated[] = new FailedRow(
