@@ -13,8 +13,9 @@ use Justrau\Orrery\Tests\Support\TestEnvironment;
  * `running` of GET /api/workload counts each reserved mirror row by the
  * lease of its own connection, when two aliases of one jobs table have
  * different retry_after values (`database` 90 s, `database-long` 900 s).
- * The backlog (`length`) keeps the shortest lease of the table on purpose:
- * a live worker of the 90 s alias takes such a job again.
+ * The backlog (`length`) takes the lease of the queue's poppers: here a
+ * live worker of the 90 s alias pops the queue and takes such a job again
+ * (SharedTableQueueLeaseTest covers the other poppers).
  */
 final class WorkloadOwnLeaseTest extends ControllerTest
 {
@@ -58,8 +59,9 @@ final class WorkloadOwnLeaseTest extends ControllerTest
      * table that takes the longest (900 s), which counts the 90 s alias's
      * job reserved 300 s ago as running; or a backlog that drops a
      * reservation that expired for the shortest lease.
-     * Still passes: a backlog that counts the expired reservation only while
-     * a live 90 s worker subscribes to the queue (the test has one).
+     * Still passes: a backlog that takes the table's shortest lease for
+     * every queue, whatever its poppers (the 90 s worker here pops the
+     * queue; SharedTableQueueLeaseTest rejects that).
      */
     public function test_running_counts_each_job_by_its_own_lease_and_the_backlog_by_the_shortest(): void
     {

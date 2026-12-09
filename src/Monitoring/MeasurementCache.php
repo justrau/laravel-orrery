@@ -30,9 +30,13 @@ use Throwable;
  *   another target never reads this entry.
  * - The entry holds `measured_at` and per row: the names, `backlog`, the
  *   oldest executable time (an absolute epoch, never an age), `runtime_ms`,
- *   `threshold`, `backlog_unknown` and `native` (NativePause::read() of the
- *   primary alias on a miss: the queue's own flag, Laravel's global pause
- *   and why a value is unknown).
+ *   `threshold`, `backlog_unknown`, `lease` (the queue's lease, so the
+ *   workload's `running` uses the lease of the cached `backlog`) and
+ *   `native` (NativePause::read() of the primary alias on a miss: the
+ *   queue's own flag, Laravel's global pause and why a value is unknown).
+ * - The backlog and the lease of a queue on a shared jobs table depend on
+ *   the workers that pop it (QueueLeases), so a cached entry keeps the
+ *   poppers of its measurement, at most the lifetime old.
  * - On a hit, `oldest_age` is derived from the cached oldest time and the
  *   current time, and `wait` from the request's own live workers, so the
  *   capacity is never older than the request.
@@ -51,13 +55,13 @@ use Throwable;
  * @phpstan-import-type WorkerRow from WaitTime
  * @phpstan-import-type State from NativePause
  *
- * @phpstan-type CachedRow array{connection: string, connections: list<string>, queue: string, backlog: ?int, oldest_age: ?float, oldest_at: ?float, runtime_ms: ?float, wait: ?int, threshold: int, backlog_unknown: bool, native: State}
- * @phpstan-type StoredRow array{connection: string, connections: list<string>, queue: string, backlog: ?int, oldest_at: ?float, runtime_ms: ?float, threshold: int, backlog_unknown: bool, native: State}
+ * @phpstan-type CachedRow array{connection: string, connections: list<string>, queue: string, backlog: ?int, oldest_age: ?float, oldest_at: ?float, runtime_ms: ?float, wait: ?int, threshold: int, backlog_unknown: bool, lease: ?int, native: State}
+ * @phpstan-type StoredRow array{connection: string, connections: list<string>, queue: string, backlog: ?int, oldest_at: ?float, runtime_ms: ?float, threshold: int, backlog_unknown: bool, lease: ?int, native: State}
  */
 final class MeasurementCache
 {
-    /** v2: the runtime of a row comes from the samples. */
-    public const KEY_PREFIX = 'orrery:measure:v2:';
+    /** v3: a row carries the queue's lease. */
+    public const KEY_PREFIX = 'orrery:measure:v3:';
 
     public const DEFAULT_SECONDS = 5;
 
@@ -72,15 +76,16 @@ final class MeasurementCache
      * when a fresh entry of this configuration exists.
      *
      * @param  list<WorkerRow>  $workers  the request's live workers
+     * @param  list<WorkerRow>|null  $poppers  the poppers of every held heartbeat row (WaitTime::measure())
      * @return list<CachedRow>
      */
-    public function measure(array $workers): array
+    public function measure(array $workers, ?array $poppers = null): array
     {
         $seconds = $this->seconds();
 
         // D17: no package cache write (or read) on a host SQLite file.
         if ($seconds <= 0 || ! Container::getInstance()->make(HostFiles::class)->cacheIsSafe(null)) {
-            return $this->fresh($workers)[0];
+            return $this->fresh($workers, $poppers)[0];
         }
 
         $now = Clock::now();
@@ -91,7 +96,7 @@ final class MeasurementCache
         } catch (Throwable $error) {
             Watcher::instance()->report('measure_cache', $error);
 
-            return $this->fresh($workers)[0];
+            return $this->fresh($workers, $poppers)[0];
         }
 
         $stored = self::storedRows($entry, $now, $seconds);
@@ -101,7 +106,7 @@ final class MeasurementCache
         }
 
         $started = Clock::monotonic();
-        [$rows, $entry] = $this->fresh($workers);
+        [$rows, $entry] = $this->fresh($workers, $poppers);
         $elapsed = Clock::monotonic() - $started;
 
         if ($elapsed >= $seconds) {
@@ -191,14 +196,15 @@ final class MeasurementCache
      * A new measurement, and its cache entry.
      *
      * @param  list<WorkerRow>  $workers
+     * @param  list<WorkerRow>|null  $poppers
      * @return array{0: list<CachedRow>, 1: array{measured_at: float, rows: list<StoredRow>}}
      */
-    private function fresh(array $workers): array
+    private function fresh(array $workers, ?array $poppers): array
     {
         $measuredAt = Clock::now();
         $rows = [];
         $stored = [];
-        $measured = $this->waits->measure($workers);
+        $measured = $this->waits->measure($workers, $poppers);
         $pauses = $this->pause->read(array_map(static fn (array $row): array => [$row['connection'], $row['queue']], $measured));
 
         foreach ($measured as $row) {
@@ -213,6 +219,7 @@ final class MeasurementCache
                 'runtime_ms' => $row['runtime_ms'],
                 'threshold' => $row['threshold'],
                 'backlog_unknown' => $row['backlog_unknown'],
+                'lease' => $row['lease'],
                 'native' => $native,
             ];
         }
@@ -250,6 +257,7 @@ final class MeasurementCache
                 && array_key_exists('runtime_ms', $row) && ($row['runtime_ms'] === null || is_float($row['runtime_ms']))
                 && is_int($row['threshold'] ?? null)
                 && is_bool($row['backlog_unknown'] ?? null)
+                && array_key_exists('lease', $row) && ($row['lease'] === null || is_int($row['lease']))
                 && self::validNative($row['native'] ?? null)
                 && ($row['backlog_unknown'] === ($row['backlog'] === null));
 
@@ -299,6 +307,7 @@ final class MeasurementCache
                 'wait' => $row['backlog'] === null ? null : WaitTime::waitFor($row['backlog'], $row['runtime_ms'], LiveWorkers::subscribed($workers, $row['connections'], $row['queue'])),
                 'threshold' => $row['threshold'],
                 'backlog_unknown' => $row['backlog_unknown'],
+                'lease' => $row['lease'],
                 'native' => $row['native'],
             ];
         }

@@ -2,6 +2,7 @@
 
 namespace Justrau\Orrery\Monitoring;
 
+use Closure;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
@@ -354,6 +355,8 @@ final class StuckIncidents
             };
         }
 
+        // The queue leases of this walk: a row runs for max(its own lease, its queue's lease) (QueueLeases).
+        $queues = $this->signals->lazyQueueLeases();
         $cursorKey = self::CURSOR_PREFIX.$signal;
         $cursor = $this->cursor($mirror, $cursorKey);
         $first = $cursor !== null && $cursor['r'] < count($ranges) ? $cursor['r'] : 0;
@@ -381,7 +384,7 @@ final class StuckIncidents
             while (($item = $scan->next()) !== null) {
                 $last = $item;
                 $job = $item->job;
-                $facts = $job === null ? null : $this->facts($signal, $job, $since, $now);
+                $facts = $job === null ? null : $this->facts($signal, $job, $since, $now, $queues);
 
                 if ($job === null || $facts === null) {
                     continue;
@@ -438,10 +441,10 @@ final class StuckIncidents
      *
      * @return array<string, int|float|string>|null
      */
-    private function facts(string $signal, stdClass $job, string $since, float $now): ?array
+    private function facts(string $signal, stdClass $job, string $since, float $now, Closure $queues): ?array
     {
         if ($signal !== self::UNKNOWN) {
-            return $this->signals->facts($signal, $job, $now);
+            return $this->signals->facts($signal, $job, $now, null, $queues);
         }
 
         $unknownSince = $job->unknown_since ?? null;
@@ -509,11 +512,11 @@ final class StuckIncidents
     /**
      * Step 2: delivers at most DELIVER_ROWS due incidents.
      *
-     * @param  \Closure(): bool  $over
+     * @param  Closure(): bool  $over
      * @param  array{created: array<string, int>, skipped: list<string>, claimed: int, delivered: int, failed: int, deleted: int}  $report
      * @return array{created: array<string, int>, skipped: list<string>, claimed: int, delivered: int, failed: int, deleted: int}
      */
-    private function deliver(Connection $mirror, \Closure $over, array $report): array
+    private function deliver(Connection $mirror, Closure $over, array $report): array
     {
         $now = Clock::toDecimal(Clock::now());
         $due = $mirror->table(self::TABLE)
