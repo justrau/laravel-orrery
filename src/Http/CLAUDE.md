@@ -28,6 +28,8 @@ The controllers' docblocks hold the contract of each endpoint, and this file hol
 - `GET /api/jobs/stuck` (`StuckList`) lists the stuck signals; a missing deferred index answers `index_missing`.
 - `GET /api/jobs/{uuid}` and its history: every job value goes through `Projection\JobProjection` and `Redactor` (`orrery.redact`). The projection never returns raw serialized PHP (`SerializedValueParser`; in free text, `Redactor` replaces each serialized fragment, and one it cannot measure (cut, a wrong length, escaped two or more levels) to the end of its string or of the text), and hidden Context is never shown. No viewer read calls `unserialize()`; the batch reader is data-only. A natural JSON object with only the keys of a projection shape (a marker, `integer`, `array`, …) is sent wrapped as `{"map": {...}}` (`JobProjection::natural()`), so the SPA never draws data as a marker.
 
+Free text is redacted in this order: serialized fragments, SQL tails, driver-echoed values, then the configured pattern rules. A SQL tail runs from `, SQL: ` after ` (Connection: ` to the end of a message or job-data string. Only the stored exception/trace projection splits at legacy PHP frame boundaries and `Next ` headers; ordinary strings never use those boundaries. These masks apply even with `redact.defaults` disabled.
+
 ## Writes
 
 - `POST /api/jobs/{uuid}/retry` and `/forget` answer per occurrence with the `RetryService` or `ForgetService` result.

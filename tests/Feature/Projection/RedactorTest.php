@@ -282,7 +282,7 @@ final class RedactorTest extends TestCase
             .serialize('https://hooks.example.test/v1/sync?token=canary-url-token').'s:5:"queue";N;}';
         $laravel = json_encode(['uuid' => 'u2', 'displayName' => $class, 'data' => ['commandName' => $class, 'command' => $job]], JSON_UNESCAPED_UNICODE);
         $insert = "SQLSTATE[HY000]: General error: 5 database is locked (Connection: sqlite, SQL: insert into \"jobs\" (\"queue\", \"payload\", \"attempts\") values (default, {$laravel}, 0))";
-        $insertTail = '"command":"[redacted]"}}, 0))';
+        $insertTail = '(Connection: sqlite, SQL: [redacted])';
 
         return [
             'raw object' => ["insert failed: {$command} (Connection: x)", 'sk_live_canary_object', 'insert failed: [redacted] (Connection: x)'],
@@ -300,6 +300,10 @@ final class RedactorTest extends TestCase
         ];
     }
 
+    /**
+     * Rejects: serialized fragments or SQL bindings surviving free-text projection.
+     * Still passes: prose outside serialized fragments and query tails remains readable.
+     */
     #[DataProvider('serializedTexts')]
     public function test_serialized_php_in_free_text_is_redacted(string $text, string $secret, string $expected): void
     {

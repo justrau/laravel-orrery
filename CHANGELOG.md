@@ -9,6 +9,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 ### Fixed
 
 - **A redact key on `data` still showed the job's command.** The job detail's command view was redacted in a pass of its own, which never saw a rule on its parent: with `redact.keys` set to `['data']`, the payload showed `data` as `[redacted]`, but the command view showed every property of the job. The command view now comes from the redacted payload: it shows the marker that stands in place of `data`, and `[redacted]` when a pattern renamed `data` or `command`. When the payload view shows a projection limit or error marker, the command view now shows that marker too, where before it still showed the command.
+- **Values in database failure text.** Stored exceptions and dashboard messages now mask SQL bindings and values repeated by MySQL and PostgreSQL errors, such as an email in a duplicate-key error, including cut messages and JSON-escaped quotes. Stored query messages keep the SQL with `?` placeholders on Laravel 12 and 13. The dashboard no longer shows the SQL statement of a failed query: it hides SQL for every row, including new ones, because it cannot distinguish rows stored before the upgrade. New traces omit function arguments, and stored frame lines have their arguments removed when shown. Rows recorded before the upgrade are masked on a best-effort basis; new rows are masked when stored. Masked query messages are computed once per exception chain. Existing failure-group keys stay unchanged.
 
 ## [0.5.0] - 2026-12-09
 
