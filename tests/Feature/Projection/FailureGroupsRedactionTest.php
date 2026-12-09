@@ -63,6 +63,31 @@ final class FailureGroupsRedactionTest extends ControllerTest
     }
 
     /**
+     * An exception message that holds a JSON log line that holds a
+     * serialized string: the string is escaped two levels.
+     *
+     * Rejects: a message or trace whose serialized string escaped two
+     * levels is shown, because its `";` is not found at its declared length.
+     * Still passes: a projection that redacts the message and the trace but
+     * not another text field of the group (only these two are checked).
+     */
+    public function test_a_serialized_string_escaped_two_levels_is_redacted(): void
+    {
+        $log = (string) json_encode(['log' => json_encode(['k' => serialize('Zq9X7wPkLm3VbN2c8RtY')])]);
+        $message = "Cache write failed: {$log} end";
+        $this->failed($message, "RuntimeException: {$message}\n#0 main");
+        $key = GroupKey::of('RuntimeException', $message, 'App\\Jobs\\Sync');
+
+        $list = $this->failureGroups()->assertOk();
+        $detail = $this->failureGroups($key)->assertOk();
+
+        self::assertStringNotContainsString('Zq9X7wPkLm3', (string) $list->getContent().$detail->getContent());
+        self::assertSame('Cache write failed: {"log":"{\\"k\\":\\"[redacted]"} end', $list->json('groups.0.message'));
+        self::assertSame('Cache write failed: {"log":"{\\"k\\":\\"[redacted]"} end', $detail->json('group.message'));
+        self::assertStringContainsString('{"log":"{\\"k\\":\\"[redacted]"} end', (string) $detail->json('latest_trace'));
+    }
+
+    /**
      * A first line longer than the scan's head whose secret straddles the
      * 500-character cut and needs text past the head to match.
      *
