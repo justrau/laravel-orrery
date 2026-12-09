@@ -35,15 +35,15 @@ use Throwable;
  * - **Serialized PHP** (text()), on every string of job data, first and
  *   whatever the configuration: each fragment of serialized PHP (an
  *   object, a custom-serialized object or an array) becomes REDACTED, from
- *   its start to its matching `}`; a string alone (`s:<n>:"…";`) only when
- *   its `";` sits at its declared length. Its string lengths are followed, raw or
- *   JSON-escaped once, so a `}` inside a string never ends it; a fragment
- *   that does not end where its lengths and braces say is redacted to the
- *   end of the string (serialized()). A fragment escaped two or more levels
- *   (two or more backslashes before its quote: a payload JSON-encoded
- *   twice) cannot be measured: a string alone is redacted to the end of the
- *   string value that holds it, or of the text when none ends; an object
- *   or array to the end of the text.
+ *   its start to its matching `}`; a string alone (`s:<n>:"…";`) through
+ *   the `";` at its declared length. Its string lengths are followed, raw or
+ *   JSON-escaped once, so a `}` inside a string never ends it. A fragment
+ *   that cannot be measured fails closed (serialized()): an object or array
+ *   that does not end where its lengths and braces say, or that is escaped
+ *   two or more levels, is redacted to the end of the text; a string alone
+ *   that is cut, has a wrong length, or is escaped two or more levels (a
+ *   payload JSON-encoded twice) is redacted to the end of the string value
+ *   that holds it when its quote is escaped, else to the end of the text.
  * - **Pattern rules** (text()), on every string of job data, whole: the
  *   built-in bearer token, URL password (also without a user and with
  *   JSON-escaped slashes) and webhook URLs of known hosts (defaults only);
@@ -413,10 +413,11 @@ class Redactor
     /**
      * Each fragment of serialized PHP (SERIALIZED) becomes REDACTED, from
      * its start to its end (serializedEnd()), or to the end of the text when
-     * it has none. A string alone (`s:<n>:"…";`) is a fragment only when it
-     * ends where its length says (serializedStringEnd()); else it stays. A
-     * string alone escaped two or more levels is always a fragment, to the
-     * end of the string value that holds it (enclosingStringEnd()). A job
+     * it has none. A string alone (`s:<n>:"…";`) ends after the `";` at its
+     * declared length (serializedStringEnd()); when it does not (cut, a wrong
+     * length, or escaped two or more levels), it is redacted to the end of
+     * the string value that holds it when its quote is escaped
+     * (enclosingStringEnd()), else to the end of the text. A job
      * payload inside an exception text (Laravel writes a failed insert's
      * bindings into the message) never reaches the browser.
      */
@@ -440,18 +441,12 @@ class Redactor
 
             $start = $match[0][1];
 
-            if ($text[$start] === 's' && strlen($match[1][0] ?? '') >= 2) {
-                // A string escaped two or more levels: its length cannot be followed, so it fails closed.
-                $end = self::enclosingStringEnd($text, $start + strlen($match[0][0]), $length);
-            } elseif ($text[$start] === 's') {
-                // A string alone (a cache value in a failed upsert): only when its `";` sits at its declared length.
-                $end = self::serializedStringEnd($text, $start, $length);
-
-                if ($end === null) {
-                    $offset = $start + 1;
-
-                    continue;
-                }
+            if ($text[$start] === 's') {
+                // A string alone (a cache value in a failed upsert) ends after the `";` at its declared length.
+                // Escaped two or more levels, cut, or of a wrong length (null), it cannot be measured, so it fails
+                // closed: to the end of the string value that holds it when escaped, else to the end of the text.
+                $end = self::serializedStringEnd($text, $start, $length)
+                    ?? (($match[1][0] ?? '') === '' ? $length : self::enclosingStringEnd($text, $start + strlen($match[0][0]), $length));
             } else {
                 $end = self::serializedEnd($text, $start, $length) ?? $length;
             }

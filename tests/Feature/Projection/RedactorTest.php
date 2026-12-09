@@ -360,6 +360,45 @@ final class RedactorTest extends TestCase
         ];
     }
 
+    /**
+     * A serialized string alone, raw or escaped once, whose `";` is not at
+     * its declared length (cut, or a wrong length): it cannot be measured,
+     * so it is redacted from its opener to the end of the string value that
+     * holds it when escaped, or to the end of the text when raw. Text with
+     * `s:` but no opener stays.
+     *
+     * Rejects: such a string shown because its end was not found; a raw one
+     * redacted only to its first quote (the text after it may still hold the
+     * rest of the secret); an escaped one redacted to the end of the text
+     * (the rest of the JSON goes); a rule that takes `s:` or `s:5` without a
+     * quote for an opener.
+     * Still passes: a rule that ends a raw one at the end of its line.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function unmeasuredStrings(): array
+    {
+        return [
+            'raw, cut in its content' => ['note s:20:"Zq9X7wPkLm', 'note [redacted]'],
+            'raw, cut in its closing' => ['note s:20:"Zq9X7wPkLm3VbN2c8RtY"', 'note [redacted]'],
+            'raw, a length that overshoots' => ['note s:22:"Zq9X7wPkLm3VbN2c8RtY"; end tail', 'note [redacted]'],
+            'raw, a length that falls short' => ['note s:18:"Zq9X7wPkLm3VbN2c8RtY"; end', 'note [redacted]'],
+            'escaped once, cut in its content' => ['{"k":"s:20:\\"Zq9X7wPkLm', '{"k":"[redacted]'],
+            'escaped once, cut in its closing' => ['{"k":"s:20:\\"Zq9X7wPkLm3VbN2c8RtY\\', '{"k":"[redacted]'],
+            'escaped once, a length that overshoots' => ['{"k":"s:22:\\"Zq9X7wPkLm3VbN2c8RtY\\";","n":1} end', '{"k":"[redacted]","n":1} end'],
+            'escaped once, a length that falls short' => ['{"k":"s:18:\\"Zq9X7wPkLm3VbN2c8RtY\\";"} end', '{"k":"[redacted]"} end'],
+            'text with s: but no opener stays' => ['plain s: text and s:5 here', 'plain s: text and s:5 here'],
+            's:5 with no quote stays' => ['retry in s:5;"later"', 'retry in s:5;"later"'],
+            'a name before the opener stays' => ['class:5:"Abcde" x', 'class:5:"Abcde" x'],
+        ];
+    }
+
+    #[DataProvider('unmeasuredStrings')]
+    public function test_a_serialized_string_that_does_not_end_at_its_length_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
     #[DataProvider('deeplyEscapedTexts')]
     public function test_serialized_php_escaped_two_or_more_levels_is_redacted(string $text, string $expected): void
     {
@@ -415,7 +454,7 @@ final class RedactorTest extends TestCase
             'GET http://example.com:8080/a@b failed',
             'header x-api-key missing; classname=Foo tokens_count=3',
             'payload {\\"api_key_id\\":5}',
-            'Retry a:1 at O:2 with s:9:"abc"; and s:3:"abcd";',
+            'Retry a:1 at O:2 with s:9 and s:3;',
             'PROTO:12:"x" and LOGIC:3:"abc"',
         ] as $text) {
             self::assertSame($text, $this->redactor()->text($text));
