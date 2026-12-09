@@ -214,7 +214,7 @@ class JobProjection
             return ['omitted' => 'too_large', 'bytes' => max($bytes, $text === null ? 0 : strlen($text))];
         }
 
-        return $text === null ? null : $this->redactText($text);
+        return $text === null ? null : $this->redactText($text, trace: true);
     }
 
     /**
@@ -270,10 +270,17 @@ class JobProjection
         }
 
         $payload = $this->redact($projected);
-        $data = $payload instanceof stdClass ? ($payload->data ?? null) : null;
+        $data = $payload instanceof stdClass ? (property_exists($payload, 'data') ? $payload->data : Redactor::REDACTED) : $payload;
 
-        // The redacted payload holds the command projection: it is redacted once.
-        return ['payload' => $payload, 'command' => $hasCommand && $data instanceof stdClass && property_exists($data, 'command') ? $data->command : $this->redact($command)];
+        // The redacted payload holds the command projection: it is redacted once. A hidden or
+        // unavailable parent also hides the command; a pattern that renamed the data or command
+        // key leaves an object without the command, and the marker stands for it.
+        return ['payload' => $payload, 'command' => match (true) {
+            ! $hasCommand => $this->redact($command),
+            $data instanceof stdClass && property_exists($data, 'command') => $data->command,
+            $data instanceof stdClass => Redactor::REDACTED,
+            default => $data,
+        }];
     }
 
     /**
@@ -647,10 +654,10 @@ class JobProjection
         return $out;
     }
 
-    private function redactText(string $text): string
+    private function redactText(string $text, bool $trace = false): string
     {
         try {
-            return $this->redactor->text($text);
+            return $this->redactor->text($text, $trace);
         } catch (RedactionConfigInvalid $invalid) {
             throw $invalid;
         } catch (Throwable $error) {
