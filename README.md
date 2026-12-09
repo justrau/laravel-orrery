@@ -41,7 +41,7 @@ Orrery (`justrau/laravel-orrery`) is a Horizon-style dashboard for the `database
 Install it from [Packagist](https://packagist.org/packages/justrau/laravel-orrery):
 
 ```bash
-composer require justrau/laravel-orrery:^0.4
+composer require justrau/laravel-orrery:^0.5
 php artisan orrery:install
 php artisan migrate
 ```
