@@ -3,6 +3,8 @@
 namespace Justrau\Orrery\Http\Projection;
 
 use Illuminate\Container\Container;
+use Justrau\Orrery\Failures\DriverValues;
+use Justrau\Orrery\Lifecycle\ExceptionText;
 use Justrau\Orrery\Runtime\Watcher;
 use RuntimeException;
 use stdClass;
@@ -205,12 +207,12 @@ class Redactor
      *
      * @throws RedactionConfigInvalid
      */
-    public function text(string $text): string
+    public function text(string $text, bool $trace = false): string
     {
         $rules = $this->valid();
 
         try {
-            return $this->apply($text, $rules);
+            return $this->apply($text, $rules, $trace);
         } catch (Throwable $error) {
             $this->failed('text', $error);
 
@@ -394,9 +396,12 @@ class Redactor
     /**
      * @param  array{defaults: bool, entries: list<list<string>>, patterns: list<string>, errors: list<string>}  $rules
      */
-    private function apply(string $text, array $rules): string
+    private function apply(string $text, array $rules, bool $trace = false): string
     {
         $text = self::serialized($text);
+        // Preserve serialized lengths first; bindings may contain driver closing phrases.
+        $text = $trace ? ExceptionText::mapTraceMessages($text, ExceptionText::queryTail(...)) : ExceptionText::queryTail($text);
+        $text = $trace ? ExceptionText::mapTraceMessages($text, DriverValues::redact(...)) : DriverValues::redact($text);
 
         if ($rules['defaults']) {
             $text = self::replace(self::BEARER, 'Bearer '.self::REDACTED, $text);
