@@ -10,6 +10,8 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **Top job classes on the Overview.** A card under the queue cards lists the five job classes of the past hour with the most failures, or with the longest average runtime. Each row opens the class on Job classes. It reads `GET /orrery/api/classes?minutes=60` when the Overview opens and then every 30 seconds. A count that is a lower bound reads "≥", a class whose count is unknown is not ranked, and a failed read keeps the last rows with an error line.
 
+## [0.5.1] - 2026-12-09
+
 ### Fixed
 
 - **A redact key on `data` still showed the job's command.** The job detail's command view was redacted in a pass of its own, which never saw a rule on its parent: with `redact.keys` set to `['data']`, the payload showed `data` as `[redacted]`, but the command view showed every property of the job. The command view now comes from the redacted payload: it shows the marker that stands in place of `data`, and `[redacted]` when a pattern renamed `data` or `command`. When the payload view shows a projection limit or error marker, the command view now shows that marker too, where before it still showed the command.
@@ -178,7 +180,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/justrau/laravel-orrery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/justrau/laravel-orrery/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/justrau/laravel-orrery/compare/v0.2.0...v0.3.0
