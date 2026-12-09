@@ -249,6 +249,11 @@ final class ExceptionText
                 }
                 $arguments++;
             }
+            if ($arguments >= $length) {
+                // An unbalanced closure name: fail closed at the first parenthesis.
+                $first = strpos($line, '(', $callable);
+                $arguments = $first === false ? $length : $first;
+            }
             if ($arguments < $length) {
                 $line = substr($line, 0, $arguments).'()'.(str_ends_with($line, "\r") ? "\r" : '');
             }

@@ -300,6 +300,12 @@ final class SqlExceptionTextTest extends TestCase
                 }
             }
         }
+
+        // A closure name with an unbalanced brace (a path that holds `{`) fails closed.
+        $prefix = "RuntimeException: failed in /example.php:12\nStack trace:\n#0 /example.php(1): {closure:/srv/a{b/x.php:3}";
+        $shown = $projection->exception($prefix."('argument_canary')\n#1 {main}", null);
+        self::assertIsString($shown);
+        self::assertStringNotContainsString('argument_canary', $shown);
     }
 
     /**
