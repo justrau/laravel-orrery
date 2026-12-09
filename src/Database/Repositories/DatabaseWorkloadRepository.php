@@ -41,11 +41,12 @@ use Justrau\Orrery\Workers\LiveWorkers;
  *   mirror row's own connection (its queue object, WaitTime::retryAfter()),
  *   as LiveWorkers takes the lease of each worker's own connection. The
  *   expired reservations of a dead worker are not running. The backlog
- *   (`length`) keeps the shortest retry_after of the table on purpose:
- *   Laravel's pop uses the popping connection's lease, so a worker of the
- *   shortest-lease alias can take such a job again. A reservation that
- *   expired for the shortest lease but not for its own therefore counts in
- *   both `running` and `length`.
+ *   (`length`, `oldest_age`) uses the queue's lease from WaitTime
+ *   (WaitTime::queueLease()): the shortest retry_after of the connections
+ *   whose live workers pop the queue, as Laravel's pop uses the popping
+ *   connection's lease; the shortest of the table when no popper is known.
+ *   A reservation that expired for that lease but not for its own row's
+ *   connection therefore counts in both `running` and `length`.
  * - `in_per_min` and `out_per_min`: the rates of the
  *   per-minute samples over the five complete minutes before the current
  *   minute m_now, [m_now − 300, m_now) (`rates_from`, `rates_to`), through

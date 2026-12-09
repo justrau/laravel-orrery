@@ -14,6 +14,7 @@ use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
 use Justrau\Orrery\Storage\ConnectionName;
 use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Storage\TrustedSql;
 use Justrau\Orrery\Workers\LiveWorkers;
 use Throwable;
 
@@ -31,7 +32,9 @@ use Throwable;
  * - The executable backlog is the ready jobs (unreserved, available_at <=
  *   now) plus the expired reservations (reserved_at <= now - retry_after),
  *   as Laravel's DatabaseQueue::pop() selects them. A delayed job is not
- *   backlog.
+ *   backlog. retry_after is the queue's lease (queueLease()): the shortest
+ *   retry_after of the connections whose live workers pop the queue, else
+ *   the shortest of the table.
  * - The oldest executable age is now - min(ready available_at, expired
  *   reserved_at + retry_after), in seconds, or null without backlog.
  * - The runtime estimate (ms) is SUM(runtime_ms_sum) / SUM(runtime_count) of
@@ -71,6 +74,12 @@ final class WaitTime
 {
     public const DEFAULT_THRESHOLD = 60;
 
+    /** queueLease(): the lease of the connections whose live workers pop the queue. */
+    public const LEASE_POPPING = 'popping';
+
+    /** queueLease(): the fallback, the shortest lease of the table. */
+    public const LEASE_TABLE = 'table';
+
     /** Laravel's DatabaseConnector default. */
     private const DEFAULT_RETRY_AFTER = 60;
 
@@ -101,9 +110,11 @@ final class WaitTime
      * One row per queue of each physical target: the database connection and
      * the table of the queue object (target()). Queue connections that share
      * a target are measured once: `connection` is the first of their names in
-     * sorted order, and `connections` lists all of them. The backlog uses the
-     * smallest retry_after of the connections (a reservation expires for the
-     * first worker that can take it), the runtime estimate is the sampled
+     * sorted order, and `connections` lists all of them. The backlog of each
+     * queue uses its lease (queueLease(): the smallest retry_after of the
+     * connections whose live workers pop it, as a reservation expires for
+     * the first worker that can take it; else the smallest of the table),
+     * the runtime estimate is the sampled
      * series of the primary alias (the samples count every alias under it),
      * the capacity counts the live workers of all of them, each worker once,
      * and the threshold is the smallest configured threshold of them (0 only
@@ -144,7 +155,7 @@ final class WaitTime
                 $names = array_values(array_unique($group['queues']));
                 sort($names);
 
-                return $this->backlogs($target, $names, $now);
+                return $this->backlogs($target, $group['connections'], $names, $now);
             }, null);
 
             if ($backlogs === null) {
@@ -332,13 +343,20 @@ final class WaitTime
      * retry_after of each connection in the same order. A reservation made
      * through the longer one expires for a worker of the shorter one after
      * its shorter retry_after, so that worker can run the job a second time
-     * while the first still holds it, as Laravel's own pop() does. The
-     * backlog keeps the smallest retry_after (measure()); this only names
-     * the hazard. A connection whose target cannot be resolved is left out.
+     * while the first still holds it, as Laravel's own pop() does, when it
+     * pops that queue. A connection whose target cannot be resolved is left
+     * out.
      *
-     * @return list<array{connections: list<string>, table: string, values: list<int>}>
+     * `queues` gives the lease of each queue that a live worker of the
+     * table's connections subscribes to, in name order (queueLease():
+     * `queue`, `retry_after`, `lease` and `popped_by`); every other queue of
+     * the table has the table's shortest lease. Null when the live workers
+     * could not be read: then every queue has the table's shortest lease.
+     *
+     * @param  list<WorkerRow>|null  $workers  the live workers; null reads them
+     * @return list<array{connections: list<string>, table: string, values: list<int>, queues: list<array{queue: string, retry_after: int, lease: string, popped_by: list<string>}>|null}>
      */
-    public function sharedTableRetryAfter(): array
+    public function sharedTableRetryAfter(?array $workers = null): array
     {
         $this->targets = [];
         $shared = [];
@@ -355,11 +373,104 @@ final class WaitTime
             }
 
             if (count(array_unique($values)) > 1) {
-                $shared[] = ['connections' => $group['connections'], 'table' => $group['target']['table'], 'values' => $values];
+                $shared[] = ['connections' => $group['connections'], 'table' => $group['target']['table'], 'values' => $values, 'queues' => null];
             }
         }
 
+        if ($shared === []) {
+            return [];
+        }
+
+        $workers ??= Watcher::instance()->run('wait_time:workers', fn (): array => $this->workers->list(), null);
+
+        foreach ($shared as $index => $entry) {
+            if ($workers === null) {
+                continue;
+            }
+
+            $names = [];
+
+            foreach ($workers as $worker) {
+                if (in_array($worker->connection, $entry['connections'], true)) {
+                    foreach ($worker->subscribed_queues as $queue) {
+                        $names[$queue] = true;
+                    }
+                }
+            }
+
+            $names = array_map('strval', array_keys($names));
+            sort($names);
+            $queues = [];
+
+            foreach ($names as $queue) {
+                $queues[] = ['queue' => $queue, ...$this->queueLease($entry['connections'], $queue, $workers)];
+            }
+
+            $shared[$index]['queues'] = $queues;
+        }
+
         return $shared;
+    }
+
+    /**
+     * The lease of one queue of a jobs table, for its backlog, oldest age
+     * and long-wait check: the smallest retry_after of the connections of
+     * the table ($connections, its aliases) whose live workers pop the queue
+     * (`lease` LEASE_POPPING, `popped_by` those connections in name order).
+     * Laravel's pop() takes a reservation back after the popping
+     * connection's own retry_after, so a connection that never pops the
+     * queue cannot take its jobs again. A heartbeat stores the connection's
+     * default queue for a worker without --queue (Heartbeats::subscribed()).
+     *
+     * The fallback is the smallest retry_after of the table (`lease`
+     * LEASE_TABLE, `popped_by` empty), so an unknown popper never makes a
+     * queue look healthier: when the live workers could not be read
+     * ($workers null), when no live worker of the table pops the queue, when
+     * a worker of the table has no queue list, and when a worker that pops
+     * the queue (or has no queue list) is on a connection that this process
+     * cannot resolve (its table and lease are unknown). A worker on a
+     * resolved connection of another table changes nothing.
+     *
+     * @param  list<string>  $connections
+     * @param  list<WorkerRow>|null  $workers
+     * @return array{retry_after: int, lease: string, popped_by: list<string>}
+     */
+    public function queueLease(array $connections, string $queue, ?array $workers): array
+    {
+        $fallback = ['retry_after' => $this->retryAfter($connections), 'lease' => self::LEASE_TABLE, 'popped_by' => []];
+
+        if ($workers === null) {
+            return $fallback;
+        }
+
+        $popping = [];
+
+        foreach ($workers as $worker) {
+            $known = $worker->subscribed_queues !== [];
+
+            if ($known && ! in_array($queue, $worker->subscribed_queues, true)) {
+                continue;
+            }
+
+            if (in_array($worker->connection, $connections, true)) {
+                if (! $known) {
+                    return $fallback;
+                }
+
+                $popping[$worker->connection] = true;
+            } elseif ($this->target($worker->connection) === null) {
+                return $fallback;
+            }
+        }
+
+        if ($popping === []) {
+            return $fallback;
+        }
+
+        $names = array_map('strval', array_keys($popping));
+        sort($names);
+
+        return ['retry_after' => $this->retryAfter($names), 'lease' => self::LEASE_POPPING, 'popped_by' => $names];
     }
 
     /**
@@ -852,55 +963,64 @@ final class WaitTime
      * still grows with all the rows, the delayed and reserved ones included,
      * not with the backlog alone.
      *
+     * The read counts the expired reservations once for each distinct
+     * retry_after of the table's connections (usually one or two), and each
+     * queue takes the count of its own lease (queueLease()).
+     *
      * @param  Target  $target
+     * @param  list<string>  $connections  the aliases of the target
      * @param  list<string>  $queues
      * @return array<string, array{0: int, 1: ?float}>
      */
-    private function backlogs(array $target, array $queues, float $now): array
+    private function backlogs(array $target, array $connections, array $queues, float $now): array
     {
         $time = (int) floor($now);
-        $retryAfter = $target['retry_after'];
         $result = [];
 
         foreach ($queues as $queue) {
             $result[$queue] = [0, null];
         }
 
+        $leases = [];
+
+        foreach ($connections as $connection) {
+            $leases[] = $this->target($connection)['retry_after'] ?? self::DEFAULT_RETRY_AFTER;
+        }
+
+        $leases = array_values(array_unique($leases));
         $binary = in_array($this->sessions->for($target['connection'])->getDriverName(), ['mysql', 'mariadb'], true);
-        $expiredBefore = $time - $retryAfter;
+        $readySql = 'SUM(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 ELSE 0 END) AS ready, '
+            .'MIN(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN available_at END) AS ready_oldest';
         // The grouping by the queue's bytes keeps HIGH and high apart.
-        $rows = $this->jobs($target)
+        $query = $this->jobs($target)
             // By the alias: MariaDB's ONLY_FULL_GROUP_BY does not match the
             // selected CAST() with the same CAST() in GROUP BY.
-            ->when($binary, static fn (Builder $query) => $query->groupByRaw('queue_bytes')->selectRaw(
-                'CAST(`queue` AS BINARY) AS queue_bytes, '
-                .'SUM(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 ELSE 0 END) AS ready, '
-                .'MIN(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN available_at END) AS ready_oldest, '
-                .'SUM(CASE WHEN reserved_at IS NOT NULL AND reserved_at <= ? THEN 1 ELSE 0 END) AS expired, '
-                .'MIN(CASE WHEN reserved_at IS NOT NULL AND reserved_at <= ? THEN reserved_at END) AS expired_oldest',
-                [$time, $time, $expiredBefore, $expiredBefore],
-            ))
-            ->when(! $binary, static fn (Builder $query) => $query->groupBy('queue')->selectRaw(
-                'queue AS queue_bytes, '
-                .'SUM(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 ELSE 0 END) AS ready, '
-                .'MIN(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN available_at END) AS ready_oldest, '
-                .'SUM(CASE WHEN reserved_at IS NOT NULL AND reserved_at <= ? THEN 1 ELSE 0 END) AS expired, '
-                .'MIN(CASE WHEN reserved_at IS NOT NULL AND reserved_at <= ? THEN reserved_at END) AS expired_oldest',
-                [$time, $time, $expiredBefore, $expiredBefore],
-            ))
-            ->get();
+            ->when($binary, static fn (Builder $query) => $query->groupByRaw('queue_bytes')->selectRaw('CAST(`queue` AS BINARY) AS queue_bytes, '.$readySql, [$time, $time]))
+            ->when(! $binary, static fn (Builder $query) => $query->groupBy('queue')->selectRaw('queue AS queue_bytes, '.$readySql, [$time, $time]));
+
+        // The expired reservations of each lease: `expired_<i>` and `expired_oldest_<i>` for $leases[i].
+        foreach ($leases as $index => $lease) {
+            $query->addSelect(TrustedSql::expression('SUM(CASE WHEN reserved_at IS NOT NULL AND reserved_at <= %s THEN 1 ELSE 0 END) AS expired_%s', $time - $lease, $index));
+            $query->addSelect(TrustedSql::expression('MIN(CASE WHEN reserved_at IS NOT NULL AND reserved_at <= %s THEN reserved_at END) AS expired_oldest_%s', $time - $lease, $index));
+        }
+
+        $rows = $query->get();
 
         foreach ($rows as $row) {
+            $queue = (string) $row->queue_bytes;
+            $retryAfter = $this->queueLease($connections, $queue, $this->workerRows)['retry_after'];
+            $index = (int) array_search($retryAfter, $leases, true);
             $ready = (int) $row->ready;
-            $expired = (int) $row->expired;
+            $expired = (int) $row->{'expired_'.$index};
+            $expiredOldest = $row->{'expired_oldest_'.$index};
             $oldest = $row->ready_oldest === null ? null : (float) $row->ready_oldest;
 
-            if ($row->expired_oldest !== null) {
-                $since = (float) $row->expired_oldest + $retryAfter;
+            if ($expiredOldest !== null) {
+                $since = (float) $expiredOldest + $retryAfter;
                 $oldest = $oldest === null ? $since : min($oldest, $since);
             }
 
-            $result[(string) $row->queue_bytes] = [$ready + $expired, $oldest];
+            $result[$queue] = [$ready + $expired, $oldest];
         }
 
         return $result;
