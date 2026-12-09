@@ -363,7 +363,7 @@ final class JobList
         $parts = ['tags' => $tags];
 
         if ($row->status === 'reserved') {
-            $lease = $this->liveness->leaseExpiresAt($row);
+            $lease = $this->liveness->leaseExpiresAt($row, null, $this->liveness->queueLeases());
             $parts['lease_expires_at'] = $lease;
             $parts['worker'] = $this->liveness->of($row, $lease, $this->liveness->heartbeats($session, [$row]), Clock::now());
         }
@@ -887,6 +887,8 @@ final class JobList
 
         $workers = $this->liveness->heartbeats($session, $ordered);
         $leases = $this->liveness->leases();
+        // The queue leases (one read of the held heartbeat rows), only for a page with a running row.
+        $queues = in_array('reserved', array_column($ordered, 'status'), true) ? $this->liveness->queueLeases() : null;
         $operations = $this->operations($session, $ordered);
         $now = Clock::now();
         $summaries = [];
@@ -895,7 +897,7 @@ final class JobList
             $extra = ['tags' => $tags[(string) $row->uuid] ?? []];
 
             if ($row->status === 'reserved') {
-                $lease = $this->liveness->leaseExpiresAt($row, $leases);
+                $lease = $this->liveness->leaseExpiresAt($row, $leases, $queues);
                 $extra['lease_expires_at'] = $lease;
                 $extra['worker'] = $this->liveness->of($row, $lease, $workers, $now);
             }

@@ -118,13 +118,14 @@ use Throwable;
  *   values, each `{connections, table, values, queues}` (WaitTime::
  *   sharedTableRetryAfter()): a worker of the shorter retry_after can run a
  *   job again while a worker of the longer one still holds it, when it pops
- *   that queue. `queues` lists each queue that a live worker of those
+ *   that queue. `queues` lists each queue that a heartbeat row of those
  *   connections subscribes to, `{queue, retry_after, lease, popped_by}`:
  *   the lease of its backlog, `popping` (the shortest retry_after of the
  *   connections in `popped_by`) or `table` (the table's shortest, the
- *   fallback: WaitTime::queueLease()); every other queue has the table's
- *   shortest. `queues` is null when the live workers could not be read.
- *   The field is null when it could not be read.
+ *   fallback: QueueLeases::of()); every other queue has the table's
+ *   shortest. `queues` is null when the heartbeats could not be read, and
+ *   while the mirror is refused or has no package tables (no read). The
+ *   field is null when it could not be read.
  *
  * - `failed_records`: the failed-record adapter of the bound
  *   failer (Failed\FailedRecords): `{adapter, reason, message, binding,
@@ -317,7 +318,8 @@ class HealthController extends Controller
                 'notice' => self::NOTICE,
                 'retention' => ['state' => 'unreadable'],
                 'queue_pause_cache_local' => self::queuePauseCacheLocal(),
-                'shared_jobs_table_retry_after' => self::sharedTableRetryAfter($waits),
+                // No heartbeat read: the package tables may not exist.
+                'shared_jobs_table_retry_after' => self::sharedTableRetryAfter($waits, false),
                 'samples' => self::UNREADABLE_SAMPLES,
                 'blind_gaps' => null,
                 'guard_invalid' => Authenticate::guardInvalid(),
@@ -349,7 +351,7 @@ class HealthController extends Controller
             'notice' => self::NOTICE,
             'retention' => $this->retention(),
             'queue_pause_cache_local' => self::queuePauseCacheLocal(),
-            'shared_jobs_table_retry_after' => self::sharedTableRetryAfter($waits),
+            'shared_jobs_table_retry_after' => self::sharedTableRetryAfter($waits, true),
             'samples' => $this->samples($now),
             'blind_gaps' => $this->blindGaps(),
             'guard_invalid' => Authenticate::guardInvalid(),
@@ -456,9 +458,9 @@ class HealthController extends Controller
      *
      * @return list<array{connections: list<string>, table: string, values: list<int>, queues: list<array{queue: string, retry_after: int, lease: string, popped_by: list<string>}>|null}>|null
      */
-    private static function sharedTableRetryAfter(WaitTime $waits): ?array
+    private static function sharedTableRetryAfter(WaitTime $waits, bool $readPoppers): ?array
     {
-        return Watcher::instance()->run('health:shared_jobs_table', static fn (): array => $waits->sharedTableRetryAfter(), null);
+        return Watcher::instance()->run('health:shared_jobs_table', static fn (): array => $waits->sharedTableRetryAfter($readPoppers), null);
     }
 
     /**

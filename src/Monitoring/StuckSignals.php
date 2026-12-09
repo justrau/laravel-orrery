@@ -2,6 +2,7 @@
 
 namespace Justrau\Orrery\Monitoring;
 
+use Closure;
 use Illuminate\Contracts\Config\Repository;
 use Justrau\Orrery\Lifecycle\EnforcedRule;
 use Justrau\Orrery\Workers\WorkerLiveness;
@@ -12,7 +13,7 @@ use Justrau\Orrery\Workers\WorkerLiveness;
  *
  * | Signal | Holds when | Facts |
  * | --- | --- | --- |
- * | `reservation_expired` | `status = reserved` and `reserved_at + retry_after <= now`, with the lease interval of WorkerLiveness::retryAfter() (the row's own connection's `retry_after`; never for a connection that is not configured) | `lease_expires_at`, `retry_after` |
+ * | `reservation_expired` | `status = reserved` and `reserved_at + retry_after <= now`, with the lease interval of WorkerLiveness::rowRetryAfter() (the row's own connection's `retry_after`, and with the caller's QueueLeases max(that, the queue's lease); never for a connection that is not configured) | `lease_expires_at`, `retry_after` |
  * | `outcome_not_observed` | `status IN (pending, reserved)` and `observed_gap > 0` | `gap` |
  * | `repeated_releases` | `status IN (pending, reserved)` and `releases >= orrery.stuck.release_threshold` (20) | `releases` |
  * | `attempts_not_capped` | `status IN (pending, reserved)`, `attempts >= orrery.stuck.attempt_threshold` (20), and the enforced rule (EnforcedRule::forRow() at now) is `none` or `deadline` | `attempts`, `rule`, and `deadline` for the rule `deadline` |
@@ -87,16 +88,21 @@ final class StuckSignals
      * Every signal that holds for the row at $now, in SIGNALS order: `[{signal,
      * facts}]`; [] for a row that is not pending or reserved. $leases is the
      * lease map of the list read (WorkerLiveness::leases()), else read here.
+     * $queues are the queue leases of the read (queueLeases()), or a
+     * closure that gives them (lazyQueueLeases()): it runs only for a
+     * reserved row whose own lease has passed, as the queue's lease can only
+     * make the lease longer. Without them the lease is the row's own
+     * connection's alone. The row then needs `queue` too.
      *
      * @param  array<string, int>|null  $leases
      * @return list<array{signal: string, facts: array<string, int|float|string>}>
      */
-    public function of(object $row, float $now, ?array $leases = null): array
+    public function of(object $row, float $now, ?array $leases = null, QueueLeases|Closure|null $queues = null): array
     {
         $signals = [];
 
         foreach (self::SIGNALS as $signal) {
-            $facts = $this->facts($signal, $row, $now, $leases);
+            $facts = $this->facts($signal, $row, $now, $leases, $queues);
 
             if ($facts !== null) {
                 $signals[] = ['signal' => $signal, 'facts' => $facts];
@@ -108,12 +114,12 @@ final class StuckSignals
 
     /**
      * The facts of $signal when it holds for the row at $now, else null.
-     * $leases as for of().
+     * $leases and $queues as for of().
      *
      * @param  array<string, int>|null  $leases
      * @return array<string, int|float|string>|null
      */
-    public function facts(string $signal, object $row, float $now, ?array $leases = null): ?array
+    public function facts(string $signal, object $row, float $now, ?array $leases = null, QueueLeases|Closure|null $queues = null): ?array
     {
         $status = $row->status ?? null;
 
@@ -123,9 +129,21 @@ final class StuckSignals
 
         switch ($signal) {
             case self::RESERVATION_EXPIRED:
-                $leases ??= $status === 'reserved' ? $this->liveness->leases() : [];
-                $retryAfter = $status === 'reserved' ? $this->liveness->retryAfter((string) ($row->connection ?? ''), $leases) : null;
-                $lease = $retryAfter === null ? null : $this->liveness->leaseExpiresAt($row, $leases);
+                if ($status !== 'reserved') {
+                    return null;
+                }
+
+                $leases ??= $this->liveness->leases();
+                $own = $this->liveness->leaseExpiresAt($row, $leases);
+
+                // The queue's lease is never shorter than the row's own: a row inside its own lease has not expired.
+                if ($own === null || $own > $now) {
+                    return null;
+                }
+
+                $queues = $queues instanceof Closure ? $queues() : $queues;
+                $retryAfter = $this->liveness->rowRetryAfter($row, $leases, $queues);
+                $lease = $retryAfter === null ? null : $this->liveness->leaseExpiresAt($row, $leases, $queues);
 
                 return $retryAfter !== null && $lease !== null && $lease <= $now
                     ? ['lease_expires_at' => $lease, 'retry_after' => $retryAfter]
@@ -158,6 +176,22 @@ final class StuckSignals
             default:
                 throw new \InvalidArgumentException("Not a stuck signal: {$signal}.");
         }
+    }
+
+    /**
+     * The queue leases of one read for of() and facts(), read on the first
+     * call of the closure and kept for the later ones
+     * (WorkerLiveness::queueLeases(): one read of the held heartbeat rows).
+     *
+     * @return Closure(): QueueLeases
+     */
+    public function lazyQueueLeases(): Closure
+    {
+        $queues = null;
+
+        return function () use (&$queues): QueueLeases {
+            return $queues ??= $this->liveness->queueLeases();
+        };
     }
 
     private function threshold(string $key, int $default): ?int

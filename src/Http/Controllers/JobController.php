@@ -369,7 +369,7 @@ class JobController extends Controller
      */
     private function signals(stdClass $row, float $now): array
     {
-        return $this->stuck->of($row, $now);
+        return $this->stuck->of($row, $now, null, $this->stuck->lazyQueueLeases());
     }
 
     /**

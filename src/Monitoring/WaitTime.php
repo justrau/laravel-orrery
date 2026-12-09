@@ -16,6 +16,7 @@ use Justrau\Orrery\Storage\ConnectionName;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Storage\TrustedSql;
 use Justrau\Orrery\Workers\LiveWorkers;
+use LogicException;
 use Throwable;
 
 /**
@@ -32,9 +33,9 @@ use Throwable;
  * - The executable backlog is the ready jobs (unreserved, available_at <=
  *   now) plus the expired reservations (reserved_at <= now - retry_after),
  *   as Laravel's DatabaseQueue::pop() selects them. A delayed job is not
- *   backlog. retry_after is the queue's lease (queueLease()): the shortest
- *   retry_after of the connections whose live workers pop the queue, else
- *   the shortest of the table.
+ *   backlog. retry_after is the queue's lease (`lease`, QueueLeases::of()):
+ *   the shortest retry_after of the connections whose workers pop the
+ *   queue, else the shortest of the table.
  * - The oldest executable age is now - min(ready available_at, expired
  *   reserved_at + retry_after), in seconds, or null without backlog.
  * - The runtime estimate (ms) is SUM(runtime_ms_sum) / SUM(runtime_count) of
@@ -66,19 +67,16 @@ use Throwable;
  * `oldest_at` is the oldest executable time as an absolute epoch (the
  * MeasurementCache stores it and derives the age at read time).
  *
- * @phpstan-type MeasuredRow array{connection: string, connections: list<string>, queue: string, backlog: ?int, oldest_age: ?float, oldest_at: ?float, runtime_ms: ?float, wait: ?int, threshold: int, backlog_unknown: bool}
+ * @phpstan-type MeasuredRow array{connection: string, connections: list<string>, queue: string, backlog: ?int, oldest_age: ?float, oldest_at: ?float, runtime_ms: ?float, wait: ?int, threshold: int, backlog_unknown: bool, lease: ?int}
  * @phpstan-type Target array{connection: string, table: string, retry_after: int}
  * @phpstan-type WorkerRow object{connection: string, subscribed_queues: list<string>}
+ *
+ * `lease` is the queue's lease in seconds (QueueLeases::of()), also on an
+ * unknown row; null only when the target cannot be resolved.
  */
 final class WaitTime
 {
     public const DEFAULT_THRESHOLD = 60;
-
-    /** queueLease(): the lease of the connections whose live workers pop the queue. */
-    public const LEASE_POPPING = 'popping';
-
-    /** queueLease(): the fallback, the shortest lease of the table. */
-    public const LEASE_TABLE = 'table';
 
     /** Laravel's DatabaseConnector default. */
     private const DEFAULT_RETRY_AFTER = 60;
@@ -101,6 +99,9 @@ final class WaitTime
      */
     private ?array $workerRows = null;
 
+    /** The queue leases of one measure() call. */
+    private ?QueueLeases $leases = null;
+
     public function __construct(
         private readonly PackageSession $sessions,
         private readonly LiveWorkers $workers,
@@ -111,8 +112,8 @@ final class WaitTime
      * the table of the queue object (target()). Queue connections that share
      * a target are measured once: `connection` is the first of their names in
      * sorted order, and `connections` lists all of them. The backlog of each
-     * queue uses its lease (queueLease(): the smallest retry_after of the
-     * connections whose live workers pop it, as a reservation expires for
+     * queue uses its lease (QueueLeases::of(): the smallest retry_after of
+     * the connections whose workers pop it, as a reservation expires for
      * the first worker that can take it; else the smallest of the table),
      * the runtime estimate is the sampled
      * series of the primary alias (the samples count every alias under it),
@@ -120,21 +121,33 @@ final class WaitTime
      * and the threshold is the smallest configured threshold of them (0 only
      * when all are 0).
      *
-     * A caller that has read the live workers already (TickMeasurement: one
-     * LiveWorkers::list() per tick run) passes them as $workers, so the waits
-     * use those rows and measure() reads no workers itself.
+     * A caller that has read the live workers already (TickMeasurement and
+     * the workload: one LiveWorkers::read()) passes them as $workers and the
+     * poppers of every held heartbeat row as $poppers, so measure() reads no
+     * workers itself. With $workers and without $poppers, the poppers are
+     * unknown: every queue has the table's shortest lease. Without
+     * $workers, measure() reads both in one watched read of the heartbeats
+     * (`wait_time:workers`, LiveWorkers::read()).
      *
      * @param  list<WorkerRow>|null  $workers
+     * @param  list<WorkerRow>|null  $poppers
      * @return list<MeasuredRow>
      */
-    public function measure(?array $workers = null): array
+    public function measure(?array $workers = null, ?array $poppers = null): array
     {
         $this->targets = [];
         $this->workerRows = $workers;
         $now = Clock::now();
         $samples = $this->sampled($now);
-        // The live workers name the queues that they serve, also when nothing else does.
-        $this->workerRows ??= Watcher::instance()->run('wait_time:workers', fn (): array => $this->workers->list(), null);
+
+        if ($workers === null) {
+            // The live workers name the queues that they serve, also when nothing else does.
+            $read = Watcher::instance()->run('wait_time:workers', fn (): array => $this->workers->read(), null);
+            $this->workerRows = $read['live'] ?? null;
+            $poppers = $read['held'] ?? null;
+        }
+
+        $leases = $this->leases = $this->leasesOf($poppers);
         $subscribed = $samples['names'];
 
         foreach ($this->workerRows ?? [] as $worker) {
@@ -174,6 +187,7 @@ final class WaitTime
                         'wait' => null,
                         'threshold' => $this->groupThreshold($group['connections'], $queue),
                         'backlog_unknown' => true,
+                        'lease' => $target === null ? null : $leases->of($group['connections'], $queue)['retry_after'],
                     ];
                 }
 
@@ -197,6 +211,7 @@ final class WaitTime
                     'wait' => $this->wait($group['connections'], $queue, $backlog, $runtime),
                     'threshold' => $this->groupThreshold($group['connections'], $queue),
                     'backlog_unknown' => false,
+                    'lease' => $leases->of($group['connections'], $queue)['retry_after'],
                 ];
             }
         }
@@ -347,16 +362,17 @@ final class WaitTime
      * pops that queue. A connection whose target cannot be resolved is left
      * out.
      *
-     * `queues` gives the lease of each queue that a live worker of the
-     * table's connections subscribes to, in name order (queueLease():
-     * `queue`, `retry_after`, `lease` and `popped_by`); every other queue of
-     * the table has the table's shortest lease. Null when the live workers
-     * could not be read: then every queue has the table's shortest lease.
+     * `queues` gives the lease of each queue that a heartbeat row of the
+     * table's connections subscribes to (LiveWorkers::held()), in name order
+     * (QueueLeases::of(): `queue`, `retry_after`, `lease` and `popped_by`);
+     * every other queue of the table has the table's shortest lease. Null
+     * when the heartbeats could not be read, or when $readPoppers is false
+     * (the caller knows that the package tables are missing): then every
+     * queue has the table's shortest lease.
      *
-     * @param  list<WorkerRow>|null  $workers  the live workers; null reads them
      * @return list<array{connections: list<string>, table: string, values: list<int>, queues: list<array{queue: string, retry_after: int, lease: string, popped_by: list<string>}>|null}>
      */
-    public function sharedTableRetryAfter(?array $workers = null): array
+    public function sharedTableRetryAfter(bool $readPoppers): array
     {
         $this->targets = [];
         $shared = [];
@@ -377,20 +393,18 @@ final class WaitTime
             }
         }
 
-        if ($shared === []) {
-            return [];
+        $poppers = $shared === [] || ! $readPoppers ? null : $this->readPoppers();
+
+        if ($poppers === null) {
+            return $shared;
         }
 
-        $workers ??= Watcher::instance()->run('wait_time:workers', fn (): array => $this->workers->list(), null);
+        $leases = $this->leasesOf($poppers);
 
         foreach ($shared as $index => $entry) {
-            if ($workers === null) {
-                continue;
-            }
-
             $names = [];
 
-            foreach ($workers as $worker) {
+            foreach ($poppers as $worker) {
                 if (in_array($worker->connection, $entry['connections'], true)) {
                     foreach ($worker->subscribed_queues as $queue) {
                         $names[$queue] = true;
@@ -403,7 +417,7 @@ final class WaitTime
             $queues = [];
 
             foreach ($names as $queue) {
-                $queues[] = ['queue' => $queue, ...$this->queueLease($entry['connections'], $queue, $workers)];
+                $queues[] = ['queue' => $queue, ...$leases->of($entry['connections'], $queue)];
             }
 
             $shared[$index]['queues'] = $queues;
@@ -413,64 +427,53 @@ final class WaitTime
     }
 
     /**
-     * The lease of one queue of a jobs table, for its backlog, oldest age
-     * and long-wait check: the smallest retry_after of the connections of
-     * the table ($connections, its aliases) whose live workers pop the queue
-     * (`lease` LEASE_POPPING, `popped_by` those connections in name order).
-     * Laravel's pop() takes a reservation back after the popping
-     * connection's own retry_after, so a connection that never pops the
-     * queue cannot take its jobs again. A heartbeat stores the connection's
-     * default queue for a worker without --queue (Heartbeats::subscribed()).
-     *
-     * The fallback is the smallest retry_after of the table (`lease`
-     * LEASE_TABLE, `popped_by` empty), so an unknown popper never makes a
-     * queue look healthier: when the live workers could not be read
-     * ($workers null), when no live worker of the table pops the queue, when
-     * a worker of the table has no queue list, and when a worker that pops
-     * the queue (or has no queue list) is on a connection that this process
-     * cannot resolve (its table and lease are unknown). A worker on a
-     * resolved connection of another table changes nothing.
-     *
-     * @param  list<string>  $connections
-     * @param  list<WorkerRow>|null  $workers
-     * @return array{retry_after: int, lease: string, popped_by: list<string>}
+     * The queue leases of every database queue connection (QueueLeases),
+     * for one read of the workload's running rows, the stuck signals or a
+     * job list. With $readPoppers it reads the poppers of every held
+     * heartbeat row (one watched read, `wait_time:poppers`); without it, or
+     * when that read fails, the poppers are unknown and every queue has its
+     * table's shortest lease.
      */
-    public function queueLease(array $connections, string $queue, ?array $workers): array
+    public function queueLeases(bool $readPoppers): QueueLeases
     {
-        $fallback = ['retry_after' => $this->retryAfter($connections), 'lease' => self::LEASE_TABLE, 'popped_by' => []];
+        $this->targets = [];
 
-        if ($workers === null) {
-            return $fallback;
-        }
+        return $this->leasesOf($readPoppers ? $this->readPoppers() : null);
+    }
 
-        $popping = [];
+    /**
+     * The poppers of every heartbeat row that the table holds
+     * (LiveWorkers::held()), or null when the read failed.
+     *
+     * @return list<WorkerRow>|null
+     */
+    private function readPoppers(): ?array
+    {
+        return Watcher::instance()->run('wait_time:poppers', fn (): array => $this->workers->held(), null);
+    }
 
-        foreach ($workers as $worker) {
-            $known = $worker->subscribed_queues !== [];
+    /**
+     * The QueueLeases of the resolved targets (target()) with $poppers.
+     *
+     * @param  list<WorkerRow>|null  $poppers
+     */
+    private function leasesOf(?array $poppers): QueueLeases
+    {
+        $retryAfter = [];
+        $aliases = [];
 
-            if ($known && ! in_array($queue, $worker->subscribed_queues, true)) {
+        foreach ($this->groups(array_fill_keys($this->databaseConnections(), [])) as $group) {
+            if ($group['target'] === null) {
                 continue;
             }
 
-            if (in_array($worker->connection, $connections, true)) {
-                if (! $known) {
-                    return $fallback;
-                }
-
-                $popping[$worker->connection] = true;
-            } elseif ($this->target($worker->connection) === null) {
-                return $fallback;
+            foreach ($group['connections'] as $connection) {
+                $retryAfter[$connection] = $this->target($connection)['retry_after'] ?? self::DEFAULT_RETRY_AFTER;
+                $aliases[$connection] = $group['connections'];
             }
         }
 
-        if ($popping === []) {
-            return $fallback;
-        }
-
-        $names = array_map('strval', array_keys($popping));
-        sort($names);
-
-        return ['retry_after' => $this->retryAfter($names), 'lease' => self::LEASE_POPPING, 'popped_by' => $names];
+        return new QueueLeases($retryAfter, $aliases, $poppers);
     }
 
     /**
@@ -965,7 +968,8 @@ final class WaitTime
      *
      * The read counts the expired reservations once for each distinct
      * retry_after of the table's connections (usually one or two), and each
-     * queue takes the count of its own lease (queueLease()).
+     * queue takes the count of its own lease (QueueLeases::of(), always one
+     * of them; a miss throws, so the target's rows are unknown).
      *
      * @param  Target  $target
      * @param  list<string>  $connections  the aliases of the target
@@ -1008,8 +1012,13 @@ final class WaitTime
 
         foreach ($rows as $row) {
             $queue = (string) $row->queue_bytes;
-            $retryAfter = $this->queueLease($connections, $queue, $this->workerRows)['retry_after'];
-            $index = (int) array_search($retryAfter, $leases, true);
+            $retryAfter = $this->leases === null ? null : $this->leases->of($connections, $queue)['retry_after'];
+            $index = array_search($retryAfter, $leases, true);
+
+            if ($retryAfter === null || ! is_int($index)) {
+                throw new LogicException('The lease of a queue is not a retry_after of its jobs table.');
+            }
+
             $ready = (int) $row->ready;
             $expired = (int) $row->{'expired_'.$index};
             $expiredOldest = $row->{'expired_oldest_'.$index};

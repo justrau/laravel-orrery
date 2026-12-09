@@ -43,7 +43,7 @@ There is no stored log of the notices: the health events record only failed send
 
 The Stuck tab and the job detail show the jobs that look stuck, each with the facts behind its signal:
 
-- **reservation expired:** a reserved job whose reservation (`reserved_at` + the connection's `retry_after`) has passed;
+- **reservation expired:** a reserved job whose reservation (`reserved_at` + the connection's `retry_after`) has passed; on a `jobs` table that several connections share, the longer of that and the lease of the job's queue ([Running jobs and leases](dashboard.md));
 - **outcome not observed:** a job whose attempts went past its observed outcomes (a worker died during an attempt);
 - **repeated releases:** a job released at least `stuck.release_threshold` times in its current cycle;
 - **attempts not capped:** a job with at least `stuck.attempt_threshold` attempts while Laravel enforces no attempt limit.
