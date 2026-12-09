@@ -4,6 +4,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
+## [Unreleased]
+
+### Fixed
+
+- **A redact key on `data` or `command` still showed the job's command.** The job detail's command view was redacted in a pass of its own, which never saw a rule on its parent: with `redact.keys` set to `['data']`, the payload showed `data` as `[redacted]`, but the command view showed every property of the job. The command view now comes from the redacted payload: it shows the marker that stands in place of `data` or `command` (hidden, or a projection limit or error), and `[redacted]` when a pattern renamed one of those keys.
+
 ## [0.5.0] - 2026-12-09
 
 **Upgrade: run `php artisan migrate` in the same deploy.** This release adds the schema migration `2026_12_06_000000_upgrade_orrery_schema_to_v11.php`; until it runs, the ping fails with `schema: migrate_needed`. With `ORRERY_LOAD_MIGRATIONS=false`, publish it first with `php artisan vendor:publish --tag=orrery-migrations` and run it as you run the main migration ([Upgrading](docs/upgrading.md#upgrading-to-schema-version-11)).

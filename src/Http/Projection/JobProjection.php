@@ -270,10 +270,17 @@ class JobProjection
         }
 
         $payload = $this->redact($projected);
-        $data = $payload instanceof stdClass ? ($payload->data ?? null) : null;
+        $data = $payload instanceof stdClass && property_exists($payload, 'data') ? $payload->data : $payload;
 
-        // The redacted payload holds the command projection: it is redacted once.
-        return ['payload' => $payload, 'command' => $hasCommand && $data instanceof stdClass && property_exists($data, 'command') ? $data->command : $this->redact($command)];
+        // The redacted payload holds the command projection: it is redacted once. A hidden or
+        // unavailable parent also hides the command; a pattern that renamed the data or command
+        // key leaves an object without the command, and the marker stands for it.
+        return ['payload' => $payload, 'command' => match (true) {
+            ! $hasCommand => $this->redact($command),
+            $data instanceof stdClass && property_exists($data, 'command') => $data->command,
+            $data instanceof stdClass => Redactor::REDACTED,
+            default => $data,
+        }];
     }
 
     /**
