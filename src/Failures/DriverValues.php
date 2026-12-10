@@ -11,10 +11,17 @@ final class DriverValues
     private const QUOTE = '(?:(?:\\\\\\\\)*+\\\\)?"';
 
     /**
+     * The backslashes before a quote that plain text and text JSON-encoded one to four times give.
+     * Only these depths compile a pattern from NAMED, so a worker caches at most five of them.
+     */
+    private const NAMED_DEPTHS = [0, 1, 3, 7, 15];
+
+    /**
      * The rest of each PostgreSQL 18 message (postgres and plpgsql catalogs) that begins with a quoted
      * name, never a value, in folded case. %q is the quote of the first name; %n is a further name.
-     * The message then ends: an optional period, then the end of a line or of the text, Laravel's
-     * connection suffix, or %e, the end of the enclosing JSON string. Other text can be a value.
+     * The message then ends: an optional period, then the end of the text or %e, the end of the
+     * enclosing JSON string; Laravel's connection suffix; or %b, a line break (raw, or escaped at
+     * the enclosing string's depth) before a PostgreSQL field line or the end. Other text can be a value.
      */
     private const NAMED = '/\G(?:'
         .' array must not contain null values'
@@ -22,7 +29,7 @@ final class DriverValues
         .'| exists but is not a directory'
         .'| has now caught up with upstream server'
         .'| is a (?:composite type|deferrable index|directory|foreign table|function\.|hypothetical-set aggregate\.|partial index|partitioned table|procedure\.|reserved prefix\.|system table|table|view|window function\.)'
-        .'| is already (?:a child of %q%n%q\.|a partition|a view|an attribute of type [a-z0-9_]++(?:[ .][a-z0-9_]++)*+)'
+        .'| is already (?:a child of %q%n%q\.|a partition|a view|an attribute of type (?:[a-z0-9_.$]|%q)++(?: (?:[a-z0-9_.$]|%q)++){0,2}+)'
         .'| is an (?:aggregate function\.?|index|ordered-set aggregate\.|ordinary aggregate function\.)'
         .'| is not a (?:brin index|gin index|composite type|directory or symbolic link|domain|foreign table|hash partitioned table|materialized view|partitioned table|physical replication slot\.|sequence|table(?:,? (?:or )?(?:view|materialized view|composite type|index|sequence|foreign table|toast table))*+|type|typed table|unique index|valid (?:base type for a domain|data directory|encoding name|operator name)|view|known variable|scalar variable)'
         .'| is not an (?:existing enum label|index(?: for table %q%n%q)?)'
@@ -35,7 +42,7 @@ final class DriverValues
         .'| versus %q%n%q'
         .'| was renamed to %q%n%q\.'
         .'|: (?:found [0-9]++ removable, [0-9]++ nonremovable row versions in [0-9]++ (?:out of [0-9]++ )?pages|removed [0-9]++ row versions in [0-9]++ pages|scanned [0-9]++ of [0-9]++ pages, containing [0-9]++ live rows and [0-9]++ dead rows; [0-9]++ rows in sample, [0-9]++ estimated total rows|(?:stopping|suspending) truncate due to conflicting lock request|truncated [0-9]++ to [0-9]++ pages)'
-        .')\.?+(?=\z|[\r\n]| \(connection: %e)/';
+        .')\.?+(?=\z%e| \(connection: |%b(?:line |detail:  |hint:  |context:  |query:  |where:  |statement:  |\z%e))/';
 
     public static function redact(string $text): string
     {
@@ -103,6 +110,7 @@ final class DriverValues
             }
             $offset = $close + strlen($closer);
         }
+        $start = min($start, self::rangeStartPerQuote($folded));
 
         // A cut generic value needs an earlier, specific range diagnostic.
         if (preg_match('/SQLSTATE\[22003\]|out of range/i', $text, $marker, PREG_OFFSET_CAPTURE) === 1
@@ -159,6 +167,33 @@ final class DriverValues
     }
 
     /**
+     * The 0.5.2 range opener: a separate scan for plain and once-escaped closers, each opening after
+     * its last "value " label, else its last quote of that form. Taking the earlier of this and
+     * rangeOpener() never shows more than 0.5.2 did when closers of two depths nest.
+     */
+    private static function rangeStartPerQuote(string $folded): int
+    {
+        $start = strlen($folded);
+        foreach (['"', '\\"'] as $quote) {
+            // Disjoint spans prevent repeated incomplete prefixes rescanning a suffix.
+            $offset = 0;
+            $closer = $quote.' is out of range for type ';
+            while (($close = strpos($folded, $closer, $offset)) !== false) {
+                $span = substr($folded, $offset, $close - $offset);
+                $open = strrpos($span, $quote);
+                if ($open !== false) {
+                    $named = strrpos($span, 'value '.$quote);
+                    $start = min($start, $offset + ($named !== false ? $named + 6 : $open) + strlen($quote));
+                    break;
+                }
+                $offset = $close + strlen($closer);
+            }
+        }
+
+        return $start;
+    }
+
+    /**
      * The offset after a whole PostgreSQL message that quotes a name opened by $quote at $value,
      * or null when the quoted text can be a value.
      */
@@ -166,7 +201,7 @@ final class DriverValues
     {
         $slashes = strlen($quote) - 1;
         $close = strpos($folded, '"', $value);
-        if ($close === false) {
+        if ($close === false || ! in_array($slashes, self::NAMED_DEPTHS, true)) {
             return null;
         }
         $length = $close - $slashes - $value;
@@ -177,16 +212,30 @@ final class DriverValues
             || strspn($folded, '\\', $value + $length, $slashes) !== $slashes) {
             return null;
         }
-        // A quote after an odd run of 2n + 1 backslashes sits in a string whose own quote has n.
-        $enclosing = $slashes % 2 === 1 ? '|'.preg_quote(str_repeat('\\', intdiv($slashes - 1, 2)).'"', '/') : '';
-        $pattern = strtr(self::NAMED, ['%q' => preg_quote($quote, '/'), '%n' => '[^"\\\\\r\n]*+', '%e' => $enclosing]);
+        // A quote after an odd run of 2n + 1 backslashes sits in a string whose own quote has n
+        // backslashes, and whose line break is written with n + 1 backslashes before "n".
+        $enclosing = $break = '';
+        if ($slashes > 0) {
+            $level = intdiv($slashes - 1, 2);
+            $enclosing = '|'.preg_quote(str_repeat('\\', $level).'"', '/');
+            $escape = preg_quote(str_repeat('\\', $level + 1), '/');
+            $break = '|(?:'.$escape.'r)?+'.$escape.'n';
+        }
+        $pattern = strtr(self::NAMED, [
+            '%q' => preg_quote($quote, '/'),
+            '%n' => '[^"\\\\\r\n]*+',
+            '%e' => $enclosing,
+            '%b' => '(?:\r\n?+|\n'.$break.')',
+        ]);
         if (preg_match($pattern, $folded, $named, 0, $close + 1) !== 1) {
             return null;
         }
         $end = $close + 1 + strlen($named[0]);
-        // A later quote of the same depth on the line can close a value that holds a whole name message.
+        // A later quote of the same depth before the connection suffix's line ends can close a value
+        // that holds a whole name message.
         $next = strpos($folded, '"', $end);
         if ($next !== false
+            && str_starts_with(substr($folded, $end, 14), ' (connection: ')
             && strcspn($folded, "\r\n", $end, $next - $end) === $next - $end
             && self::backslashesBefore($folded, $next, $end) >= $slashes) {
             return null;
