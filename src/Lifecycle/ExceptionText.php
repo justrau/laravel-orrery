@@ -176,6 +176,8 @@ final class ExceptionText
      */
     public static function mapTraceMessages(string $text, callable $transform): string
     {
+        // Remove arguments first: a transform such as the SQL cut must never see them.
+        $text = self::withoutStoredArguments($text);
         $result = '';
         $cursor = 0;
         $offset = 0;
@@ -213,9 +215,20 @@ final class ExceptionText
      *
      * - a frame line numbered one above the frame before it (the first is
      *   `#0`), with its arguments removed;
-     * - the `#<n> {main}` line with the next number, which ends the section;
+     * - the `#<n> {main}` line with the next number, which ends the frames;
      * - after `{main}`: empty lines, then a `Next ` header after at least one
      *   of them (PHP writes one), which starts the next exception's message.
+     *
+     * A message can hold a whole trace (a wrapped exception, a PHP fatal
+     * error). Its `{main}` line can carry the outer location (`#1 {main} in
+     * /app/x.php:6`), or message lines can follow it. Those lines are held
+     * back. When no line of their section was removed and a `Stack trace:`
+     * line follows them straight after a line that ends in a location, they
+     * are the rest of the message: they stay, and a new section starts at
+     * `#0`. Otherwise they are removed. A removed line can be part of an
+     * argument, and an argument can forge the lines after it. A held
+     * line never parses as a frame, so 0.5.3 showed it unchanged too, and
+     * never starts with `Next `.
      *
      * Every other non-empty line in a section (the continuation lines of an
      * argument, a frame with the wrong number, a forged `{main}`, `Next ` or
@@ -230,17 +243,16 @@ final class ExceptionText
         $section = self::MESSAGE;
         $expected = '0';
         $blank = false;
+        $held = [];
+        $clean = true;
         $dropped = [];
         foreach ($lines as $index => &$line) {
             $plain = rtrim($line, "\r");
             if ($section === self::MESSAGE) {
-                if ($plain === 'Stack trace:') {
-                    $in = strrpos($previous, ' in ');
-                    $colon = strrpos($previous, ':');
-                    if ($in !== false && $colon !== false && $colon > $in + 4 && ctype_digit(substr($previous, $colon + 1))) {
-                        $section = self::FRAMES;
-                        $expected = '0';
-                    }
+                if ($plain === 'Stack trace:' && self::endsInLocation($previous)) {
+                    $section = self::FRAMES;
+                    $expected = '0';
+                    $clean = true;
                 }
                 $previous = $plain;
 
@@ -252,25 +264,43 @@ final class ExceptionText
                 continue;
             }
             if ($section === self::AFTER_MAIN) {
-                if ($blank && str_starts_with($plain, 'Next ')) {
+                if ($clean && $plain === 'Stack trace:' && end($held) === $index - 1 && self::endsInLocation(rtrim($lines[$index - 1], "\r"))) {
+                    // The held lines are the rest of a message that held a trace.
+                    $held = [];
+                    $section = self::FRAMES;
+                    $expected = '0';
+                } elseif ($blank && str_starts_with($plain, 'Next ')) {
+                    array_push($dropped, ...$held);
+                    $held = [];
                     $section = self::MESSAGE;
                     $previous = $plain;
                 } else {
                     $blank = false;
-                    $dropped[] = $index;
+                    $digits = str_starts_with($plain, '#') ? strspn($plain, '0123456789', 1) : 0;
+                    // PHP writes no frame and no `Next ` header without an empty line here.
+                    if (str_starts_with($plain, 'Next ') || ($digits > 0 && substr($plain, $digits + 1, 1) === ' ' && self::frameWithoutArguments($plain, $digits + 2) !== null)) {
+                        $dropped[] = $index;
+                    } else {
+                        $held[] = $index;
+                    }
                 }
 
                 continue;
             }
-            if ($plain === '#'.$expected.' {main}') {
+            if ($plain === '#'.$expected.' {main}' || str_starts_with($plain, '#'.$expected.' {main} in ')) {
                 $section = self::AFTER_MAIN;
                 $blank = false;
+                if ($plain !== '#'.$expected.' {main}') {
+                    // The outer location after the `{main}` line of a trace in a message.
+                    $held[] = $index;
+                }
 
                 continue;
             }
             $frame = str_starts_with($plain, '#'.$expected.' ') ? self::frameWithoutArguments($plain, strlen($expected) + 2) : null;
             if ($frame === null) {
                 $dropped[] = $index;
+                $clean = false;
 
                 continue;
             }
@@ -278,11 +308,20 @@ final class ExceptionText
             $expected = (string) ((int) $expected + 1);
         }
         unset($line);
-        foreach ($dropped as $index) {
+        foreach ([...$dropped, ...$held] as $index) {
             unset($lines[$index]);
         }
 
         return implode("\n", $lines);
+    }
+
+    /** True when the line ends in ` in <file>:<line>`, as an exception header does. */
+    private static function endsInLocation(string $line): bool
+    {
+        $in = strrpos($line, ' in ');
+        $colon = strrpos($line, ':');
+
+        return $in !== false && $colon !== false && $colon > $in + 4 && ctype_digit(substr($line, $colon + 1));
     }
 
     /** A frame line from its location on, cut before its arguments, or null when it is no frame. */
