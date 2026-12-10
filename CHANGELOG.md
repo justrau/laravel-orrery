@@ -4,6 +4,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
+## [Unreleased]
+
+### Fixed
+
+- **More MySQL value forms, cut PostgreSQL float values and text escaped twice.** Masking now also hides the value in MySQL's `Invalid utf8mb4 character string: '…'` (any character set), `Cannot convert string '…' from … to …`, `Illegal double '…' value found during parsing` and the foreign-key `record '…' would lead to a duplicate entry` errors; each such value is hidden to the end of the text. A PostgreSQL value that follows the bare `ERROR:  "` prefix is now hidden also when the message was cut before `" is out of range` and no range code comes before it. Messages that quote a name after that prefix, such as `ERROR:  "orders" is not a table`, stay readable. PostgreSQL values whose quotes were JSON-escaped twice or more (`\\\"…`), for example an error message stored in a JSON string that was encoded again, are now hidden as the once-escaped forms already were. As before, the dashboard applies the rules when it shows a row, and stored `exception` and `exception_message` columns keep their old text until retention removes them.
+
 ## [0.5.2] - 2026-12-10
 
 ### Fixed
