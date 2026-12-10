@@ -428,9 +428,11 @@ final class SqlExceptionTextTest extends TestCase
             'Next after a removed line' => ["#0 /app/x.php(3): f(a\n#1 {main}\n\nmore_canary\nNext X: leak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}\n"],
             'frame without arguments' => ["#0 /app/x.php(3): f(a\n#1 /app/y.php(4): secret_canary\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'Next straight after a clean main' => ["#0 /app/x.php(3): f()\n#1 {main}\nNext X: leak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
-            'embedded trace after a removed line' => ["#0 /app/x.php(3): f(a\nmore_canary\n#1 {main}\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
-            'frame line before the label' => ["#0 /app/x.php(3): f()\n#1 {main}\nheld_canary\n#5 /a.php(1): g() in /b.php:2\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'embedded trace after a removed line' => ["#0 /app/x.php(3): f(x)\nmore_canary: 'v')\n#1 {main}\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'frame line before the label' => ["#0 /app/x.php(3): f()\n#1 {main}\nheld_canary in /c.php:3\n#5 /a.php(1): g() in /b.php:2\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'held line without a location' => ["#0 /app/x.php(3): f()\n#1 {main}\nheld_canary\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'embedded trace after a cut argument' => ["#0 /app/x.php(3): f('a\n#1 {main}\nleak_canary\nx in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'main with text after it' => ["#0 /app/x.php(3): f()\n#1 {main} in leak canary /a.php:1\nStack trace:\n#0 {main}\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'Next without a space' => ["#0 {main}\n\nNextsecret_canary\nNext\nmore_canary", "#0 {main}\n"],
             'cut trace' => ["#0 /app/x.php(3): f(a\nsecret_canary: 'v')", '#0 /app/x.php(3): f()'],
         ];

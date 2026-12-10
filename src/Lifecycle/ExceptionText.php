@@ -176,7 +176,8 @@ final class ExceptionText
      */
     public static function mapTraceMessages(string $text, callable $transform): string
     {
-        // Remove arguments first: a transform such as the SQL cut must never see them.
+        // Remove arguments first: a transform such as the SQL cut must never see them. A transform
+        // changes text only inside one message or frame segment, so the layout stays as it is.
         $text = self::withoutStoredArguments($text);
         $result = '';
         $cursor = 0;
@@ -205,7 +206,7 @@ final class ExceptionText
             $cursor = $offset;
         }
 
-        return self::withoutStoredArguments($result.$transform(substr($text, $cursor)));
+        return $result.$transform(substr($text, $cursor));
     }
 
     /**
@@ -221,8 +222,9 @@ final class ExceptionText
      *
      * A message can hold a whole trace (a wrapped exception, a PHP fatal
      * error). Its `{main}` line can carry the outer location (`#1 {main} in
-     * /app/x.php:6`), or message lines can follow it. Those lines are held
-     * back. When no line of their section was removed and a `Stack trace:`
+     * /app/x.php:6`, a file without spaces), or message lines can follow it. Those lines are held
+     * back. When no line of their section was removed, no frame of it had
+     * arguments that did not close on their line, and a `Stack trace:`
      * line follows them straight after a line that ends in a location, they
      * are the rest of the message: they stay, and a new section starts at
      * `#0`. Otherwise they are removed. A removed line can be part of an
@@ -287,10 +289,12 @@ final class ExceptionText
 
                 continue;
             }
-            if ($plain === '#'.$expected.' {main}' || str_starts_with($plain, '#'.$expected.' {main} in ')) {
+            $main = '#'.$expected.' {main}';
+            $outer = str_starts_with($plain, $main.' in ') && self::isFileAndLine(substr($plain, strlen($main) + 4));
+            if ($plain === $main || $outer) {
                 $section = self::AFTER_MAIN;
                 $blank = false;
-                if ($plain !== '#'.$expected.' {main}') {
+                if ($outer) {
                     // The outer location after the `{main}` line of a trace in a message.
                     $held[] = $index;
                 }
@@ -304,6 +308,10 @@ final class ExceptionText
 
                 continue;
             }
+            if (! str_ends_with($plain, ')')) {
+                // The arguments may go on over the next lines and forge what follows.
+                $clean = false;
+            }
             $line = $frame.(str_ends_with($line, "\r") ? "\r" : '');
             $expected = (string) ((int) $expected + 1);
         }
@@ -313,6 +321,14 @@ final class ExceptionText
         }
 
         return implode("\n", $lines);
+    }
+
+    /** True for `<file>:<line>` with no space in the file, as PHP appends it to a message. */
+    private static function isFileAndLine(string $text): bool
+    {
+        $colon = strrpos($text, ':');
+
+        return $colon !== false && $colon > 0 && ! str_contains($text, ' ') && ctype_digit(substr($text, $colon + 1));
     }
 
     /** True when the line ends in ` in <file>:<line>`, as an exception header does. */
