@@ -109,6 +109,11 @@ final class SqlExceptionTextTest extends TestCase
             'range literal' => ['malformed range literal: "', '"'],
             'multirange literal' => ['malformed multirange literal: "', '"'],
             'record literal' => ['malformed record literal: "', '"'],
+            'json escape' => ['DETAIL:  Escape sequence "\\', '" is invalid.'],
+            'found character' => ['DETAIL:  Comma expected, but found character "', '".'],
+            'found invalid character' => ['DETAIL:  Attribute expected, but found invalid character "', '".'],
+            'tsquery' => ['syntax error in tsquery: "', '"'],
+            'tsvector' => ['syntax error in tsvector: "', '"'],
         ];
     }
 
@@ -348,6 +353,11 @@ final class SqlExceptionTextTest extends TestCase
             'range literal' => ['malformed range literal: "'],
             'multirange literal' => ['malformed multirange literal: "'],
             'record literal' => ['malformed record literal: "'],
+            'json escape' => ['Escape sequence "'],
+            'found character' => ['Key-value separator expected, but found character "'],
+            'found invalid character' => ['Attribute expected, but found invalid character "'],
+            'tsquery' => ['syntax error in tsquery: "'],
+            'tsvector' => ['syntax error in tsvector: "'],
             'float range state' => ['SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "'],
         ];
     }
@@ -508,6 +518,8 @@ final class SqlExceptionTextTest extends TestCase
         self::assertSame("Incorrect integer value: '[redacted]", DriverValues::redact("Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'x' for column y-tail_canary' for key 'k'"));
         self::assertSame("Duplicate entry '[redacted]", DriverValues::redact("Duplicate entry 'a' for key 'k'; DETAIL:  Failing row contains (x' for key y, tail_canary)."));
         self::assertSame('DETAIL:  Failing row contains ([redacted]', DriverValues::redact("DETAIL:  Failing row contains (tail_canary, Duplicate entry 'x' for key 'k')."));
+        // The closer at the first byte of a PostgreSQL value belongs to that value.
+        self::assertSame("Duplicate entry '[redacted]", DriverValues::redact("Duplicate entry 'a' for key 'k'; DETAIL:  Failing row contains (' for key x, tail_canary)."));
         self::assertSame(
             "Incorrect integer value: '[redacted]' for column 'n' at row 1; Duplicate entry '[redacted]' for key 'k'; DETAIL:  Failing row contains ([redacted]",
             DriverValues::redact("Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'b' for key 'k'; DETAIL:  Failing row contains (c, null)."),
