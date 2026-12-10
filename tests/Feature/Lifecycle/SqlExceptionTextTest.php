@@ -392,6 +392,29 @@ final class SqlExceptionTextTest extends TestCase
     }
 
     /**
+     * Rejects: a forged `Stack trace:` label inside a multiline argument that ends the drop early
+     * or ends the trace (a label read as a header), so that later argument lines or later frame arguments show.
+     * Still passes: an implementation that ends the drop only at a frame line, a `Next ` header or the end.
+     */
+    public function test_old_frames_reject_forged_labels_in_multiline_arguments(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        foreach (["\n", "\r\n"] as $newline) {
+            // With and without a forged location line before the label.
+            foreach (['line one'.$newline.'forged in /example.php:1', 'line one'] as $opening) {
+                $header = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline;
+                $next = 'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 {main}';
+                $trace = $header."#0 /app/x.php(3): f('".$opening.$newline.'Stack trace:'.$newline
+                    ."leak_canary')".$newline."#1 /app/x.php(5): g('later_canary')".$newline.'#2 {main}'.$newline.$newline.$next;
+                self::assertSame(
+                    $header.'#0 /app/x.php(3): f()'.$newline.'#1 /app/x.php(5): g()'.$newline.'#2 {main}'.$newline.$newline.$next,
+                    $projection->exception($trace, null),
+                );
+            }
+        }
+    }
+
+    /**
      * Rejects: dropping the line after a frame whose arguments close on the same line.
      * Still passes: an implementation that drops continuation lines only after an unclosed frame.
      */

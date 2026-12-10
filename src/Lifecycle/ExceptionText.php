@@ -203,8 +203,9 @@ final class ExceptionText
      * Legacy frames are scrubbed one line at a time. When a frame's arguments
      * are cut and the line does not end in `)`, the arguments run over more
      * lines: every following non-empty line is dropped until the next frame
-     * line, a `Next ` header, a `Stack trace:` line or the end of the text.
-     * Empty lines stay, so the blank line before `Next` survives.
+     * line, a `Next ` header or the end of the text. A real `Stack trace:`
+     * line always follows a `Next ` header, so one inside the argument is
+     * dropped too. Empty lines stay, so the blank line before `Next` survives.
      */
     private static function withoutStoredArguments(string $text): string
     {
@@ -218,17 +219,11 @@ final class ExceptionText
                 $inTrace = false;
                 $continued = false;
             }
-            if (rtrim($line, "\r") === 'Stack trace:') {
-                $continued = false;
-                $in = strrpos($previous, ' in ');
-                $colon = strrpos($previous, ':');
-                $inTrace = $in !== false && $colon !== false && $colon > $in + 4
-                    && ctype_digit(substr($previous, $colon + 1));
-            }
-            $previous = rtrim($line, "\r");
             $digits = str_starts_with($line, '#') ? strspn($line, '0123456789', 1) : 0;
             $frame = $digits > 0 && substr($line, $digits + 1, 1) === ' ';
             if ($continued && ! $frame) {
+                // A `Stack trace:` line here is a forged label inside the argument.
+                $previous = rtrim($line, "\r");
                 if ($previous !== '') {
                     $dropped[] = $index;
                 }
@@ -236,6 +231,13 @@ final class ExceptionText
                 continue;
             }
             $continued = false;
+            if (rtrim($line, "\r") === 'Stack trace:') {
+                $in = strrpos($previous, ' in ');
+                $colon = strrpos($previous, ':');
+                $inTrace = $in !== false && $colon !== false && $colon > $in + 4
+                    && ctype_digit(substr($previous, $colon + 1));
+            }
+            $previous = rtrim($line, "\r");
             if (! $inTrace || ! $frame) {
                 continue;
             }
