@@ -368,6 +368,60 @@ final class SqlExceptionTextTest extends TestCase
     }
 
     /**
+     * Rejects: showing the continuation lines of a legacy frame argument that runs over several lines,
+     * plain or opened by a driver form, or dropping the empty line before a following Next header.
+     * Still passes: an implementation that also drops empty continuation lines, except before Next
+     * (the blank line here sits inside the argument and is kept, so it does not tell them apart).
+     */
+    public function test_old_frames_reject_multiline_arguments(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        foreach (["\n", "\r\n"] as $newline) {
+            foreach (['ERROR:  "a'.$newline.'second_line_canary', 'line one'.$newline.'secret_canary'] as $argument) {
+                $header = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline;
+                $next = 'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 {main}';
+                foreach (['#1 g()'.$newline.'#2 {main}'.$newline.$newline.$next, $newline.$next] as $tail) {
+                    $trace = $header."#0 /app/x.php(3): f('".$argument.$newline.$newline."more_canary')".$newline.$tail;
+                    $shown = $projection->exception($trace, null);
+                    self::assertIsString($shown);
+                    self::assertStringNotContainsString('canary', $shown);
+                    self::assertSame($header.'#0 /app/x.php(3): f()'.$newline.$newline.$tail, $shown);
+                }
+            }
+        }
+    }
+
+    /**
+     * Rejects: dropping the line after a frame whose arguments close on the same line.
+     * Still passes: an implementation that drops continuation lines only after an unclosed frame.
+     */
+    public function test_old_frames_keep_lines_after_closed_arguments(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        foreach (["\n", "\r\n"] as $newline) {
+            $header = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline;
+            $trace = $header."#0 /example.php(24): save('demo')".$newline.'ordinary line'.$newline.'#1 {main}';
+            self::assertSame($header.'#0 /example.php(24): save()'.$newline.'ordinary line'.$newline.'#1 {main}', $projection->exception($trace, null));
+        }
+    }
+
+    /**
+     * Rejects: driver masking before argument removal, which would mask from the argument to the end
+     * of the trace and hide the later frames.
+     * Still passes: any order that removes the argument and keeps the later frames.
+     */
+    public function test_old_frames_keep_later_frames_after_driver_arguments(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        $trace = "RuntimeException: failed in /example.php:12\nStack trace:\n"
+            ."#0 /app/x.php(3): f('ERROR:  \"tail_canary...', 'Duplicate entry \\'tail_canary')\n#1 g()\n#2 {main}";
+        $shown = $projection->exception($trace, null);
+        self::assertIsString($shown);
+        self::assertStringNotContainsString('tail_canary', $shown);
+        self::assertStringContainsString("\n#1 g()\n#2 {main}", $shown);
+    }
+
+    /**
      * Rejects: read-time argument removal truncating closure names in newly stored traces.
      * Still passes: real closure frames retain their complete stored layout when shown.
      */

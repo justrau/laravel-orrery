@@ -199,28 +199,44 @@ final class ExceptionText
         return self::withoutStoredArguments($result.$transform(substr($text, $cursor)));
     }
 
-    /** Legacy frames are scrubbed one line at a time; multiline arguments remain best effort. */
+    /**
+     * Legacy frames are scrubbed one line at a time. When a frame's arguments
+     * are cut and the line does not end in `)`, the arguments run over more
+     * lines: every following non-empty line is dropped until the next frame
+     * line, a `Next ` header, a `Stack trace:` line or the end of the text.
+     * Empty lines stay, so the blank line before `Next` survives.
+     */
     private static function withoutStoredArguments(string $text): string
     {
         $lines = explode("\n", $text);
         $previous = '';
         $inTrace = false;
-        foreach ($lines as &$line) {
+        $continued = false;
+        $dropped = [];
+        foreach ($lines as $index => &$line) {
             if (str_starts_with($line, 'Next ')) {
                 $inTrace = false;
+                $continued = false;
             }
             if (rtrim($line, "\r") === 'Stack trace:') {
+                $continued = false;
                 $in = strrpos($previous, ' in ');
                 $colon = strrpos($previous, ':');
                 $inTrace = $in !== false && $colon !== false && $colon > $in + 4
                     && ctype_digit(substr($previous, $colon + 1));
             }
             $previous = rtrim($line, "\r");
-            if (! $inTrace || ! str_starts_with($line, '#')) {
+            $digits = str_starts_with($line, '#') ? strspn($line, '0123456789', 1) : 0;
+            $frame = $digits > 0 && substr($line, $digits + 1, 1) === ' ';
+            if ($continued && ! $frame) {
+                if ($previous !== '') {
+                    $dropped[] = $index;
+                }
+
                 continue;
             }
-            $digits = strspn($line, '0123456789', 1);
-            if ($digits === 0 || substr($line, $digits + 1, 1) !== ' ') {
+            $continued = false;
+            if (! $inTrace || ! $frame) {
                 continue;
             }
             $location = $digits + 2;
@@ -255,8 +271,14 @@ final class ExceptionText
                 $arguments = $first === false ? $length : $first;
             }
             if ($arguments < $length) {
+                // The arguments of a multiline value continue on the next lines: fail closed.
+                $continued = ! str_ends_with(rtrim($line, "\r"), ')');
                 $line = substr($line, 0, $arguments).'()'.(str_ends_with($line, "\r") ? "\r" : '');
             }
+        }
+        unset($line);
+        foreach ($dropped as $index) {
+            unset($lines[$index]);
         }
 
         return implode("\n", $lines);

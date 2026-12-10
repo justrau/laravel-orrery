@@ -4,6 +4,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
+## [Unreleased]
+
+### Fixed
+
+- **Arguments over several lines in stored traces.** A trace stored before 0.5.1 can hold a frame argument that runs over several lines. The dashboard removed the argument only on the frame's own line and showed the lines after it. When a frame's arguments do not close on their line, the dashboard now also hides each following line up to the next frame, the next exception or the end of the trace. Empty lines stay, so the exception chain keeps its layout.
+
 ## [0.5.3] - 2026-12-10
 
 ### Fixed
