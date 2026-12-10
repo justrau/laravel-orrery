@@ -652,6 +652,18 @@ final class SqlExceptionTextTest extends TestCase
             '{"e":"ERROR:  \\"tail_canary\\" is a table\\\\nLINE 1: x"}' => '{"e":"ERROR:  \\"[redacted]',
             // The type slot holds at most three words.
             'ERROR:  "tail_canary" is already an attribute of type my secret words here' => 'ERROR:  "[redacted]',
+            // A quote in the type slot opens a whole quoted name; a value's closing quote is not one.
+            'ERROR:  "tail_canary" is already an attribute of type x"' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is already an attribute of type x" is not a number' => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is already an attribute of type x\\""}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is already an attribute of type x\\" is not a number"}' => '{"e":"ERROR:  \\"[redacted]',
+            // A later quote of the same or a deeper depth anywhere before the end of the text or of the
+            // enclosing JSON string can close a value that holds a whole name message and a field line.
+            "ERROR:  \"tail_canary\" is a table\nDETAIL:  y\" is not a number" => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table\\nDETAIL:  y\\" is not a number"}' => '{"e":"ERROR:  \\"[redacted]',
+            "ERROR:  \"orders\" is not a table\nLINE 1: select * from \"orders\"" => 'ERROR:  "[redacted]',
+            "ERROR:  \"tail_canary\" is a table (Connection: \nfoo\" is not a number" => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table (Connection: \\nfoo\\" is not a number"}' => '{"e":"ERROR:  \\"[redacted]',
             // A value that holds a name msgid and its own closing quote.
             'ERROR:  "tail_canary" is a table" is not a number' => 'ERROR:  "[redacted]',
             'ERROR:  \\\\\\"tail_canary\\\\\\" is a table\\\\\\" is not a number' => 'ERROR:  \\\\\\"[redacted]',
@@ -671,7 +683,8 @@ final class SqlExceptionTextTest extends TestCase
             "ERROR:  \"orders\" is not a table\nWHERE:  x",
             "ERROR:  \"orders\" is not a table\nSTATEMENT:  x",
             '{"e":"ERROR:  \\"orders\\" is not a table\\n"}',
-            '{"e":"ERROR:  \\"orders\\" is not a table\\r\\nDETAIL:  x \\"y\\""}',
+            '{"e":"ERROR:  \\"orders\\" is not a table\\r\\nDETAIL:  x y"}',
+            '{"a":"ERROR:  \\"orders\\" is not a table","b":"say \\"hi\\""}',
             'ERROR:  "a" is already an attribute of type public.my_type',
             'ERROR:  "a" is already an attribute of type "My Type"',
             'ERROR:  "public.orders" is a partitioned table',
@@ -814,11 +827,11 @@ final class SqlExceptionTextTest extends TestCase
         foreach ([
             $message,
             'SQLSTATE[42809]: Wrong object type: 7 '.$message.' (Connection: pgsql, SQL: [redacted])',
-            $message."\nLINE 1: select * from \"sample_name\"",
+            $message."\nLINE 1: select * from sample_name",
         ] as $text) {
             self::assertSame($text, DriverValues::redact($text));
         }
-        foreach ([$message, $message."\nLINE 1: select * from \"sample_name\""] as $error) {
+        foreach ([$message, $message."\nLINE 1: select * from sample_name"] as $error) {
             $once = json_encode(['error' => $error], JSON_THROW_ON_ERROR);
             $twice = json_encode(['error' => $once], JSON_THROW_ON_ERROR);
             self::assertSame($once, DriverValues::redact($once));
@@ -933,10 +946,11 @@ final class SqlExceptionTextTest extends TestCase
             "DETAIL:  Key (\n" => false,
             "invalid input syntax for \n" => false,
             "invalid input value for enum \n" => false,
-            // 32 bytes each, so the two-megabyte text does not end in a cut name, which is masked.
-            // Text after a name message on its line masks it.
-            "ERROR:  \"tb\" is a table\nHINT:  ".str_repeat('x', 32)."\n" => false,
-            "ERROR:  \\\\\\\"t\\\\\\\" is a view\nHINT:  ".str_repeat('x', 28)."\n" => false,
+            // 64 bytes each, so the two-megabyte text does not end in a cut name, which is masked.
+            // A name message in its own JSON string stays readable; a later quote of its depth masks it.
+            '{"e":"ERROR:  \\"t\\" is a table"}, '.str_repeat(' ', 30) => false,
+            '{"e":"ERROR:  \\\\\\"t\\\\\\" is a view\\"}, '.str_repeat(' ', 26) => false,
+            "ERROR:  \"tb\" is a table\nHINT:  ".str_repeat('x', 32)."\n" => true,
             'ERROR:  "t" is not a table;     ' => true,
             'Token \\\\\\\\x; ' => false,
             // An even run of backslashes before a quote is no escaped quote: it opens nothing.

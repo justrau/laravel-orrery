@@ -29,7 +29,7 @@ final class DriverValues
         .'| exists but is not a directory'
         .'| has now caught up with upstream server'
         .'| is a (?:composite type|deferrable index|directory|foreign table|function\.|hypothetical-set aggregate\.|partial index|partitioned table|procedure\.|reserved prefix\.|system table|table|view|window function\.)'
-        .'| is already (?:a child of %q%n%q\.|a partition|a view|an attribute of type (?:[a-z0-9_.$]|%q)++(?: (?:[a-z0-9_.$]|%q)++){0,2}+)'
+        .'| is already (?:a child of %q%n%q\.|a partition|a view|an attribute of type (?:%q%n%q|[a-z0-9_.$])++(?: (?:%q%n%q|[a-z0-9_.$])++){0,2}+)'
         .'| is an (?:aggregate function\.?|index|ordered-set aggregate\.|ordinary aggregate function\.)'
         .'| is not a (?:brin index|gin index|composite type|directory or symbolic link|domain|foreign table|hash partitioned table|materialized view|partitioned table|physical replication slot\.|sequence|table(?:,? (?:or )?(?:view|materialized view|composite type|index|sequence|foreign table|toast table))*+|type|typed table|unique index|valid (?:base type for a domain|data directory|encoding name|operator name)|view|known variable|scalar variable)'
         .'| is not an (?:existing enum label|index(?: for table %q%n%q)?)'
@@ -231,13 +231,11 @@ final class DriverValues
             return null;
         }
         $end = $close + 1 + strlen($named[0]);
-        // A later quote of the same depth before the connection suffix's line ends can close a value
-        // that holds a whole name message.
+        // A later quote of the same or a deeper depth, on any later line, can close a value that holds
+        // a whole name message and a field line. The next quote decides: a shallower one ends the
+        // enclosing JSON string, so text after it is outside the message.
         $next = strpos($folded, '"', $end);
-        if ($next !== false
-            && str_starts_with(substr($folded, $end, 14), ' (connection: ')
-            && strcspn($folded, "\r\n", $end, $next - $end) === $next - $end
-            && self::backslashesBefore($folded, $next, $end) >= $slashes) {
+        if ($next !== false && self::backslashesBefore($folded, $next, $end) >= $slashes) {
             return null;
         }
 
