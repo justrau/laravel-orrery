@@ -446,6 +446,8 @@ final class SqlExceptionTextTest extends TestCase
             self::assertStringNotContainsString('tail_canary', $shown, $text);
             self::assertStringContainsString('[redacted]', $shown);
         }
+        self::assertSame('Token \\"[redacted]', DriverValues::redact('Token \\"abc\\" tail_canary'));
+        self::assertSame('invalid input syntax for type uuid: \\"[redacted]', DriverValues::redact('invalid input syntax for type uuid: \\"abc\\" tail_canary'));
     }
 
     /**
