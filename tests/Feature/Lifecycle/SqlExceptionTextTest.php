@@ -595,6 +595,7 @@ final class SqlExceptionTextTest extends TestCase
             'Import failed: ERROR:  \\\\\\"1e400tail_canary' => 'Import failed: ERROR:  \\\\\\"[redacted]',
             '{"error":"ERROR:  \\"1e400tail_canary","note":"see \\"docs\\" is a table"}' => '{"error":"ERROR:  \\"[redacted]',
             "ERROR:  \"1e400tail_canary\nERROR:  \"orders\" is not a table" => 'ERROR:  "[redacted]',
+            "ERROR:  \"1e400tail_canary\n\" is not a table" => 'ERROR:  "[redacted]',
             'ERROR:  "1e400tail_canary" is out of ran' => 'ERROR:  "[redacted]',
             'ERROR:  "x" is out of range' => 'ERROR:  "[redacted]',
             'ERROR:  "tail_canary" is not a number' => 'ERROR:  "[redacted]',
