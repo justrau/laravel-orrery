@@ -60,15 +60,9 @@ final class DriverValues
             }
         }
 
-        if ($start === strlen($text)) {
-            return $text;
-        }
-        // Keep the JSON wrapper after a complete escaped value; a cut value consumes the rest.
-        $close = $start >= 2 && substr($text, $start - 2, 2) === '\\"' ? strrpos($text, '\\"') : false;
-        $suffix = $close !== false && $close >= $start ? substr($text, $close) : '';
-
-        // The suffix has no escaped opener after its leading quote: at most one more scan.
-        return substr($text, 0, $start).'[redacted]'.self::postgres($suffix);
+        // A value runs to the end of the text, escaped or not: an escaped quote inside a value
+        // or a cut value can look like its closer, and a later form can start inside it.
+        return $start === strlen($text) ? $text : substr($text, 0, $start).'[redacted]';
     }
 
     /** A missing delimiter advances past the entire line already examined. */

@@ -4,6 +4,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
+## [Unreleased]
+
+### Fixed
+
+- **Values after a JSON-escaped PostgreSQL value.** When database error text was JSON-encoded once (for example an error message stored inside a JSON string), masking kept the text after the last escaped quote and scanned it again. A value that held an escaped quote (a cut value, or a later `Failing row contains (`, `Key (…)=(` or `CONTEXT: JSON data` value) could then show part of a value. An escaped PostgreSQL value now runs to the end of the text, as an unescaped one already did, so the text after it is hidden too. The dashboard applies the rule when it shows a row, so rows stored by 0.5.0 and 0.5.1 are hidden too; their stored `exception` and `exception_message` columns keep the old text until retention removes them.
+
 ## [0.5.1] - 2026-12-09
 
 ### Fixed
