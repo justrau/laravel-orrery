@@ -402,6 +402,9 @@ final class SqlExceptionTextTest extends TestCase
             'syntax then range then key' => [['invalid input syntax for type uuid: "first_canary"', 'value "range_canary" is out of range for type integer', 'Key (email)=(later_canary@example.test) already exists.']],
             'token then context' => [['Token "first_canary" is invalid.', 'CONTEXT:  JSON data, line 1: [4111111111111111, later_canary']],
             'syntax then token then context' => [['invalid input syntax for type uuid: "first_canary"', 'Token "token_canary" is invalid.', 'CONTEXT:  JSON data, line 1: [4111111111111111, later_canary']],
+            'token then quoted context' => [['Token "first_canary" is invalid.', 'CONTEXT:  JSON data, line 1: {"card": 4111111111111111, "pin": later_canary x...']],
+            'syntax then quoted row' => [['invalid input syntax for type uuid: "first_canary"', 'Failing row contains (1, say "hi", later_canary, null).']],
+            'syntax then quoted key' => [['invalid input syntax for type uuid: "first_canary"', 'Key (note)=(say "hi" later_canary) already exists.']],
         ];
     }
 
@@ -422,6 +425,25 @@ final class SqlExceptionTextTest extends TestCase
             $shown = (string) json_encode($value);
             self::assertStringNotContainsString('canary', $shown);
             self::assertStringNotContainsString('4111111111111111', $shown);
+            self::assertStringContainsString('[redacted]', $shown);
+        }
+    }
+
+    /**
+     * Rejects: taking an escaped quote inside a cut value for its closing quote.
+     * Still passes: a complete escaped value followed by its closing phrase is hidden too.
+     */
+    public function test_cut_escaped_values_reject_quotes_inside_the_value(): void
+    {
+        foreach ([
+            'invalid input syntax for type uuid: \\"abc\\" tail_canary',
+            'invalid input syntax for type uuid: \\"abc\\", tail_canary',
+            'Token \\"abc\\" tail_canary',
+            'malformed array literal: \\"{abc\\" tail_canary',
+            'SQLSTATE[22003]: value \\"12\\" tail_canary',
+        ] as $text) {
+            $shown = DriverValues::redact($text);
+            self::assertStringNotContainsString('tail_canary', $shown, $text);
             self::assertStringContainsString('[redacted]', $shown);
         }
     }
