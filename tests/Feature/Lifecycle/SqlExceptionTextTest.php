@@ -118,6 +118,10 @@ final class SqlExceptionTextTest extends TestCase
             'date only' => ['date out of range: "', '"'],
             'timestamp' => ['Timestamp out of range: "', '".'],
             'time zone' => ['time zone displacement out of range: "', '"'],
+            'invalid character string' => ["Invalid utf8mb4 character string: '", "'"],
+            'convert string' => ["Cannot convert string '", "' from binary to utf8mb4"],
+            'illegal value' => ["Illegal double '", "' value found during parsing"],
+            'foreign record' => ["Foreign key constraint for table 'parent', record '", "' would lead to a duplicate entry in table 'child', key 'child_unique'"],
         ];
     }
 
@@ -252,6 +256,8 @@ final class SqlExceptionTextTest extends TestCase
             'invalid input value for enum mood: "' => 'invalid input value for enum ',
             'value "' => 'value "a" ',
             'ERROR:  "' => '" is out of range for type ',
+            "Illegal double '" => 'Illegal double ',
+            "Foreign key constraint for table 'parent', record '" => "Foreign key constraint for table '",
             default => $prefix,
         };
         $repeated = substr(str_repeat($incomplete, (int) ceil(1_048_576 / strlen($incomplete))), 0, 1_048_576);
@@ -539,9 +545,365 @@ final class SqlExceptionTextTest extends TestCase
         // A quote inside a labelled value is not its opener.
         self::assertSame('value "[redacted]', DriverValues::redact('value "99999999999"tail_canary" is out of range for type integer'));
         self::assertSame('value \\"[redacted]', DriverValues::redact('value \\"99999999999\\"tail_canary\\" is out of range for type integer'));
-        foreach (['Expected ":" here, "x" is fine', 'ERROR:  "x" is out of range', 'malformed literal: "x"'] as $kept) {
+        foreach (['Expected ":" here, "x" is fine', 'malformed literal: "x"'] as $kept) {
             self::assertSame($kept, DriverValues::redact($kept));
         }
+    }
+
+    /**
+     * Rejects: MySQL character set, conversion, parsing and foreign-key record values left visible.
+     * Still passes: each diagnostic prefix, and MySQL messages that quote only names, stay readable.
+     */
+    public function test_more_mysql_forms_reject_values_to_the_end(): void
+    {
+        foreach ([
+            "Invalid utf8mb4 character string: 'tail_canary'" => "Invalid utf8mb4 character string: '[redacted]",
+            "SQLSTATE[HY000]: General error: 1300 Invalid utf8mb3 character string: 'tail_canary' (Connection: mysql)" => "SQLSTATE[HY000]: General error: 1300 Invalid utf8mb3 character string: '[redacted]",
+            "Invalid utf8 character string: 'tail_canary" => "Invalid utf8 character string: '[redacted]",
+            "Invalid latin1 character string: \\'tail_canary\\'" => "Invalid latin1 character string: \\'[redacted]",
+            "Cannot convert string 'tail_canary' from binary to utf8mb4" => "Cannot convert string '[redacted]",
+            "Cannot convert string \\'tail_canary\\' from binary to utf8mb4" => "Cannot convert string \\'[redacted]",
+            "Illegal double '1e400tail_canary' value found during parsing" => "Illegal double '[redacted]",
+            "Foreign key constraint for table 'parent', record 'tail_canary' would lead to a duplicate entry in table 'child', key 'child_unique'" => "Foreign key constraint for table 'parent', record '[redacted]",
+            "Foreign key constraint for table 'parent', record 'tail_canary' would lead to a duplicate entry in a child table" => "Foreign key constraint for table 'parent', record '[redacted]",
+            "Foreign key constraint for table \\'parent\\', record \\'tail_canary\\' would lead to a duplicate entry in a child table" => "Foreign key constraint for table \\'parent\\', record \\'[redacted]",
+            "Incorrect DATETIME value: 'tail_canary' for function str_to_date" => "Incorrect DATETIME value: '[redacted]",
+        ] as $text => $expected) {
+            self::assertSame($expected, DriverValues::redact($text));
+        }
+        foreach ([
+            "Unknown character set: 'utf8mb5'",
+            'Cannot add or update a child row: a foreign key constraint fails',
+            "Illegal mix of collations (utf8mb4_bin,IMPLICIT) and (latin1_swedish_ci,IMPLICIT) for operation '='",
+            "Foreign key constraint for table 'parent' failed",
+        ] as $kept) {
+            self::assertSame($kept, DriverValues::redact($kept));
+        }
+    }
+
+    /**
+     * Rejects: a cut value after PostgreSQL's bare severity prefix kept because no range marker precedes it,
+     * a cut or mismatched closing quote, value msgids ("is not a number", digits, "is out of range"),
+     * application texts that share a name msgid's first words, and a value that holds a whole name msgid.
+     * Still passes: severity lines that quote a relation, type, index or setting name stay readable,
+     * in plain, once-escaped and twice-escaped quote forms.
+     */
+    public function test_severity_quotes_reject_cut_values_without_a_marker(): void
+    {
+        foreach ([
+            'Import failed: ERROR:  "1e400tail_canary' => 'Import failed: ERROR:  "[redacted]',
+            'Import failed: ERROR:  \\"1e400tail_canary' => 'Import failed: ERROR:  \\"[redacted]',
+            'Import failed: ERROR:  \\\\\\"1e400tail_canary' => 'Import failed: ERROR:  \\\\\\"[redacted]',
+            '{"error":"ERROR:  \\"1e400tail_canary","note":"see \\"docs\\" is a table"}' => '{"error":"ERROR:  \\"[redacted]',
+            "ERROR:  \"1e400tail_canary\nERROR:  \"orders\" is not a table" => 'ERROR:  "[redacted]',
+            "ERROR:  \"1e400tail_canary\n\" is not a table" => 'ERROR:  "[redacted]',
+            'ERROR:  "1e400tail_canary" is out of ran' => 'ERROR:  "[redacted]',
+            'ERROR:  "x" is out of range' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is not a number' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is not a valid hexadecimal digit' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is not a valid binary digit' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary"' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" (job 7)' => 'ERROR:  "[redacted]',
+            'ERROR:  \\"tail_canary" is a table' => 'ERROR:  \\"[redacted]',
+            'ERROR:  \\"tail_canary\\\\\\" is a table' => 'ERROR:  \\"[redacted]',
+            "ERROR:  \"orders\" is not a table\nERROR:  \"1e400tail_canary" => 'ERROR:  "[redacted]',
+            'ERROR:  "orders" is not a table; ERROR:  "1e400tail_canary' => 'ERROR:  "[redacted]',
+            // Escaped text: an escaped character inside the value (a newline or carriage return) is a value.
+            '{"e":"ERROR:  \\"1e400tail_canary\\n\\" is not a table"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"1e400tail_canary\\r\\" is a table"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"1e400tail_canary\\n\\": truncated 4 to 2 pages"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"a":"ERROR:  \\"1e400tail_canary","b":"\\" is a table"}' => '{"a":"ERROR:  \\"[redacted]',
+            // Application RAISE texts and PostgreSQL value msgids that begin like a name msgid.
+            'ERROR:  "tail_canary" is already taken' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary": invalid token' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is not a valid email' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" has expired' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" was already used' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" must not be empty' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" cannot be deleted' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is an invalid value' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" exists already' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is not supported' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a duplicate' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a tablespace' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is too long (maximum 63 characters).' => 'ERROR:  "[redacted]',
+            'ERROR:  """ is not a valid binary digit' => 'ERROR:  "[redacted]',
+            "SQLSTATE[P0001]: Raise exception: 7 ERROR:  \"tail_canary\" is already taken\nCONTEXT:  PL/pgSQL function f() line 3 at RAISE" => 'SQLSTATE[P0001]: Raise exception: 7 ERROR:  "[redacted]',
+            // Text after a whole name msgid: only an end of line or text, a period, Laravel's connection
+            // suffix or the end of the enclosing JSON string may follow.
+            'ERROR:  "tail_canary" is a table owned by bob' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table, see "x"' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table; tail_canary' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table: tail_canary' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table - tail_canary' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table. tail_canary' => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table owned by bob"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table, see \\"x\\""}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table; tail_canary"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table\\n tail_canary"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"tail_canary\\\\\\" is a table - tail_canary\\"}"}' => '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"[redacted]',
+            '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"tail_canary\\\\\\" is a table"}' => '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"[redacted]',
+            'ERROR:  "tail_canary" is a table (Connection: x" is not a number' => 'ERROR:  "[redacted]',
+            // After a line break only a PostgreSQL field line or the end may follow, at the JSON depth too.
+            "ERROR:  \"tail_canary\" is a table\nfoo\" is not a number" => 'ERROR:  "[redacted]',
+            "ERROR:  \"tail_canary\" is a table\r\nfoo" => 'ERROR:  "[redacted]',
+            "ERROR:  \"tail_canary\" is a table\nDETAILS: x" => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table\\nfoo\\" is not a number"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table\\\\nLINE 1: x"}' => '{"e":"ERROR:  \\"[redacted]',
+            // The type slot holds at most three words.
+            'ERROR:  "tail_canary" is already an attribute of type my secret words here' => 'ERROR:  "[redacted]',
+            // A quote in the type slot opens a whole quoted name; a value's closing quote is not one.
+            'ERROR:  "tail_canary" is already an attribute of type x"' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is already an attribute of type x" is not a number' => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is already an attribute of type x\\""}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is already an attribute of type x\\" is not a number"}' => '{"e":"ERROR:  \\"[redacted]',
+            // A later quote of the same or a deeper depth anywhere before the end of the text or of the
+            // enclosing JSON string can close a value that holds a whole name message and a field line.
+            "ERROR:  \"tail_canary\" is a table\nDETAIL:  y\" is not a number" => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table\\nDETAIL:  y\\" is not a number"}' => '{"e":"ERROR:  \\"[redacted]',
+            "ERROR:  \"orders\" is not a table\nLINE 1: select * from \"orders\"" => 'ERROR:  "[redacted]',
+            "ERROR:  \"tail_canary\" is a table (Connection: \nfoo\" is not a number" => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table (Connection: \\nfoo\\" is not a number"}' => '{"e":"ERROR:  \\"[redacted]',
+            // A value that holds a name msgid and its own closing quote.
+            'ERROR:  "tail_canary" is a table" is not a number' => 'ERROR:  "[redacted]',
+            'ERROR:  \\\\\\"tail_canary\\\\\\" is a table\\\\\\" is not a number' => 'ERROR:  \\\\\\"[redacted]',
+            'ERROR:  "tail_canary" is already an attribute of type x y" is not a number' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is not an index for table "x" y" is not a number' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary": removed 1 row versions in 2 pages" is not a number' => 'ERROR:  "[redacted]',
+        ] as $text => $expected) {
+            self::assertSame($expected, DriverValues::redact($text), $text);
+        }
+        foreach ([
+            'ERROR:  "orders" is not a table',
+            "ERROR:  \"orders\" is not a table\n",
+            "ERROR:  \"orders\" is not a table\nDETAIL:  x",
+            "ERROR:  \"orders\" is not a table\r\nHINT:  x",
+            "ERROR:  \"orders\" is not a table\nCONTEXT:  x",
+            "ERROR:  \"orders\" is not a table\nQUERY:  x",
+            "ERROR:  \"orders\" is not a table\nWHERE:  x",
+            "ERROR:  \"orders\" is not a table\nSTATEMENT:  x",
+            '{"e":"ERROR:  \\"orders\\" is not a table\\n"}',
+            '{"e":"ERROR:  \\"orders\\" is not a table\\r\\nDETAIL:  x y"}',
+            '{"a":"ERROR:  \\"orders\\" is not a table","b":"say \\"hi\\""}',
+            'ERROR:  "a" is already an attribute of type public.my_type',
+            'ERROR:  "a" is already an attribute of type "My Type"',
+            'ERROR:  "public.orders" is a partitioned table',
+            'ERROR:  "orders_pkey" is not an index',
+            'ERROR:  "orders" is already a partition',
+            'ERROR:  "orders" is not partitioned',
+            'ERROR:  "orders" is of the wrong type',
+            'ERROR:  "money" is not a valid base type for a domain',
+            'ERROR:  "late" is not an existing enum label',
+            'ERROR:  "x" is now a reserved prefix.',
+            'ERROR:  "path" cannot be empty.',
+            'ERROR:  "tags" array must not contain null values',
+            'ERROR:  "pg_wal" exists but is not a directory',
+            'ERROR:  "a" must be at least twice "b"',
+            'ERROR:  "a" was renamed to "b".',
+            'ERROR:  "a" versus "b"',
+            'ERROR:  "simple" parser failed.',
+            'ERROR:  "x" setting "y" not supported by this build',
+            'ERROR:  "standby" has now caught up with upstream server',
+            'ERROR:  "orders": truncated 4 to 2 pages',
+            'ERROR:  \\"orders\\" is not a table',
+            'ERROR:  \\\\\\"orders\\\\\\" is a view',
+        ] as $kept) {
+            self::assertSame($kept, DriverValues::redact($kept));
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function postgresNameMessages(): array
+    {
+        // Every PostgreSQL 18 msgid (postgres and plpgsql catalogs) that begins with a quoted name.
+        $messages = [
+            '"%s" array must not contain null values',
+            '"%s" cannot be empty.',
+            '"%s" cannot be higher than "%s"',
+            '"%s" exists but is not a directory',
+            '"%s" has now caught up with upstream server',
+            '"%s" is a composite type',
+            '"%s" is a deferrable index',
+            '"%s" is a directory',
+            '"%s" is a foreign table',
+            '"%s" is a function.',
+            '"%s" is a hypothetical-set aggregate.',
+            '"%s" is a partial index',
+            '"%s" is a partitioned table',
+            '"%s" is a procedure.',
+            '"%s" is a reserved prefix.',
+            '"%s" is a system table',
+            '"%s" is a table',
+            '"%s" is a view',
+            '"%s" is a window function.',
+            '"%s" is already a child of "%s".',
+            '"%s" is already a partition',
+            '"%s" is already a view',
+            '"%s" is already an attribute of type %s',
+            '"%s" is an aggregate function',
+            '"%s" is an aggregate function.',
+            '"%s" is an index',
+            '"%s" is an ordered-set aggregate.',
+            '"%s" is an ordinary aggregate function.',
+            '"%s" is not a BRIN index',
+            '"%s" is not a GIN index',
+            '"%s" is not a composite type',
+            '"%s" is not a directory or symbolic link',
+            '"%s" is not a domain',
+            '"%s" is not a foreign table',
+            '"%s" is not a hash partitioned table',
+            '"%s" is not a materialized view',
+            '"%s" is not a partitioned table',
+            '"%s" is not a physical replication slot.',
+            '"%s" is not a sequence',
+            '"%s" is not a table',
+            '"%s" is not a table or foreign table',
+            '"%s" is not a table or materialized view',
+            '"%s" is not a table or view',
+            '"%s" is not a table, composite type, or foreign table',
+            '"%s" is not a table, materialized view, composite type, or foreign table',
+            '"%s" is not a table, materialized view, index, or foreign table',
+            '"%s" is not a table, materialized view, or foreign table',
+            '"%s" is not a table, materialized view, or index',
+            '"%s" is not a table, view, materialized view, composite type, index, or foreign table',
+            '"%s" is not a table, view, materialized view, composite type, or foreign table',
+            '"%s" is not a table, view, materialized view, index, or TOAST table',
+            '"%s" is not a table, view, materialized view, or index',
+            '"%s" is not a table, view, materialized view, sequence, or foreign table',
+            '"%s" is not a table, view, or foreign table',
+            '"%s" is not a table, view, sequence, or foreign table',
+            '"%s" is not a type',
+            '"%s" is not a typed table',
+            '"%s" is not a unique index',
+            '"%s" is not a valid base type for a domain',
+            '"%s" is not a valid data directory',
+            '"%s" is not a valid encoding name',
+            '"%s" is not a valid operator name',
+            '"%s" is not a view',
+            '"%s" is not an existing enum label',
+            '"%s" is not an index',
+            '"%s" is not an index for table "%s"',
+            '"%s" is not partitioned',
+            '"%s" is not supported for WAL because %s is too small.',
+            '"%s" is not supported for data because %s is too small.',
+            '"%s" is not supported on this platform.',
+            '"%s" is now a reserved prefix.',
+            '"%s" is of the wrong type',
+            '"%s" must be 0 or between %d kB and %d kB.',
+            '"%s" must be a multiple of %d.',
+            '"%s" must be at least twice "%s"',
+            '"%s" parser failed.',
+            '"%s" setting "%s" not supported by this build',
+            '"%s" versus "%s"',
+            '"%s" was renamed to "%s".',
+            '"%s": found %.0f removable, %.0f nonremovable row versions in %u out of %u pages',
+            '"%s": found %.0f removable, %.0f nonremovable row versions in %u pages',
+            '"%s": removed %.0f row versions in %u pages',
+            '"%s": removed %d row versions in %d pages',
+            '"%s": scanned %d of %u pages, containing %.0f live rows and %.0f dead rows; %d rows in sample, %.0f estimated total rows',
+            '"%s": stopping truncate due to conflicting lock request',
+            '"%s": suspending truncate due to conflicting lock request',
+            '"%s": truncated %u to %u pages',
+            '"%s.%s" is a foreign table.',
+            '"%s.%s" is a partitioned table.',
+            '"%s.%s" is not a table.',
+            '"%s.%s": found %.0f removable, %.0f nonremovable row versions in %u pages',
+            '"%s" is not a known variable',
+            '"%s" is not a scalar variable',
+        ];
+
+        return array_combine($messages, array_map(fn (string $message): array => [$message], $messages));
+    }
+
+    /**
+     * Rejects: an allowlist that masks a PostgreSQL name msgid, plain, after Laravel's connection suffix,
+     * before a LINE detail, or JSON-escaped once or twice.
+     * Still passes: an allowlist that also keeps text which is no PostgreSQL msgid (the test above pins that).
+     */
+    #[DataProvider('postgresNameMessages')]
+    public function test_name_messages_stay_readable(string $msgid): void
+    {
+        $message = 'ERROR:  '.preg_replace(['/%s/', '/%(?:d|u|\.0f)/'], ['sample_name', '12'], $msgid);
+        foreach ([
+            $message,
+            'SQLSTATE[42809]: Wrong object type: 7 '.$message.' (Connection: pgsql, SQL: [redacted])',
+            $message."\nLINE 1: select * from sample_name",
+        ] as $text) {
+            self::assertSame($text, DriverValues::redact($text));
+        }
+        foreach ([$message, $message."\nLINE 1: select * from sample_name"] as $error) {
+            $once = json_encode(['error' => $error], JSON_THROW_ON_ERROR);
+            $twice = json_encode(['error' => $once], JSON_THROW_ON_ERROR);
+            self::assertSame($once, DriverValues::redact($once));
+            self::assertSame($twice, DriverValues::redact($twice));
+        }
+    }
+
+    /**
+     * Rejects: a name message kept at an escape depth that JSON encoding does not produce, which would
+     * compile one more pattern per depth for the life of the worker.
+     * Still passes: an implementation that compiles a pattern per depth but caps them some other way.
+     */
+    public function test_name_messages_reject_unusual_escape_depths(): void
+    {
+        foreach (range(1, 41, 2) as $depth) {
+            $quote = str_repeat('\\', $depth).'"';
+            $text = 'ERROR:  '.$quote.'orders'.$quote.' is not a table';
+            $expected = in_array($depth, [1, 3, 7, 15], true) ? $text : 'ERROR:  '.$quote.'[redacted]';
+            self::assertSame($expected, DriverValues::redact($text), (string) $depth);
+        }
+    }
+
+    /**
+     * Rejects: PostgreSQL values whose quotes carry an odd run of backslashes (text JSON-encoded twice), cut or closed.
+     * Still passes: once-escaped forms keep their exact output, and the diagnostic prefix stays readable.
+     */
+    public function test_twice_escaped_quotes_reject_values(): void
+    {
+        foreach ([
+            'Token "tail_canary" is invalid.',
+            'invalid input syntax for type uuid: "tail_canary"',
+            'Key (email)=(tail_canary@example.test) already exists.',
+            'Failing row contains (tail_canary, null).',
+            'SQLSTATE[22003]: value "tail_canary" is out of range for type integer',
+            'ERROR:  "1e400tail_canary" is out of range for type real',
+            'invalid input value for enum mood: "tail_canary"',
+            'malformed array literal: "{tail_canary"',
+        ] as $error) {
+            $once = json_encode(['error' => $error], JSON_THROW_ON_ERROR);
+            $twice = json_encode(['error' => $once], JSON_THROW_ON_ERROR);
+            foreach ([$once, $twice, substr($once, 0, strpos($once, 'tail_canary') + 6), substr($twice, 0, strpos($twice, 'tail_canary') + 6)] as $text) {
+                $shown = DriverValues::redact($text);
+                self::assertStringNotContainsString('tail', $shown, $text);
+                self::assertStringContainsString('[redacted]', $shown);
+            }
+        }
+        foreach ([
+            'Token \\"tail_canary\\" is invalid.' => 'Token \\"[redacted]',
+            'Token \\\\\\"tail_canary\\\\\\" is invalid.' => 'Token \\\\\\"[redacted]',
+            'Token \\\\\\"abc\\\\\\" tail_canary' => 'Token \\\\\\"[redacted]',
+            'invalid input syntax for type uuid: \\"tail_canary\\"' => 'invalid input syntax for type uuid: \\"[redacted]',
+            'invalid input syntax for type uuid: \\\\\\"tail_canary\\\\\\"' => 'invalid input syntax for type uuid: \\\\\\"[redacted]',
+            'invalid input syntax for type uuid: \\\\\\"abc\\\\\\", tail_canary' => 'invalid input syntax for type uuid: \\\\\\"[redacted]',
+            'DETAIL:  Key (email)=(tail_canary) already exists.' => 'DETAIL:  Key (email)=([redacted]',
+            'Failing row contains (\\\\\\"tail_canary\\\\\\", null).' => 'Failing row contains ([redacted]',
+            'value \\\\\\"99\\\\\\"tail_canary\\\\\\" is out of range for type integer' => 'value \\\\\\"[redacted]',
+            'SQLSTATE[22003]: value \\\\\\"12\\\\\\" tail_canary' => 'SQLSTATE[22003]: value \\\\\\"[redacted]',
+            // A range closer's opener has the closer's escape depth; a quote of another depth is inside the value.
+            '\\"tail_canary"1e400\\" is out of range for type real' => '\\"[redacted]',
+            'value \\"tail_canary value "1\\" is out of range for type integer' => 'value \\"[redacted]',
+            '{"a":"\\"tail_canary","b":"1e400\\" is out of range for type real"}' => '{"a":"\\"[redacted]',
+            // Without an opener of the closer's depth, the earliest quote of any depth opens the value.
+            '"tail_canary\\\\\\"1e400\\" is out of range for type real' => '"[redacted]',
+            // Range closers of two depths nested: the outer closer's opener wins.
+            '\\"tail_canary{"e":"1e400" is out of range for type real\\" is out of range for type real' => '\\"[redacted]',
+            // An earlier label of another depth still opens the value.
+            'value "tail_canary\\\\\\"\\"1e400\\" is out of range for type real' => 'value "[redacted]',
+        ] as $text => $expected) {
+            self::assertSame($expected, DriverValues::redact($text), $text);
+        }
+        $row = $this->record(new RuntimeException(json_encode(['error' => json_encode(['error' => 'Token "tail_canary" is invalid.'], JSON_THROW_ON_ERROR)], JSON_THROW_ON_ERROR)));
+        self::assertStringNotContainsString('tail_canary', (string) json_encode($row));
     }
 
     /**
@@ -584,6 +946,17 @@ final class SqlExceptionTextTest extends TestCase
             "DETAIL:  Key (\n" => false,
             "invalid input syntax for \n" => false,
             "invalid input value for enum \n" => false,
+            // 64 bytes each, so the two-megabyte text does not end in a cut name, which is masked.
+            // A name message in its own JSON string stays readable; a later quote of its depth masks it.
+            '{"e":"ERROR:  \\"t\\" is a table"}, '.str_repeat(' ', 30) => false,
+            '{"e":"ERROR:  \\\\\\"t\\\\\\" is a view\\"}, '.str_repeat(' ', 26) => false,
+            "ERROR:  \"tb\" is a table\nHINT:  ".str_repeat('x', 32)."\n" => true,
+            'ERROR:  "t" is not a table;     ' => true,
+            'Token \\\\\\\\x; ' => false,
+            // An even run of backslashes before a quote is no escaped quote: it opens nothing.
+            'Token \\\\"x; ' => false,
+            'invalid input syntax for type t: \\\\\\\\x; ' => false,
+            'x\\\\\\" is out of range for type real; value \\\\\\"y ' => true,
         ];
         // Two megabytes: a scan that is quadratic without the JIT takes about 0.7 s for one.
         $texts = array_map(fn (string $unit): string => substr(str_repeat($unit, (int) ceil(2_097_152 / strlen($unit))), 0, 2_097_152), array_keys($units));

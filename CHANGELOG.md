@@ -4,6 +4,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 **Nothing is stable in 0.x.** The configuration keys, the commands and their options, the events, the `Orrery::` static API and the HTTP API under `/orrery/api` can change in any 0.x release. Each entry below names every such change. A stability promise waits for 1.0.
 
+## [Unreleased]
+
+### Fixed
+
+- **More MySQL value forms, cut PostgreSQL float values and text escaped twice.** Masking now also hides the value in MySQL's `Invalid utf8mb4 character string: '…'` (any character set), `Cannot convert string '…' from … to …`, `Illegal double '…' value found during parsing` and the foreign-key `record '…' would lead to a duplicate entry` errors; each such value is hidden to the end of the text. A PostgreSQL value that follows the bare `ERROR:  "` prefix is now hidden also when the message was cut before `" is out of range` and no range code comes before it. The quoted text after that prefix is now hidden to the end of the text in every other message too: complete `ERROR:  "…" is not a number`, the `is not a valid binary digit` and `hexadecimal digit` messages, and any other `ERROR:  "…"` text that is not a PostgreSQL message about a name, such as an application's `RAISE` text. Only PostgreSQL's own messages that quote a name, such as `ERROR:  "orders" is not a table`, stay readable, and only when nothing else follows on their line (only the end of the text, Laravel's `(Connection: …)` suffix, or a line break before a PostgreSQL field line such as `DETAIL:` may follow) and no later text quotes at the same depth. For example, a `LINE 1:` line that quotes an identifier masks the message before it. PostgreSQL values whose quotes were JSON-escaped twice or more (`\\\"…`), for example an error message stored in a JSON string that was encoded again, are now hidden as the once-escaped forms already were. As before, the dashboard applies the rules when it shows a row, and stored `exception` and `exception_message` columns keep their old text until retention removes them.
+
 ## [0.5.2] - 2026-12-10
 
 ### Fixed
