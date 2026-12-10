@@ -10,8 +10,30 @@ final class DriverValues
     /** A double quote after no backslash or an odd run of them: plain, or JSON-escaped once, twice or more. */
     private const QUOTE = '(?:(?:\\\\\\\\)*+\\\\)?"';
 
-    /** The text after the closing quote of a PostgreSQL message that quotes a name, never a value. */
-    private const NAMED = '/\G(?: is (?:a |an |already |now |of |not (?:an |partitioned|supported|a (?!n|valid (?:bi|h))))| (?:cannot|array|exists|has|must|parser|setting|versus|was) |: )/';
+    /**
+     * The rest of each PostgreSQL 18 message (postgres and plpgsql catalogs) that begins with a quoted
+     * name, never a value, in folded case. %q is the quote of the first name; %n is a further name.
+     */
+    private const NAMED = '/\G(?:'
+        .' array must not contain null values'
+        .'| cannot be (?:empty\.|higher than %q%n%q)'
+        .'| exists but is not a directory'
+        .'| has now caught up with upstream server'
+        .'| is a (?:composite type|deferrable index|directory|foreign table|function\.|hypothetical-set aggregate\.|partial index|partitioned table|procedure\.|reserved prefix\.|system table|table|view|window function\.)'
+        .'| is already (?:a child of %q%n%q\.|a partition|a view|an attribute of type [a-z0-9_]++(?:[ .][a-z0-9_]++)*+)'
+        .'| is an (?:aggregate function\.?|index|ordered-set aggregate\.|ordinary aggregate function\.)'
+        .'| is not a (?:brin index|gin index|composite type|directory or symbolic link|domain|foreign table|hash partitioned table|materialized view|partitioned table|physical replication slot\.|sequence|table(?:,? (?:or )?(?:view|materialized view|composite type|index|sequence|foreign table|toast table))*+|type|typed table|unique index|valid (?:base type for a domain|data directory|encoding name|operator name)|view|known variable|scalar variable)'
+        .'| is not an (?:existing enum label|index(?: for table %q%n%q)?)'
+        .'| is not (?:partitioned|supported (?:for (?:wal|data) because [a-z0-9_]++ is too small\.|on this platform\.))'
+        .'| is now a reserved prefix\.'
+        .'| is of the wrong type'
+        .'| must be (?:0 or between [0-9]++ kb and [0-9]++ kb\.|a multiple of [0-9]++\.|at least twice %q%n%q)'
+        .'| parser failed\.'
+        .'| setting %q%n%q not supported by this build'
+        .'| versus %q%n%q'
+        .'| was renamed to %q%n%q\.'
+        .'|: (?:found [0-9]++ removable, [0-9]++ nonremovable row versions in [0-9]++ (?:out of [0-9]++ )?pages|removed [0-9]++ row versions in [0-9]++ pages|scanned [0-9]++ of [0-9]++ pages, containing [0-9]++ live rows and [0-9]++ dead rows; [0-9]++ rows in sample, [0-9]++ estimated total rows|(?:stopping|suspending) truncate due to conflicting lock request|truncated [0-9]++ to [0-9]++ pages)'
+        .')(?![a-z0-9_])/';
 
     public static function redact(string $text): string
     {
@@ -73,10 +95,8 @@ final class DriverValues
         $closer = '" is out of range for type ';
         while (($close = strpos($folded, $closer, $offset)) !== false) {
             $span = substr($folded, $offset, $close - $offset);
-            // A float value has no "value " label: its own quote opens it.
-            $open = strrpos($span, '"');
-            if ($open !== false) {
-                $start = min($start, $offset + (self::labelEnd($span) ?? $open + 1));
+            if (str_contains($span, '"')) {
+                $start = min($start, $offset + self::rangeOpener($span));
                 break;
             }
             $offset = $close + strlen($closer);
@@ -88,23 +108,17 @@ final class DriverValues
             $start = min($start, $match[0][1] + strlen($match[0][0]));
         }
 
-        // PostgreSQL's severity prefix opens a value (a cut float, "is not a number"), unless the
-        // same quote closes it on its line and a message that quotes a name follows.
+        // PostgreSQL's severity prefix opens a value (a cut float, "is not a number", a RAISE text),
+        // unless a whole PostgreSQL message that quotes a name follows it.
         $offset = 0;
         while (preg_match('/error:  '.self::QUOTE.'/', $folded, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
             $value = $match[0][1] + strlen($match[0][0]);
-            $slashes = strlen($match[0][0]) - 9;
-            $close = strpos($folded, '"', $value);
-            if ($close === false
-                || $close - $slashes < $value
-                || strcspn($folded, "\r\n", $value, $close - $value) < $close - $value
-                || strspn($folded, '\\', $close - $slashes, $slashes) !== $slashes
-                || ($close - $slashes > $value && $folded[$close - $slashes - 1] === '\\')
-                || preg_match(self::NAMED, $folded, $named, 0, $close + 1) !== 1) {
+            $end = self::nameMessageEnd($folded, $value, substr($match[0][0], 8));
+            if ($end === null) {
                 $start = min($start, $value);
                 break;
             }
-            $offset = $close + 1;
+            $offset = $end;
         }
 
         // A value runs to the end of the text, escaped or not: an escaped quote inside a value
@@ -112,25 +126,80 @@ final class DriverValues
         return $start;
     }
 
-    /** The offset after the quote of the last "value " label in a span, or null without one. */
-    private static function labelEnd(string $span): ?int
+    /**
+     * Where a range value opens in the span before its closing quote: after the last "value " label,
+     * else after the last quote, with the closer's escape depth (a quote of another depth is inside the
+     * value; without one of that depth, the earliest quote of any depth opens it). The last label of
+     * another depth opens it when that is earlier, so a mixed text never shows more than one depth did.
+     */
+    private static function rangeOpener(string $span): int
     {
         $length = strlen($span);
-        $at = $length;
+        $depth = self::backslashesBefore($span, $length, 0);
+        $same = null;
+        $labels = [];
+        $at = $length - $depth;
         // Each step searches only before the previous quote, so the walk reads the span once.
         while ($at > 0 && ($quote = strrpos($span, '"', $at - $length - 1)) !== false) {
-            $slashes = 0;
-            while ($quote > $slashes && $span[$quote - $slashes - 1] === '\\') {
-                $slashes++;
-            }
+            $slashes = self::backslashesBefore($span, $quote, 0);
             $label = $quote - $slashes - 6;
-            if (($slashes === 0 || $slashes % 2 === 1) && $label >= 0 && substr_compare($span, 'value ', $label, 6) === 0) {
-                return $quote + 1;
+            if ($label >= 0 && ! isset($labels[$slashes]) && substr_compare($span, 'value ', $label, 6) === 0) {
+                $labels[$slashes] = $quote + 1;
             }
-            $at = $quote;
+            if ($slashes === $depth) {
+                $same ??= $quote + 1;
+            }
+            $at = $quote - $slashes;
+        }
+        $open = $labels[$depth] ?? $same ?? (int) strpos($span, '"') + 1;
+
+        return $labels === [] ? $open : min($open, ...array_values($labels));
+    }
+
+    /**
+     * The offset after a whole PostgreSQL message that quotes a name opened by $quote at $value,
+     * or null when the quoted text can be a value.
+     */
+    private static function nameMessageEnd(string $folded, int $value, string $quote): ?int
+    {
+        $slashes = strlen($quote) - 1;
+        $close = strpos($folded, '"', $value);
+        if ($close === false) {
+            return null;
+        }
+        $length = $close - $slashes - $value;
+        // A name on one line, without a backslash: an escaped character (a newline written as \n
+        // in JSON) or a closing quote of another depth makes the quoted text a value.
+        if ($length < 0
+            || strcspn($folded, "\r\n\\", $value, $length) < $length
+            || strspn($folded, '\\', $value + $length, $slashes) !== $slashes) {
+            return null;
+        }
+        $pattern = strtr(self::NAMED, ['%q' => preg_quote($quote, '/'), '%n' => '[^"\\\\\r\n]*+']);
+        if (preg_match($pattern, $folded, $named, 0, $close + 1) !== 1) {
+            return null;
+        }
+        $end = $close + 1 + strlen($named[0]);
+        // A later quote of the same depth on the line can close a value that holds a whole name message.
+        $next = strpos($folded, '"', $end);
+        if ($next !== false
+            && strcspn($folded, "\r\n", $end, $next - $end) === $next - $end
+            && self::backslashesBefore($folded, $next, $end) >= $slashes) {
+            return null;
         }
 
-        return null;
+        return $end;
+    }
+
+    /** The length of the run of backslashes that ends before $at, reading back no further than $floor. */
+    private static function backslashesBefore(string $text, int $at, int $floor): int
+    {
+        $count = 0;
+        while ($at - $count > $floor && $text[$at - $count - 1] === '\\') {
+            $count++;
+        }
+
+        return $count;
     }
 
     /** A missing delimiter advances past the entire line already examined. */
