@@ -433,6 +433,8 @@ final class SqlExceptionTextTest extends TestCase
             'held line without a location' => ["#0 /app/x.php(3): f()\n#1 {main}\nheld_canary\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'embedded trace after a cut argument' => ["#0 /app/x.php(3): f('a\n#1 {main}\nleak_canary\nx in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'main with text after it' => ["#0 /app/x.php(3): f()\n#1 {main} in leak canary /a.php:1\nStack trace:\n#0 {main}\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'Next dropped after a forged main' => ["#0 /app/x.php(3): f(x)\n#1 {main}\nNext X: secret_canary\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'frame dropped after a forged main' => ["#0 /app/x.php(3): f(x)\n#1 {main}\n#2 /a.php(1): g('secret_canary')\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'Next without a space' => ["#0 {main}\n\nNextsecret_canary\nNext\nmore_canary", "#0 {main}\n"],
             'cut trace' => ["#0 /app/x.php(3): f(a\nsecret_canary: 'v')", '#0 /app/x.php(3): f()'],
         ];

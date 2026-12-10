@@ -282,6 +282,8 @@ final class ExceptionText
                     // PHP writes no frame and no `Next ` header without an empty line here.
                     if (str_starts_with($plain, 'Next ') || ($digits > 0 && substr($plain, $digits + 1, 1) === ' ' && self::frameWithoutArguments($plain, $digits + 2) !== null)) {
                         $dropped[] = $index;
+                        // A forged line here can sit inside an argument: trust no later held line.
+                        $clean = false;
                     } else {
                         $held[] = $index;
                     }
