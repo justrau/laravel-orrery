@@ -104,6 +104,11 @@ final class SqlExceptionTextTest extends TestCase
             'array' => ['malformed array literal: "', '"'],
             'token' => ['DETAIL:  Token "', '" is invalid.'],
             'json' => ['CONTEXT:  JSON data, line 1: ', ''],
+            'json expected' => ['DETAIL:  Expected ":", but found "', '".'],
+            'float range' => ['ERROR:  "', '" is out of range for type double precision'],
+            'range literal' => ['malformed range literal: "', '"'],
+            'multirange literal' => ['malformed multirange literal: "', '"'],
+            'record literal' => ['malformed record literal: "', '"'],
         ];
     }
 
@@ -249,6 +254,7 @@ final class SqlExceptionTextTest extends TestCase
                     'invalid input syntax for integer: "' => 'invalid input syntax for integer ',
                     'invalid input value for enum mood: "' => 'invalid input value for enum ',
                     'value "' => 'value "a" ',
+                    'ERROR:  "' => '" is out of range for type ',
                     default => $prefix,
                 };
                 $repeated = substr(str_repeat($incomplete, (int) ceil(1_048_576 / strlen($incomplete))), 0, 1_048_576);
@@ -338,6 +344,11 @@ final class SqlExceptionTextTest extends TestCase
             'token without detail' => ['Token "'],
             'range state' => ['SQLSTATE[22003]: value "'],
             'range diagnostic' => ['out of range: value "'],
+            'json expected' => ['Expected ":", but found "'],
+            'range literal' => ['malformed range literal: "'],
+            'multirange literal' => ['malformed multirange literal: "'],
+            'record literal' => ['malformed record literal: "'],
+            'float range state' => ['SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "'],
         ];
     }
 
@@ -448,6 +459,90 @@ final class SqlExceptionTextTest extends TestCase
         }
         self::assertSame('Token \\"[redacted]', DriverValues::redact('Token \\"abc\\" tail_canary'));
         self::assertSame('invalid input syntax for type uuid: \\"[redacted]', DriverValues::redact('invalid input syntax for type uuid: \\"abc\\" tail_canary'));
+    }
+
+    /**
+     * Rejects: JSON token, float range and range or record literal values without a known opener.
+     * Still passes: the diagnostic prefix survives, and quoted text without a driver form is kept.
+     */
+    public function test_more_postgres_forms_reject_values_to_the_end(): void
+    {
+        foreach ([
+            "ERROR:  invalid input syntax for type json\nDETAIL:  Expected \":\", but found \"tail_canary\".\nCONTEXT:  JSON data, line 1: {\"a\" tail_canary...",
+            'DETAIL:  Expected end of input, but found \\"tail_canary\\".',
+            'DETAIL:  Expected attribute "x" but found "tail_canary".',
+            'ERROR:  "1e400tail_canary" is out of range for type double precision',
+            'ERROR:  \\"1e400tail_canary\\" is out of range for type real',
+            'ERROR:  malformed range literal: "[1,tail_canary"',
+            'ERROR:  malformed multirange literal: "{[1,tail_canary"',
+            'ERROR:  malformed record literal: \\"(1,tail_canary\\"',
+        ] as $text) {
+            $shown = DriverValues::redact($text);
+            self::assertStringNotContainsString('tail_canary', $shown, $text);
+            self::assertStringContainsString('[redacted]', $shown);
+        }
+        self::assertSame('ERROR:  "[redacted]', DriverValues::redact('ERROR:  "1e400tail_canary" is out of range for type double precision'));
+        self::assertSame('SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "[redacted]', DriverValues::redact('SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "1e400tail_canary" is out of range for type double precision'));
+        self::assertSame('DETAIL:  Expected ":", but found "[redacted]', DriverValues::redact('DETAIL:  Expected ":", but found "tail_canary".'));
+        foreach (['Expected ":" here, "x" is fine', 'ERROR:  "x" is out of range', 'malformed literal: "x"'] as $kept) {
+            self::assertSame($kept, DriverValues::redact($kept));
+        }
+    }
+
+    /**
+     * Rejects: taking the last MySQL closer when a later MySQL or PostgreSQL value starts before it.
+     * Still passes: separate complete MySQL values keep the text between them.
+     */
+    public function test_later_closers_reject_values_between_driver_forms(): void
+    {
+        foreach ([
+            "Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'x' for column y-tail_canary' for key 'k'",
+            "Incorrect integer value: \\'a\\' for column \\'n\\' at row 1; Duplicate entry \\'x\\' for column y-tail_canary\\' for key \\'k\\'",
+            "Duplicate entry 'a' for key 'k'; DETAIL:  Failing row contains (x' for key y, tail_canary).",
+            "Incorrect integer value: 'a' for column 'n'; ERROR:  \"1' for column x, tail_canary\" is out of range for type real",
+        ] as $text) {
+            $shown = DriverValues::redact($text);
+            self::assertStringNotContainsString('tail_canary', $shown, $text);
+            self::assertStringContainsString('[redacted]', $shown);
+        }
+        self::assertSame("Incorrect integer value: '[redacted]", DriverValues::redact("Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'x' for column y-tail_canary' for key 'k'"));
+        self::assertSame("Duplicate entry '[redacted]", DriverValues::redact("Duplicate entry 'a' for key 'k'; DETAIL:  Failing row contains (x' for key y, tail_canary)."));
+        self::assertSame('DETAIL:  Failing row contains ([redacted]', DriverValues::redact("DETAIL:  Failing row contains (tail_canary, Duplicate entry 'x' for key 'k')."));
+        self::assertSame(
+            "Incorrect integer value: '[redacted]' for column 'n' at row 1; Duplicate entry '[redacted]' for key 'k'; DETAIL:  Failing row contains ([redacted]",
+            DriverValues::redact("Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'b' for key 'k'; DETAIL:  Failing row contains (c, null)."),
+        );
+    }
+
+    /**
+     * Rejects: a rescan per nested MySQL value or per PostgreSQL range closer, or backtracking failures.
+     * Still passes: a megabyte of alternating complete values is masked within a second.
+     */
+    public function test_nested_driver_scans_reject_superlinear_cost(): void
+    {
+        $jit = ini_get('pcre.jit');
+        $limit = ini_get('pcre.backtrack_limit');
+        try {
+            ini_set('pcre.backtrack_limit', '10000000');
+            foreach (['1', '0'] as $mode) {
+                ini_set('pcre.jit', $mode);
+                foreach ([
+                    "Incorrect integer value: 'a' for column 'n'; Duplicate entry 'b' for key 'k'; ",
+                    "Incorrect integer value: \\'a\\' for column 'n'; Duplicate entry 'b\\' for key 'k'; Truncated incorrect DOUBLE value: 'c'; ",
+                    'x" is out of range for type real; value "y ',
+                ] as $unit) {
+                    $text = substr(str_repeat($unit, (int) ceil(1_048_576 / strlen($unit))), 0, 1_048_576);
+                    $start = hrtime(true);
+                    $shown = DriverValues::redact($text);
+                    self::assertLessThan(1.0, (hrtime(true) - $start) / 1_000_000_000);
+                    self::assertSame(PREG_NO_ERROR, preg_last_error());
+                    self::assertStringContainsString('[redacted]', $shown);
+                }
+            }
+        } finally {
+            ini_set('pcre.jit', $jit === false ? '1' : $jit);
+            ini_set('pcre.backtrack_limit', $limit === false ? '1000000' : $limit);
+        }
     }
 
     /**
