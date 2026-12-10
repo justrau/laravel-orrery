@@ -48,16 +48,17 @@ final class DriverValues
     private static function postgresStart(string $text): int
     {
         $start = strlen($text);
-        if (preg_match('/Failing row contains \(|(?:Token |Escape sequence |but found (?:character |invalid character )?|syntax error in ts(?:query|vector): |malformed (?:array|multirange|range|record) literal: |date\/time field value out of range: )\\\\?"|CONTEXT:[ \t]++JSON data, line [0-9]++:[ \t]*+/i', $text, $match, PREG_OFFSET_CAPTURE) === 1) {
+        if (preg_match('/Failing row contains \(|(?:Token |Escape sequence |but found (?:character |invalid character )?|syntax error in ts(?:query|vector): |malformed (?:array|multirange|range|record) literal: |(?:date\/time field value|interval field value|date|timestamp|time zone displacement) out of range: )\\\\?"|CONTEXT:[ \t]++JSON data, line [0-9]++:[ \t]*+/i', $text, $match, PREG_OFFSET_CAPTURE) === 1) {
             $start = $match[0][1] + strlen($match[0][0]);
         }
 
-        $start = min($start, self::delimitedStart($text, '/Key \(/i', ')=('));
+        // A caseless search without the JIT can scan to the end for each line: search a folded copy.
+        $folded = strtolower($text);
+        $start = min($start, self::delimitedStart($folded, '/key \(/', ')=('));
         foreach (['"', '\\"'] as $quote) {
-            $start = min($start, self::delimitedStart($text, '/invalid input syntax for (?:type )?|invalid input value for enum /i', ': '.$quote));
+            $start = min($start, self::delimitedStart($folded, '/invalid input syntax for (?:type )?|invalid input value for enum /', ': '.$quote));
 
             // Disjoint spans prevent repeated incomplete prefixes rescanning a suffix.
-            $folded = strtolower($text);
             $offset = 0;
             $closer = $quote.' is out of range for type ';
             while (($close = strpos($folded, $closer, $offset)) !== false) {
