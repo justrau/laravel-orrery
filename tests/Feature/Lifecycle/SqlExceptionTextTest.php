@@ -406,10 +406,10 @@ final class SqlExceptionTextTest extends TestCase
                 $next = 'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 {main}';
                 $trace = $header."#0 /app/x.php(3): f('".$opening.$newline.'Stack trace:'.$newline
                     ."leak_canary')".$newline."#1 /app/x.php(5): g('later_canary')".$newline.'#2 {main}'.$newline.$newline.$next;
-                self::assertSame(
-                    $header.'#0 /app/x.php(3): f()'.$newline.'#1 /app/x.php(5): g()'.$newline.'#2 {main}'.$newline.$newline.$next,
-                    $projection->exception($trace, null),
-                );
+                $expected = $header.'#0 /app/x.php(3): f()'.$newline.'#1 /app/x.php(5): g()'.$newline.'#2 {main}'.$newline.$newline.$next;
+                self::assertSame($expected, $projection->exception($trace, null));
+                // One pass alone: the read path's second pass would hide a label read as a header.
+                self::assertSame($expected, ExceptionText::mapTraceMessages($trace, static fn (string $text): string => $text));
             }
         }
     }
