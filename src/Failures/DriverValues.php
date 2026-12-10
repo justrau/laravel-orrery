@@ -13,6 +13,8 @@ final class DriverValues
     /**
      * The rest of each PostgreSQL 18 message (postgres and plpgsql catalogs) that begins with a quoted
      * name, never a value, in folded case. %q is the quote of the first name; %n is a further name.
+     * The message then ends: an optional period, then the end of a line or of the text, Laravel's
+     * connection suffix, or %e, the end of the enclosing JSON string. Other text can be a value.
      */
     private const NAMED = '/\G(?:'
         .' array must not contain null values'
@@ -33,7 +35,7 @@ final class DriverValues
         .'| versus %q%n%q'
         .'| was renamed to %q%n%q\.'
         .'|: (?:found [0-9]++ removable, [0-9]++ nonremovable row versions in [0-9]++ (?:out of [0-9]++ )?pages|removed [0-9]++ row versions in [0-9]++ pages|scanned [0-9]++ of [0-9]++ pages, containing [0-9]++ live rows and [0-9]++ dead rows; [0-9]++ rows in sample, [0-9]++ estimated total rows|(?:stopping|suspending) truncate due to conflicting lock request|truncated [0-9]++ to [0-9]++ pages)'
-        .')(?![a-z0-9_])/';
+        .')\.?+(?=\z|[\r\n]| \(connection: %e)/';
 
     public static function redact(string $text): string
     {
@@ -175,7 +177,9 @@ final class DriverValues
             || strspn($folded, '\\', $value + $length, $slashes) !== $slashes) {
             return null;
         }
-        $pattern = strtr(self::NAMED, ['%q' => preg_quote($quote, '/'), '%n' => '[^"\\\\\r\n]*+']);
+        // A quote after an odd run of 2n + 1 backslashes sits in a string whose own quote has n.
+        $enclosing = $slashes % 2 === 1 ? '|'.preg_quote(str_repeat('\\', intdiv($slashes - 1, 2)).'"', '/') : '';
+        $pattern = strtr(self::NAMED, ['%q' => preg_quote($quote, '/'), '%n' => '[^"\\\\\r\n]*+', '%e' => $enclosing]);
         if (preg_match($pattern, $folded, $named, 0, $close + 1) !== 1) {
             return null;
         }

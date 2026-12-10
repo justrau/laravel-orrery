@@ -629,6 +629,21 @@ final class SqlExceptionTextTest extends TestCase
             'ERROR:  "tail_canary" is too long (maximum 63 characters).' => 'ERROR:  "[redacted]',
             'ERROR:  """ is not a valid binary digit' => 'ERROR:  "[redacted]',
             "SQLSTATE[P0001]: Raise exception: 7 ERROR:  \"tail_canary\" is already taken\nCONTEXT:  PL/pgSQL function f() line 3 at RAISE" => 'SQLSTATE[P0001]: Raise exception: 7 ERROR:  "[redacted]',
+            // Text after a whole name msgid: only an end of line or text, a period, Laravel's connection
+            // suffix or the end of the enclosing JSON string may follow.
+            'ERROR:  "tail_canary" is a table owned by bob' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table, see "x"' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table; tail_canary' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table: tail_canary' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table - tail_canary' => 'ERROR:  "[redacted]',
+            'ERROR:  "tail_canary" is a table. tail_canary' => 'ERROR:  "[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table owned by bob"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table, see \\"x\\""}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table; tail_canary"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"ERROR:  \\"tail_canary\\" is a table\\n tail_canary"}' => '{"e":"ERROR:  \\"[redacted]',
+            '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"tail_canary\\\\\\" is a table - tail_canary\\"}"}' => '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"[redacted]',
+            '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"tail_canary\\\\\\" is a table"}' => '{"e":"{\\"e\\":\\"ERROR:  \\\\\\"[redacted]',
+            'ERROR:  "tail_canary" is a table (Connection: x" is not a number' => 'ERROR:  "[redacted]',
             // A value that holds a name msgid and its own closing quote.
             'ERROR:  "tail_canary" is a table" is not a number' => 'ERROR:  "[redacted]',
             'ERROR:  \\\\\\"tail_canary\\\\\\" is a table\\\\\\" is not a number' => 'ERROR:  \\\\\\"[redacted]',
@@ -881,9 +896,9 @@ final class SqlExceptionTextTest extends TestCase
             "invalid input syntax for \n" => false,
             "invalid input value for enum \n" => false,
             // 32 bytes each, so the two-megabyte text does not end in a cut name, which is masked.
-            // A later quote of the same depth on the line masks a name message.
-            "ERROR:  \"t\" is not a table     \n" => false,
-            "ERROR:  \\\\\\\"t\\\\\\\" is a view    \n" => false,
+            // Text after a name message on its line masks it.
+            "ERROR:  \"tbl_ab\" is not a table\n" => false,
+            "ERROR:  \\\\\\\"tview\\\\\\\" is a view\n" => false,
             'ERROR:  "t" is not a table;     ' => true,
             'Token \\\\\\\\x; ' => false,
             // An even run of backslashes before a quote is no escaped quote: it opens nothing.
