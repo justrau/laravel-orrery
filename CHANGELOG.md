@@ -8,7 +8,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ### Fixed
 
-- **Arguments over several lines in stored traces.** A trace stored before 0.5.1 can hold a frame argument that runs over several lines. The dashboard removed the argument only on the frame's own line and showed the lines after it. When a frame's arguments do not close on their line, the dashboard now also hides each following line up to the next frame, the next exception or the end of the trace. Empty lines stay, so the exception chain keeps its layout.
+- **Arguments over several lines in stored traces.** A trace stored before 0.5.1 can hold a frame argument that runs over several lines, for example a string with a line break or a named argument whose key holds one. The dashboard removed the argument only on the frame's own line and showed the lines after it. The dashboard now shows a stored trace only in PHP's own layout. After the `Stack trace:` line it keeps: each frame line numbered one above the frame before it (`#0` first), without its arguments; the `#<n> {main}` line with the next number; and after that line, empty lines and then a `Next ` header after an empty line, which starts the next exception. It hides every other non-empty line up to the next exception, and to the end of the text when the trace has no `{main}` line. So a line inside an argument that looks like a frame, a `{main}` line, a `Next ` header or a `Stack trace:` line no longer shows. A real trace stays byte for byte. When a message holds a trace that was cut inside a frame, the lines after that cut can now be hidden too.
 
 ## [0.5.3] - 2026-12-10
 

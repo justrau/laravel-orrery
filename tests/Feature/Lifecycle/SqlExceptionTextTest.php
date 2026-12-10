@@ -14,6 +14,7 @@ use Justrau\Orrery\Lifecycle\ExceptionText;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Tests\Support\Fixtures\Lifecycle\BuildsObservations;
 use Justrau\Orrery\Tests\TestCase;
+use LogicException;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -375,17 +376,13 @@ final class SqlExceptionTextTest extends TestCase
      */
     public function test_old_frames_reject_multiline_arguments(): void
     {
-        $projection = $this->app->make(JobProjection::class);
         foreach (["\n", "\r\n"] as $newline) {
             foreach (['ERROR:  "a'.$newline.'second_line_canary', 'line one'.$newline.'secret_canary'] as $argument) {
                 $header = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline;
                 $next = 'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 {main}';
-                foreach (['#1 g()'.$newline.'#2 {main}'.$newline.$newline.$next, $newline.$next] as $tail) {
+                foreach (['#1 /app/y.php(4): g()'.$newline.'#2 {main}'.$newline.$newline.$next, '#1 {main}'.$newline.$newline.$next] as $tail) {
                     $trace = $header."#0 /app/x.php(3): f('".$argument.$newline.$newline."more_canary')".$newline.$tail;
-                    $shown = $projection->exception($trace, null);
-                    self::assertIsString($shown);
-                    self::assertStringNotContainsString('canary', $shown);
-                    self::assertSame($header.'#0 /app/x.php(3): f()'.$newline.$newline.$tail, $shown);
+                    $this->assertShownTrace($header.'#0 /app/x.php(3): f()'.$newline.$newline.$tail, $trace);
                 }
             }
         }
@@ -398,7 +395,6 @@ final class SqlExceptionTextTest extends TestCase
      */
     public function test_old_frames_reject_forged_labels_in_multiline_arguments(): void
     {
-        $projection = $this->app->make(JobProjection::class);
         foreach (["\n", "\r\n"] as $newline) {
             // With and without a forged location line before the label.
             foreach (['line one'.$newline.'forged in /example.php:1', 'line one'] as $opening) {
@@ -406,26 +402,110 @@ final class SqlExceptionTextTest extends TestCase
                 $next = 'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 {main}';
                 $trace = $header."#0 /app/x.php(3): f('".$opening.$newline.'Stack trace:'.$newline
                     ."leak_canary')".$newline."#1 /app/x.php(5): g('later_canary')".$newline.'#2 {main}'.$newline.$newline.$next;
-                $expected = $header.'#0 /app/x.php(3): f()'.$newline.'#1 /app/x.php(5): g()'.$newline.'#2 {main}'.$newline.$newline.$next;
-                self::assertSame($expected, $projection->exception($trace, null));
-                // One pass alone: the read path's second pass would hide a label read as a header.
-                self::assertSame($expected, ExceptionText::mapTraceMessages($trace, static fn (string $text): string => $text));
+                $this->assertShownTrace($header.'#0 /app/x.php(3): f()'.$newline.'#1 /app/x.php(5): g()'.$newline.'#2 {main}'.$newline.$newline.$next, $trace);
             }
         }
     }
 
-    /**
-     * Rejects: dropping the line after a frame whose arguments close on the same line.
-     * Still passes: an implementation that drops continuation lines only after an unclosed frame.
-     */
-    public function test_old_frames_keep_lines_after_closed_arguments(): void
+    /** @return array<string, array{string, string}> */
+    public static function forgedTraceLines(): array
     {
-        $projection = $this->app->make(JobProjection::class);
+        $tail = "\n#1 /app/y.php(4): g('later_canary')\n#2 {main}";
+
+        return [
+            'closed on its line' => ["#0 /app/x.php(3): f(x)\nsecret_canary: 'v')\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'ordinary line' => ["#0 /app/x.php(3): f('demo')\nordinary_canary line\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'wrong number' => ["#0 /app/x.php(3): f(a\n#3 secret_canary\nmore_canary: 'v')".$tail, "#0 /app/x.php(3): f()\n#1 /app/y.php(4): g()\n#2 {main}"],
+            'wrong number that parses' => ["#0 /app/x.php(3): f()\n#2 /app/y.php(4): g('skip_canary')\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'number without a location' => ["#0 /app/x.php(3): f(a\n#1 secret_canary: f('v')\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'indented number' => ["#0 /app/x.php(3): f(a\n #1 secret_canary\n#1x more_canary\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'forged main' => ["#0 /app/x.php(3): f(a\n#1 {main}\nleak_canary: 'v')\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'forged Next' => ["#0 /app/x.php(3): f(a\nNext secret_canary\nmore_canary: 'v')".$tail, "#0 /app/x.php(3): f()\n#1 /app/y.php(4): g()\n#2 {main}"],
+            'forged chain' => ["#0 /app/x.php(3): f(a\n\nNext X: secret_canary in /a.php:1\nStack trace:\n#0 {main}\nmore_canary)".$tail, "#0 /app/x.php(3): f()\n\n#1 /app/y.php(4): g()\n#2 {main}"],
+            'internal function' => ["#0 [internal function]: f(a\nsecret_canary: 'v')\n#1 {main}", "#0 [internal function]: f()\n#1 {main}"],
+            'closure' => ["#0 /app/x.php(3): App\\Foo->{closure:App\\Foo::bar():12}(a\nsecret_canary: 'v')\n#1 {main}", "#0 /app/x.php(3): App\\Foo->{closure:App\\Foo::bar():12}()\n#1 {main}"],
+            'Next straight after main' => ["#0 /app/x.php(3): f(a\n#1 {main}\nNext X: leak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'Next without a space' => ["#0 {main}\n\nNextsecret_canary\nNext\nmore_canary", "#0 {main}\n"],
+            'cut trace' => ["#0 /app/x.php(3): f(a\nsecret_canary: 'v')", '#0 /app/x.php(3): f()'],
+        ];
+    }
+
+    /**
+     * Rejects: keeping a line in a legacy trace section that is not the next numbered frame, the
+     * `{main}` line or, after it, an empty line or a `Next ` header after one: a line after arguments that close
+     * on their line, a frame number out of order, a forged `{main}`, `Next ` or chain inside an argument.
+     * Still passes: a forged `{main}` line followed by an empty line and a forged `Next ` header inside
+     * an argument (no reader of the text alone can tell it from a real chain).
+     */
+    #[DataProvider('forgedTraceLines')]
+    public function test_old_frames_keep_only_the_trace_layout(string $frames, string $expected): void
+    {
         foreach (["\n", "\r\n"] as $newline) {
             $header = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline;
-            $trace = $header."#0 /example.php(24): save('demo')".$newline.'ordinary line'.$newline.'#1 {main}';
-            self::assertSame($header.'#0 /example.php(24): save()'.$newline.'ordinary line'.$newline.'#1 {main}', $projection->exception($trace, null));
+            $next = $newline.$newline.'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 {main}';
+            $cut = ! str_ends_with($frames, '{main}');
+            $trace = $header.str_replace("\n", $newline, $frames).($cut ? '' : $next);
+            // A cut trace drops to the end; the line kept last keeps its "\r".
+            $shown = $header.str_replace("\n", $newline, $expected).($cut ? ($newline === "\r\n" ? "\r" : '') : $next);
+            $this->assertShownTrace($shown, $trace);
         }
+    }
+
+    /**
+     * Rejects: the trailing-`)` heuristic, which keeps the line after a named argument whose key holds
+     * `)` and a line break, as PHP 8.4 writes it.
+     * Still passes: an implementation that drops every line that is not a numbered frame or `{main}`.
+     */
+    public function test_old_frames_reject_multiline_named_argument_keys(): void
+    {
+        $before = ini_get('zend.exception_ignore_args');
+        try {
+            ini_set('zend.exception_ignore_args', '0');
+            $make = static fn (mixed ...$values): RuntimeException => new RuntimeException('named failure');
+            $exception = $make(...["x)\nnamed_canary" => 1]);
+        } finally {
+            ini_set('zend.exception_ignore_args', $before === false ? '1' : $before);
+        }
+        $native = (string) $exception;
+        self::assertStringContainsString("x)\nnamed_canary: 1)", $native);
+        $shown = $this->app->make(JobProjection::class)->exception($native, null);
+        self::assertIsString($shown);
+        self::assertStringNotContainsString('named_canary', $shown);
+        self::assertSame($shown, ExceptionText::mapTraceMessages($native, static fn (string $text): string => $text));
+        $frames = array_slice(explode("\n", $shown), 2);
+        self::assertCount(count($exception->getTrace()) + 1, $frames);
+        foreach ($frames as $number => $frame) {
+            self::assertStringStartsWith('#'.$number.' ', $frame);
+            self::assertTrue(str_ends_with($frame, '()') || $frame === '#'.$number.' {main}', $frame);
+        }
+    }
+
+    /**
+     * Rejects: changing a real exception chain on the read path, its blank lines, `Next` headers or
+     * `{main}` lines, with LF or CRLF line breaks.
+     * Still passes: any reader that keeps an argument-free PHP trace byte for byte.
+     */
+    public function test_old_frames_keep_real_chains(): void
+    {
+        $projection = $this->app->make(JobProjection::class);
+        $make = static fn (): RuntimeException => new RuntimeException("outer\nsecond line", 0, new LogicException('inner'));
+        $stored = (string) ExceptionText::columns($make())['exception'];
+        self::assertStringContainsString("\n\nNext RuntimeException: outer\nsecond line in ", $stored);
+        foreach ([$stored, str_replace("\n", "\r\n", $stored)] as $trace) {
+            self::assertSame($trace, $projection->exception($trace, null));
+        }
+    }
+
+    /**
+     * Rejects: keeping the lines after a trace embedded in a message when that trace was cut mid-frame
+     * (accepted: it fails closed and hides the real frames after it).
+     * Still passes: an implementation that drops the same lines and also the cut frame.
+     */
+    public function test_old_frames_drop_lines_after_a_cut_embedded_trace(): void
+    {
+        $trace = "RuntimeException: wrapped: inner in /a.php:1\nStack trace:\n#0 /a.php(2): f('cut_canary"
+            ." in /real.php:5\nStack trace:\n#0 /app/x.php(3): g('real_canary')\n#1 {main}";
+        $this->assertShownTrace("RuntimeException: wrapped: inner in /a.php:1\nStack trace:\n#0 /a.php(2): f()\n#1 {main}", $trace);
     }
 
     /**
@@ -437,11 +517,18 @@ final class SqlExceptionTextTest extends TestCase
     {
         $projection = $this->app->make(JobProjection::class);
         $trace = "RuntimeException: failed in /example.php:12\nStack trace:\n"
-            ."#0 /app/x.php(3): f('ERROR:  \"tail_canary...', 'Duplicate entry \\'tail_canary')\n#1 g()\n#2 {main}";
+            ."#0 /app/x.php(3): f('ERROR:  \"tail_canary...', 'Duplicate entry \\'tail_canary')\n#1 /app/y.php(4): g()\n#2 {main}";
         $shown = $projection->exception($trace, null);
         self::assertIsString($shown);
         self::assertStringNotContainsString('tail_canary', $shown);
-        self::assertStringContainsString("\n#1 g()\n#2 {main}", $shown);
+        self::assertStringContainsString("\n#1 /app/y.php(4): g()\n#2 {main}", $shown);
+    }
+
+    /** The read path (two passes) and one pass alone show the same text, so the second pass changes nothing. */
+    private function assertShownTrace(string $expected, string $trace): void
+    {
+        self::assertSame($expected, $this->app->make(JobProjection::class)->exception($trace, null));
+        self::assertSame($expected, ExceptionText::mapTraceMessages($trace, static fn (string $text): string => $text));
     }
 
     /**

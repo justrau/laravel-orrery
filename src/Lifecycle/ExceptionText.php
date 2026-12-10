@@ -25,6 +25,13 @@ final class ExceptionText
 
     public const CLASS_CHARACTERS = 255;
 
+    /** The parts of a legacy stored trace, read by withoutStoredArguments(). */
+    private const MESSAGE = 0;
+
+    private const FRAMES = 1;
+
+    private const AFTER_MAIN = 2;
+
     /**
      * @return array{exception: ?string, exception_bytes: ?int, exception_class: ?string, exception_message: ?string, context: ?string, context_bytes: ?int}
      */
@@ -200,83 +207,75 @@ final class ExceptionText
     }
 
     /**
-     * Legacy frames are scrubbed one line at a time. When a frame's arguments
-     * are cut and the line does not end in `)`, the arguments run over more
-     * lines: every following non-empty line is dropped until the next frame
-     * line, a `Next ` header or the end of the text. A real `Stack trace:`
-     * line always follows a `Next ` header, so one inside the argument is
-     * dropped too. Empty lines stay, so the blank line before `Next` survives.
+     * Legacy stored traces keep only PHP's own layout, and fail closed. A
+     * trace section starts at a `Stack trace:` line after a line that ends in
+     * ` in <file>:<line>`. In it, only these lines stay:
+     *
+     * - a frame line numbered one above the frame before it (the first is
+     *   `#0`), with its arguments removed;
+     * - the `#<n> {main}` line with the next number, which ends the section;
+     * - after `{main}`: empty lines, then a `Next ` header after at least one
+     *   of them (PHP writes one), which starts the next exception's message.
+     *
+     * Every other non-empty line in a section (the continuation lines of an
+     * argument, a frame with the wrong number, a forged `{main}`, `Next ` or
+     * `Stack trace:` line) is removed with its line break. Empty lines stay.
+     * Without a `{main}` line (a cut trace), lines are removed to the end.
+     * The result is stable: a second pass changes nothing.
      */
     private static function withoutStoredArguments(string $text): string
     {
         $lines = explode("\n", $text);
         $previous = '';
-        $inTrace = false;
-        $continued = false;
+        $section = self::MESSAGE;
+        $expected = '0';
+        $blank = false;
         $dropped = [];
         foreach ($lines as $index => &$line) {
-            if (str_starts_with($line, 'Next ')) {
-                $inTrace = false;
-                $continued = false;
+            $plain = rtrim($line, "\r");
+            if ($section === self::MESSAGE) {
+                if ($plain === 'Stack trace:') {
+                    $in = strrpos($previous, ' in ');
+                    $colon = strrpos($previous, ':');
+                    if ($in !== false && $colon !== false && $colon > $in + 4 && ctype_digit(substr($previous, $colon + 1))) {
+                        $section = self::FRAMES;
+                        $expected = '0';
+                    }
+                }
+                $previous = $plain;
+
+                continue;
             }
-            $digits = str_starts_with($line, '#') ? strspn($line, '0123456789', 1) : 0;
-            $frame = $digits > 0 && substr($line, $digits + 1, 1) === ' ';
-            if ($continued && ! $frame) {
-                // A `Stack trace:` line here is a forged label inside the argument.
-                $previous = rtrim($line, "\r");
-                if ($previous !== '') {
+            if ($plain === '') {
+                $blank = true;
+
+                continue;
+            }
+            if ($section === self::AFTER_MAIN) {
+                if ($blank && str_starts_with($plain, 'Next ')) {
+                    $section = self::MESSAGE;
+                    $previous = $plain;
+                } else {
+                    $blank = false;
                     $dropped[] = $index;
                 }
 
                 continue;
             }
-            $continued = false;
-            if (rtrim($line, "\r") === 'Stack trace:') {
-                $in = strrpos($previous, ' in ');
-                $colon = strrpos($previous, ':');
-                $inTrace = $in !== false && $colon !== false && $colon > $in + 4
-                    && ctype_digit(substr($previous, $colon + 1));
-            }
-            $previous = rtrim($line, "\r");
-            if (! $inTrace || ! $frame) {
+            if ($plain === '#'.$expected.' {main}') {
+                $section = self::AFTER_MAIN;
+                $blank = false;
+
                 continue;
             }
-            $location = $digits + 2;
-            if (substr_compare($line, '[internal function]: ', $location, 21) === 0) {
-                $callable = $location + 21;
-            } else {
-                $end = strpos($line, '): ', $location);
-                $open = $end === false ? false : strrpos(substr($line, $location, $end - $location), '(');
-                if ($end === false || $open === false || ! ctype_digit(substr($line, $location + $open + 1, $end - $location - $open - 1))) {
-                    continue;
-                }
-                $callable = $end + 3;
+            $frame = str_starts_with($plain, '#'.$expected.' ') ? self::frameWithoutArguments($plain, strlen($expected) + 2) : null;
+            if ($frame === null) {
+                $dropped[] = $index;
+
+                continue;
             }
-            $arguments = $callable;
-            $depth = 0;
-            $length = strlen($line);
-            while ($arguments < $length) {
-                $character = $line[$arguments];
-                if ($depth === 0 && $character === '(') {
-                    break;
-                }
-                if ($character === '{' && ($depth > 0 || substr_compare($line, '{closure:', $arguments, 9) === 0)) {
-                    $depth++;
-                } elseif ($character === '}' && $depth > 0) {
-                    $depth--;
-                }
-                $arguments++;
-            }
-            if ($arguments >= $length) {
-                // An unbalanced closure name: fail closed at the first parenthesis.
-                $first = strpos($line, '(', $callable);
-                $arguments = $first === false ? $length : $first;
-            }
-            if ($arguments < $length) {
-                // The arguments of a multiline value continue on the next lines: fail closed.
-                $continued = ! str_ends_with(rtrim($line, "\r"), ')');
-                $line = substr($line, 0, $arguments).'()'.(str_ends_with($line, "\r") ? "\r" : '');
-            }
+            $line = $frame.(str_ends_with($line, "\r") ? "\r" : '');
+            $expected = (string) ((int) $expected + 1);
         }
         unset($line);
         foreach ($dropped as $index) {
@@ -284,6 +283,45 @@ final class ExceptionText
         }
 
         return implode("\n", $lines);
+    }
+
+    /** A frame line from its location on, cut before its arguments, or null when it is no frame. */
+    private static function frameWithoutArguments(string $line, int $location): ?string
+    {
+        if (substr_compare($line, '[internal function]: ', $location, 21) === 0) {
+            $callable = $location + 21;
+        } else {
+            $end = strpos($line, '): ', $location);
+            $open = $end === false ? false : strrpos(substr($line, $location, $end - $location), '(');
+            if ($end === false || $open === false || ! ctype_digit(substr($line, $location + $open + 1, $end - $location - $open - 1))) {
+                return null;
+            }
+            $callable = $end + 3;
+        }
+        $arguments = $callable;
+        $depth = 0;
+        $length = strlen($line);
+        while ($arguments < $length) {
+            $character = $line[$arguments];
+            if ($depth === 0 && $character === '(') {
+                break;
+            }
+            if ($character === '{' && ($depth > 0 || substr_compare($line, '{closure:', $arguments, 9) === 0)) {
+                $depth++;
+            } elseif ($character === '}' && $depth > 0) {
+                $depth--;
+            }
+            $arguments++;
+        }
+        if ($arguments >= $length) {
+            // An unbalanced closure name: fail closed at the first parenthesis.
+            $arguments = strpos($line, '(', $callable);
+            if ($arguments === false) {
+                return null;
+            }
+        }
+
+        return substr($line, 0, $arguments).'()';
     }
 
     private static function context(Throwable $e): ?string
