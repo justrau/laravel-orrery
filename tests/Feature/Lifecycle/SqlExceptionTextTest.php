@@ -424,7 +424,9 @@ final class SqlExceptionTextTest extends TestCase
             'forged chain' => ["#0 /app/x.php(3): f(a\n\nNext X: secret_canary in /a.php:1\nStack trace:\n#0 {main}\nmore_canary)".$tail, "#0 /app/x.php(3): f()\n\n#1 /app/y.php(4): g()\n#2 {main}"],
             'internal function' => ["#0 [internal function]: f(a\nsecret_canary: 'v')\n#1 {main}", "#0 [internal function]: f()\n#1 {main}"],
             'closure' => ["#0 /app/x.php(3): App\\Foo->{closure:App\\Foo::bar():12}(a\nsecret_canary: 'v')\n#1 {main}", "#0 /app/x.php(3): App\\Foo->{closure:App\\Foo::bar():12}()\n#1 {main}"],
-            'Next straight after main' => ["#0 /app/x.php(3): f(a\n#1 {main}\nNext X: leak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            'Next straight after main' => ["#0 /app/x.php(3): f(a\n\nmore_canary\n#1 {main}\nNext X: leak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n\n#1 {main}"],
+            'Next after a removed line' => ["#0 /app/x.php(3): f(a\n#1 {main}\n\nmore_canary\nNext X: leak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}\n"],
+            'frame without arguments' => ["#0 /app/x.php(3): f(a\n#1 /app/y.php(4): secret_canary\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'Next without a space' => ["#0 {main}\n\nNextsecret_canary\nNext\nmore_canary", "#0 {main}\n"],
             'cut trace' => ["#0 /app/x.php(3): f(a\nsecret_canary: 'v')", '#0 /app/x.php(3): f()'],
         ];
@@ -442,11 +444,11 @@ final class SqlExceptionTextTest extends TestCase
     {
         foreach (["\n", "\r\n"] as $newline) {
             $header = 'RuntimeException: failed in /example.php:12'.$newline.'Stack trace:'.$newline;
-            $next = $newline.$newline.'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 {main}';
+            $next = $newline.$newline.'Next LogicException: later in /example.php:13'.$newline.'Stack trace:'.$newline.'#0 /app/z.php(5): h(';
             $cut = ! str_ends_with($frames, '{main}');
-            $trace = $header.str_replace("\n", $newline, $frames).($cut ? '' : $next);
+            $trace = $header.str_replace("\n", $newline, $frames).($cut ? '' : $next."'next_canary')".$newline.'#1 {main}');
             // A cut trace drops to the end; the line kept last keeps its "\r".
-            $shown = $header.str_replace("\n", $newline, $expected).($cut ? ($newline === "\r\n" ? "\r" : '') : $next);
+            $shown = $header.str_replace("\n", $newline, $expected).($cut ? ($newline === "\r\n" ? "\r" : '') : $next.')'.$newline.'#1 {main}');
             $this->assertShownTrace($shown, $trace);
         }
     }
@@ -482,7 +484,7 @@ final class SqlExceptionTextTest extends TestCase
 
     /**
      * Rejects: changing a real exception chain on the read path, its blank lines, `Next` headers or
-     * `{main}` lines, with LF or CRLF line breaks.
+     * `{main}` lines, with LF or CRLF line breaks, or a message line `Stack trace:` read as a trace.
      * Still passes: any reader that keeps an argument-free PHP trace byte for byte.
      */
     public function test_old_frames_keep_real_chains(): void
@@ -494,6 +496,9 @@ final class SqlExceptionTextTest extends TestCase
         foreach ([$stored, str_replace("\n", "\r\n", $stored)] as $trace) {
             self::assertSame($trace, $projection->exception($trace, null));
         }
+        // A `Stack trace:` line in a message, without a location before it, starts no trace section.
+        $message = "RuntimeException: first\nStack trace:\nordinary line in /example.php:12\nStack trace:\n#0 /app/x.php(3): f()\n#1 {main}";
+        self::assertSame($message, $projection->exception($message, null));
     }
 
     /**
