@@ -104,6 +104,20 @@ final class SqlExceptionTextTest extends TestCase
             'array' => ['malformed array literal: "', '"'],
             'token' => ['DETAIL:  Token "', '" is invalid.'],
             'json' => ['CONTEXT:  JSON data, line 1: ', ''],
+            'json expected' => ['DETAIL:  Expected ":", but found "', '".'],
+            'float range' => ['ERROR:  "', '" is out of range for type double precision'],
+            'range literal' => ['malformed range literal: "', '"'],
+            'multirange literal' => ['malformed multirange literal: "', '"'],
+            'record literal' => ['malformed record literal: "', '"'],
+            'json escape' => ['DETAIL:  Escape sequence "\\', '" is invalid.'],
+            'found character' => ['DETAIL:  Comma expected, but found character "', '".'],
+            'found invalid character' => ['DETAIL:  Attribute expected, but found invalid character "', '".'],
+            'tsquery' => ['syntax error in tsquery: "', '"'],
+            'tsvector' => ['syntax error in tsvector: "', '"'],
+            'interval' => ['interval field value out of range: "', '"'],
+            'date only' => ['date out of range: "', '"'],
+            'timestamp' => ['Timestamp out of range: "', '".'],
+            'time zone' => ['time zone displacement out of range: "', '"'],
         ];
     }
 
@@ -230,42 +244,77 @@ final class SqlExceptionTextTest extends TestCase
     #[DataProvider('driverForms')]
     public function test_driver_scans_reject_superlinear_cost(string $prefix, string $suffix): void
     {
+        $text = $prefix.str_repeat('x', 1_048_576 - strlen($prefix.$suffix)).$suffix;
+        $incomplete = match ($prefix) {
+            'DETAIL:  Key (email)=(' => 'DETAIL: Key (',
+            'invalid input syntax for type uuid: "' => 'invalid input syntax for type ',
+            'invalid input syntax for integer: "' => 'invalid input syntax for integer ',
+            'invalid input value for enum mood: "' => 'invalid input value for enum ',
+            'value "' => 'value "a" ',
+            'ERROR:  "' => '" is out of range for type ',
+            default => $prefix,
+        };
+        $repeated = substr(str_repeat($incomplete, (int) ceil(1_048_576 / strlen($incomplete))), 0, 1_048_576);
+        foreach ([self::maskWithJit([$text, $repeated]), self::maskWithoutJit([$text, $repeated])] as [$complete, $partial]) {
+            self::assertLessThan(1.0, $complete['seconds']);
+            self::assertSame(PREG_NO_ERROR, $complete['error']);
+            self::assertTrue($complete['redacted']);
+            self::assertLessThan(200, $complete['length']);
+            self::assertLessThan(1.0, $partial['seconds']);
+            self::assertSame(PREG_NO_ERROR, $partial['error']);
+            self::assertTrue($incomplete !== $prefix ? $partial['same'] : $partial['redacted']);
+        }
+    }
+
+    /**
+     * Masks each text in this process with the PCRE JIT on.
+     *
+     * @param  list<string>  $texts
+     * @return list<array{seconds: float, error: int, same: bool, redacted: bool, length: int}>
+     */
+    private static function maskWithJit(array $texts): array
+    {
         $jit = ini_get('pcre.jit');
         $limit = ini_get('pcre.backtrack_limit');
         try {
+            ini_set('pcre.jit', '1');
             ini_set('pcre.backtrack_limit', '10000000');
-            foreach (['1', '0'] as $mode) {
-                ini_set('pcre.jit', $mode);
-                $text = $prefix.str_repeat('x', 1_048_576 - strlen($prefix.$suffix)).$suffix;
+            $runs = [];
+            foreach ($texts as $text) {
                 $start = hrtime(true);
                 $shown = DriverValues::redact($text);
-                self::assertLessThan(1.0, (hrtime(true) - $start) / 1_000_000_000);
-                self::assertSame(PREG_NO_ERROR, preg_last_error());
-                self::assertStringContainsString('[redacted]', $shown);
-                self::assertLessThan(200, strlen($shown));
-                $incomplete = match ($prefix) {
-                    'DETAIL:  Key (email)=(' => 'DETAIL: Key (',
-                    'invalid input syntax for type uuid: "' => 'invalid input syntax for type ',
-                    'invalid input syntax for integer: "' => 'invalid input syntax for integer ',
-                    'invalid input value for enum mood: "' => 'invalid input value for enum ',
-                    'value "' => 'value "a" ',
-                    default => $prefix,
-                };
-                $repeated = substr(str_repeat($incomplete, (int) ceil(1_048_576 / strlen($incomplete))), 0, 1_048_576);
-                $start = hrtime(true);
-                $shown = DriverValues::redact($repeated);
-                self::assertLessThan(1.0, (hrtime(true) - $start) / 1_000_000_000);
-                self::assertSame(PREG_NO_ERROR, preg_last_error());
-                if ($incomplete !== $prefix) {
-                    self::assertSame($repeated, $shown);
-                } else {
-                    self::assertStringContainsString('[redacted]', $shown);
-                }
+                $runs[] = ['seconds' => (hrtime(true) - $start) / 1_000_000_000, 'error' => preg_last_error(), 'same' => $shown === $text, 'redacted' => str_contains($shown, '[redacted]'), 'length' => strlen($shown)];
             }
+
+            return $runs;
         } finally {
             ini_set('pcre.jit', $jit === false ? '1' : $jit);
             ini_set('pcre.backtrack_limit', $limit === false ? '1000000' : $limit);
         }
+    }
+
+    /**
+     * Masks each text in a child process with the PCRE JIT off. PHP caches compiled patterns,
+     * so ini_set() in this process cannot turn the JIT off for a pattern already used.
+     *
+     * @param  list<string>  $texts
+     * @return list<array{seconds: float, error: int, same: bool, redacted: bool, length: int}>
+     */
+    private static function maskWithoutJit(array $texts): array
+    {
+        $program = 'require '.var_export(dirname(__DIR__, 3).'/vendor/autoload.php', true).'; '
+            .'if (ini_get("pcre.jit") !== "0") { exit(3); } '
+            .'$runs = []; '
+            .'foreach (json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR) as $text) { '
+            .'$start = hrtime(true); $shown = \\Justrau\\Orrery\\Failures\\DriverValues::redact($text); '
+            .'$runs[] = ["seconds" => (hrtime(true) - $start) / 1000000000, "error" => preg_last_error(), "same" => $shown === $text, "redacted" => str_contains($shown, "[redacted]"), "length" => strlen($shown)]; } '
+            .'echo json_encode($runs, JSON_PRESERVE_ZERO_FRACTION);';
+        $process = new Process([PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=10000000', '-r', $program]);
+        $process->setInput(json_encode($texts, JSON_THROW_ON_ERROR));
+        $process->mustRun();
+
+        /** @var list<array{seconds: float, error: int, same: bool, redacted: bool, length: int}> */
+        return json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -338,6 +387,20 @@ final class SqlExceptionTextTest extends TestCase
             'token without detail' => ['Token "'],
             'range state' => ['SQLSTATE[22003]: value "'],
             'range diagnostic' => ['out of range: value "'],
+            'json expected' => ['Expected ":", but found "'],
+            'range literal' => ['malformed range literal: "'],
+            'multirange literal' => ['malformed multirange literal: "'],
+            'record literal' => ['malformed record literal: "'],
+            'json escape' => ['Escape sequence "'],
+            'found character' => ['Key-value separator expected, but found character "'],
+            'found invalid character' => ['Attribute expected, but found invalid character "'],
+            'tsquery' => ['syntax error in tsquery: "'],
+            'tsvector' => ['syntax error in tsvector: "'],
+            'interval' => ['interval field value out of range: "'],
+            'date only' => ['date out of range: "'],
+            'timestamp' => ['timestamp out of range: "'],
+            'time zone' => ['time zone displacement out of range: "'],
+            'float range state' => ['SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "'],
         ];
     }
 
@@ -448,6 +511,89 @@ final class SqlExceptionTextTest extends TestCase
         }
         self::assertSame('Token \\"[redacted]', DriverValues::redact('Token \\"abc\\" tail_canary'));
         self::assertSame('invalid input syntax for type uuid: \\"[redacted]', DriverValues::redact('invalid input syntax for type uuid: \\"abc\\" tail_canary'));
+    }
+
+    /**
+     * Rejects: JSON token, float range and range or record literal values without a known opener.
+     * Still passes: the diagnostic prefix survives, and quoted text without a driver form is kept.
+     */
+    public function test_more_postgres_forms_reject_values_to_the_end(): void
+    {
+        foreach ([
+            "ERROR:  invalid input syntax for type json\nDETAIL:  Expected \":\", but found \"tail_canary\".\nCONTEXT:  JSON data, line 1: {\"a\" tail_canary...",
+            'DETAIL:  Expected end of input, but found \\"tail_canary\\".',
+            'DETAIL:  Expected attribute "x" but found "tail_canary".',
+            'ERROR:  "1e400tail_canary" is out of range for type double precision',
+            'ERROR:  \\"1e400tail_canary\\" is out of range for type real',
+            'ERROR:  malformed range literal: "[1,tail_canary"',
+            'ERROR:  malformed multirange literal: "{[1,tail_canary"',
+            'ERROR:  malformed record literal: \\"(1,tail_canary\\"',
+        ] as $text) {
+            $shown = DriverValues::redact($text);
+            self::assertStringNotContainsString('tail_canary', $shown, $text);
+            self::assertStringContainsString('[redacted]', $shown);
+        }
+        self::assertSame('ERROR:  "[redacted]', DriverValues::redact('ERROR:  "1e400tail_canary" is out of range for type double precision'));
+        self::assertSame('SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "[redacted]', DriverValues::redact('SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "1e400tail_canary" is out of range for type double precision'));
+        self::assertSame('DETAIL:  Expected ":", but found "[redacted]', DriverValues::redact('DETAIL:  Expected ":", but found "tail_canary".'));
+        // A quote inside a labelled value is not its opener.
+        self::assertSame('value "[redacted]', DriverValues::redact('value "99999999999"tail_canary" is out of range for type integer'));
+        self::assertSame('value \\"[redacted]', DriverValues::redact('value \\"99999999999\\"tail_canary\\" is out of range for type integer'));
+        foreach (['Expected ":" here, "x" is fine', 'ERROR:  "x" is out of range', 'malformed literal: "x"'] as $kept) {
+            self::assertSame($kept, DriverValues::redact($kept));
+        }
+    }
+
+    /**
+     * Rejects: taking the last MySQL closer when a later MySQL or PostgreSQL value starts before it.
+     * Still passes: separate complete MySQL values keep the text between them.
+     */
+    public function test_later_closers_reject_values_between_driver_forms(): void
+    {
+        foreach ([
+            "Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'x' for column y-tail_canary' for key 'k'",
+            "Incorrect integer value: \\'a\\' for column \\'n\\' at row 1; Duplicate entry \\'x\\' for column y-tail_canary\\' for key \\'k\\'",
+            "Duplicate entry 'a' for key 'k'; DETAIL:  Failing row contains (x' for key y, tail_canary).",
+            "Incorrect integer value: 'a' for column 'n'; ERROR:  \"1' for column x, tail_canary\" is out of range for type real",
+        ] as $text) {
+            $shown = DriverValues::redact($text);
+            self::assertStringNotContainsString('tail_canary', $shown, $text);
+            self::assertStringContainsString('[redacted]', $shown);
+        }
+        self::assertSame("Incorrect integer value: '[redacted]", DriverValues::redact("Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'x' for column y-tail_canary' for key 'k'"));
+        self::assertSame("Duplicate entry '[redacted]", DriverValues::redact("Duplicate entry 'a' for key 'k'; DETAIL:  Failing row contains (x' for key y, tail_canary)."));
+        self::assertSame('DETAIL:  Failing row contains ([redacted]', DriverValues::redact("DETAIL:  Failing row contains (tail_canary, Duplicate entry 'x' for key 'k')."));
+        // The closer at the first byte of a PostgreSQL value belongs to that value.
+        self::assertSame("Duplicate entry '[redacted]", DriverValues::redact("Duplicate entry 'a' for key 'k'; DETAIL:  Failing row contains (' for key x, tail_canary)."));
+        self::assertSame(
+            "Incorrect integer value: '[redacted]' for column 'n' at row 1; Duplicate entry '[redacted]' for key 'k'; DETAIL:  Failing row contains ([redacted]",
+            DriverValues::redact("Incorrect integer value: 'a' for column 'n' at row 1; Duplicate entry 'b' for key 'k'; DETAIL:  Failing row contains (c, null)."),
+        );
+    }
+
+    /**
+     * Rejects: a rescan per nested MySQL value, per PostgreSQL range closer or per line, with the JIT on or off.
+     * Still passes: two megabytes of alternating values or one opener per line are scanned within a second.
+     */
+    public function test_nested_driver_scans_reject_superlinear_cost(): void
+    {
+        $units = [
+            "Incorrect integer value: 'a' for column 'n'; Duplicate entry 'b' for key 'k'; " => true,
+            "Incorrect integer value: \\'a\\' for column 'n'; Duplicate entry 'b\\' for key 'k'; Truncated incorrect DOUBLE value: 'c'; " => true,
+            'x" is out of range for type real; value "y ' => true,
+            "DETAIL:  Key (\n" => false,
+            "invalid input syntax for \n" => false,
+            "invalid input value for enum \n" => false,
+        ];
+        // Two megabytes: a scan that is quadratic without the JIT takes about 0.7 s for one.
+        $texts = array_map(fn (string $unit): string => substr(str_repeat($unit, (int) ceil(2_097_152 / strlen($unit))), 0, 2_097_152), array_keys($units));
+        foreach ([self::maskWithJit($texts), self::maskWithoutJit($texts)] as $runs) {
+            foreach (array_values($units) as $index => $masked) {
+                self::assertLessThan(1.0, $runs[$index]['seconds'], (string) $index);
+                self::assertSame(PREG_NO_ERROR, $runs[$index]['error']);
+                self::assertTrue($masked ? $runs[$index]['redacted'] : $runs[$index]['same'], (string) $index);
+            }
+        }
     }
 
     /**
