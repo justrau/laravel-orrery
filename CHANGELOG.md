@@ -10,6 +10,13 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
 
+## [0.5.2] - 2026-12-10
+
+### Fixed
+
+- **Values after a JSON-escaped PostgreSQL value.** When database error text was JSON-encoded once (for example an error message stored inside a JSON string), masking kept the text after the last escaped quote and scanned it again. A value that held an escaped quote (a cut value, or a later `Failing row contains (`, `Key (…)=(` or `CONTEXT: JSON data` value) could then show part of a value. An escaped PostgreSQL value now runs to the end of the text, as an unescaped one already did, so the text after it is hidden too. The dashboard applies the rule when it shows a row, so rows stored by 0.5.0 and 0.5.1 are hidden too; their stored `exception` and `exception_message` columns keep the old text until retention removes them.
+- **More PostgreSQL value forms, and values between two MySQL errors.** Masking now also hides the value in PostgreSQL's JSON `Expected …, but found "…"` and `Escape sequence "…" is invalid` details, in `… expected, but found character "…"` and `but found invalid character "…"`, in `"…" is out of range for type double precision` (and `real`), in `syntax error in tsquery` and `tsvector` messages, in the `date`, `timestamp`, `interval field value` and `time zone displacement` "out of range" messages, and in malformed range, multirange and record literals. When one text held two database errors, the closing phrase of a MySQL value could belong to a later value, and the text between could show part of a value; such a value is now hidden to the end of the text. A cut MySQL value whose remainder reads like the text after a complete value (`Duplicate entry 'a' for key b-…`) still shows that remainder.
+
 ## [0.5.1] - 2026-12-09
 
 ### Fixed
@@ -180,7 +187,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/justrau/laravel-orrery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/justrau/laravel-orrery/compare/v0.3.0...v0.4.0
