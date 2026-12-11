@@ -165,11 +165,9 @@ final class PostgresFormatValuesTest extends TestCase
             self::assertInstanceOf(PDOException::class, $previous);
             self::assertSame($driver, $previous->getMessage());
             $row = $this->record($exception);
-            self::assertStringStartsWith($masked, $row->exception_message);
-            // The first binding is the input value; a second one is the format pattern, which stays readable.
-            // Only the message before the connection suffix: a database name or port can hold the same digits.
-            $message = explode(' (Connection: ', $row->exception_message, 2)[0];
-            self::assertStringNotContainsString($bindings[0], $message);
+            // The whole message before Laravel's connection suffix, whose database name or port can hold
+            // the same digits as the input value.
+            self::assertSame($masked, explode(' (Connection: ', $row->exception_message, 2)[0]);
         }
     }
 
