@@ -12,16 +12,21 @@ final class DriverValues
 
     /**
      * The backslashes before a quote that plain text and text JSON-encoded one to four times give.
-     * Only these depths compile a pattern from NAMED, so a worker caches at most five of them.
+     * Only these depths compile a pattern from NAMED or FORMAT, so a worker caches at most ten of them.
      */
     private const NAMED_DEPTHS = [0, 1, 3, 7, 15];
 
     /**
+     * The end of a whole message: the end of the text or %e, the end of the enclosing JSON string;
+     * Laravel's connection suffix; or %b, a line break (raw, or escaped at the enclosing string's depth)
+     * before a PostgreSQL field line or the end.
+     */
+    private const END = '(?=\z%e| \(connection: |%b(?:line |detail:  |hint:  |context:  |query:  |where:  |statement:  |\z%e))/';
+
+    /**
      * The rest of each PostgreSQL 18 message (postgres and plpgsql catalogs) that begins with a quoted
      * name, never a value, in folded case. %q is the quote of the first name; %n is a further name.
-     * The message then ends: an optional period, then the end of the text or %e, the end of the
-     * enclosing JSON string; Laravel's connection suffix; or %b, a line break (raw, or escaped at
-     * the enclosing string's depth) before a PostgreSQL field line or the end. Other text can be a value.
+     * The message then ends: an optional period, then END. Other text can be a value.
      */
     private const NAMED = '/\G(?:'
         .' array must not contain null values'
@@ -42,12 +47,23 @@ final class DriverValues
         .'| versus %q%n%q'
         .'| was renamed to %q%n%q\.'
         .'|: (?:found [0-9]++ removable, [0-9]++ nonremovable row versions in [0-9]++ (?:out of [0-9]++ )?pages|removed [0-9]++ row versions in [0-9]++ pages|scanned [0-9]++ of [0-9]++ pages, containing [0-9]++ live rows and [0-9]++ dead rows; [0-9]++ rows in sample, [0-9]++ estimated total rows|(?:stopping|suspending) truncate due to conflicting lock request|truncated [0-9]++ to [0-9]++ pages)'
-        .')\.?+(?=\z%e| \(connection: |%b(?:line |detail:  |hint:  |context:  |query:  |where:  |statement:  |\z%e))/';
+        .')\.?+'.self::END;
+
+    /**
+     * The rest of PostgreSQL 18's format message 'invalid value "%s" for "%s"' (formatting.c) after its
+     * value, in folded case: the name of a format pattern (every keyword of DCH_keywords), then END.
+     * The fixed DETAIL and HINT lines of a partly parsed integer come before END, because that HINT
+     * quotes "FM" and a later quote can close a value. %q is the quote of the value.
+     */
+    private const FORMAT = '/\G for %q(?:a\.d\.|a\.m\.|ad|am|b\.c\.|bc|cc|d|day|dd|ddd|dy|ff[1-6]|fx|hh|hh12|hh24|i|id|iddd|iw|iy|iyy|iyyy|j|mi|mm|mon|month|ms|of|p\.m\.|pm|q|rm|ss|ssss|sssss|tz|tzh|tzm|us|w|ww|y|y,yyy|yy|yyy|yyyy)%q'
+        .'(?:%bdetail:  field requires [0-9]++ characters, but only [0-9]++ could be parsed\.'
+        .'%bhint:  if your source string is not fixed-width, try using the %qfm%q modifier\.)?+'.self::END;
 
     public static function redact(string $text): string
     {
         $end = strlen($text);
-        $limit = self::postgresStart($text);
+        $limit = self::postgresStart($text, $closed);
+        $next = 0;
         $result = '';
         $cursor = 0;
 
@@ -76,26 +92,60 @@ final class DriverValues
             if ($found === 1 && $match[0][1] < $stop) {
                 $stop = $end;
             }
-            $result .= substr($text, $cursor, $start - $cursor).'[redacted]';
+            $result .= self::shown($text, $cursor, $start, $closed, $next).'[redacted]';
             $cursor = $stop;
             if ($stop === $end) {
                 break;
             }
         }
 
-        return $cursor > $limit || $limit === $end ? $result.substr($text, $cursor) : $result.substr($text, $cursor, $limit - $cursor).'[redacted]';
+        return $cursor > $limit || $limit === $end ? $result.self::shown($text, $cursor, $end, $closed, $next) : $result.self::shown($text, $cursor, $limit, $closed, $next).'[redacted]';
     }
 
-    /** The offset where the first PostgreSQL value starts, or the text length. */
-    private static function postgresStart(string $text): int
+    /**
+     * The text from $from to $to, with each closed value in it replaced. Calls come in text order,
+     * so $next only moves forward.
+     *
+     * @param  list<array{int, int}>  $closed
+     */
+    private static function shown(string $text, int $from, int $to, array $closed, int &$next): string
     {
+        $result = '';
+        $count = count($closed);
+        while ($next < $count && $closed[$next][0] < $to) {
+            [$open, $close] = $closed[$next];
+            if ($close > $from) {
+                $result .= substr($text, $from, max($open, $from) - $from).'[redacted]';
+                $from = min($close, $to);
+                if ($close > $to) {
+                    break;
+                }
+            }
+            $next++;
+        }
+
+        return $result.substr($text, $from, $to - $from);
+    }
+
+    /**
+     * The offset where the first PostgreSQL value that runs to the end starts, or the text length.
+     * $closed receives the closed values before it, as [start, end] offsets in text order.
+     *
+     * @param  list<array{int, int}>|null  $closed
+     *
+     * @param-out list<array{int, int}> $closed
+     */
+    private static function postgresStart(string $text, ?array &$closed): int
+    {
+        $closed = [];
         $start = strlen($text);
-        if (preg_match('/Failing row contains \(|(?:Token |Escape sequence |but found (?:character |invalid character )?|syntax error in ts(?:query|vector): |malformed (?:array|multirange|range|record) literal: |(?:date\/time field value|interval field value|date|timestamp|time zone displacement) out of range: )'.self::QUOTE.'|CONTEXT:[ \t]++JSON data, line [0-9]++:[ \t]*+/i', $text, $match, PREG_OFFSET_CAPTURE) === 1) {
+        if (preg_match('/Failing row contains \(|(?:Token |Escape sequence |but found (?:character |invalid character )?|syntax error in ts(?:query|vector): |malformed (?:array|multirange|range|record) literal: |(?:date\/time field value|interval field value|date|timestamp|time zone displacement) out of range: |time zone |format is not recognized: )'.self::QUOTE.'|CONTEXT:[ \t]++JSON data, line [0-9]++:[ \t]*+/i', $text, $match, PREG_OFFSET_CAPTURE) === 1) {
             $start = $match[0][1] + strlen($match[0][0]);
         }
 
         // A caseless search without the JIT can scan to the end for each line: search a folded copy.
         $folded = strtolower($text);
+        $start = min($start, self::formatValues($folded, $closed));
         $start = min($start, self::delimitedStart($folded, '/key \(/', '/\)=\(/'));
         $start = min($start, self::delimitedStart($folded, '/invalid input syntax for (?:type )?|invalid input value for enum /', '/: '.self::QUOTE.'/'));
 
@@ -194,6 +244,56 @@ final class DriverValues
     }
 
     /**
+     * The values of PostgreSQL 18's format messages (formatting.c) in folded text. A value that closes
+     * goes to $closed, and the format pattern after it stays readable; the offset of the first value
+     * that does not close is returned, or the text length.
+     *
+     * @param  list<array{int, int}>  $closed
+     */
+    private static function formatValues(string $folded, array &$closed): int
+    {
+        $start = strlen($folded);
+
+        // 'hour "%d" is invalid for the 12-hour clock': the value is an integer.
+        $offset = 0;
+        while (preg_match('/hour '.self::QUOTE.'(?=-?[0-9])/', $folded, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            $value = $match[0][1] + strlen($match[0][0]);
+            $close = $value + ($folded[$value] === '-' ? 1 : 0);
+            $close += strspn($folded, '0123456789', $close);
+            $closer = substr($match[0][0], 5).' is invalid for the 12-hour clock';
+            if (substr_compare($folded, $closer, $close, strlen($closer)) !== 0) {
+                $start = $value;
+                break;
+            }
+            $closed[] = [$value, $close];
+            $offset = $close + strlen($closer);
+        }
+
+        // 'invalid value "%s" for "%s"': PostgreSQL cuts the value at its first whitespace, except for
+        // the patterns TZ and Y,YYY, whose value is the rest of the input. So the value closes only at
+        // its first whitespace, with a quote of its own depth before it and a whole message after it.
+        $offset = 0;
+        while (preg_match('/invalid value '.self::QUOTE.'/', $folded, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            $value = $match[0][1] + strlen($match[0][0]);
+            $quote = substr($match[0][0], 14);
+            $slashes = strlen($quote) - 1;
+            $space = $value + strcspn($folded, " \t\n\r\f\v", $value);
+            $end = $space - 1 - $slashes >= $value && $folded[$space - 1] === '"' && self::backslashesBefore($folded, $space - 1, $value) === $slashes
+                ? self::wholeMessageEnd($folded, $space, $quote, self::FORMAT)
+                : null;
+            if ($end === null) {
+                $start = min($start, $value);
+                break;
+            }
+            $closed[] = [$value, $space - 1 - $slashes];
+            $offset = $end;
+        }
+        usort($closed, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+
+        return $start;
+    }
+
+    /**
      * The offset after a whole PostgreSQL message that quotes a name opened by $quote at $value,
      * or null when the quoted text can be a value.
      */
@@ -212,6 +312,20 @@ final class DriverValues
             || strspn($folded, '\\', $value + $length, $slashes) !== $slashes) {
             return null;
         }
+
+        return self::wholeMessageEnd($folded, $close + 1, $quote, self::NAMED);
+    }
+
+    /**
+     * The offset after the rest of a message that $pattern matches at $at, where $quote opened the
+     * quoted text before it; null when no such message follows or the quoted text can be a value.
+     */
+    private static function wholeMessageEnd(string $folded, int $at, string $quote, string $pattern): ?int
+    {
+        $slashes = strlen($quote) - 1;
+        if (! in_array($slashes, self::NAMED_DEPTHS, true)) {
+            return null;
+        }
         // A quote after an odd run of 2n + 1 backslashes sits in a string whose own quote has n
         // backslashes, and whose line break is written with n + 1 backslashes before "n".
         $enclosing = $break = '';
@@ -221,16 +335,16 @@ final class DriverValues
             $escape = preg_quote(str_repeat('\\', $level + 1), '/');
             $break = '|(?:'.$escape.'r)?+'.$escape.'n';
         }
-        $pattern = strtr(self::NAMED, [
+        $pattern = strtr($pattern, [
             '%q' => preg_quote($quote, '/'),
             '%n' => '[^"\\\\\r\n]*+',
             '%e' => $enclosing,
             '%b' => '(?:\r\n?+|\n'.$break.')',
         ]);
-        if (preg_match($pattern, $folded, $named, 0, $close + 1) !== 1) {
+        if (preg_match($pattern, $folded, $named, 0, $at) !== 1) {
             return null;
         }
-        $end = $close + 1 + strlen($named[0]);
+        $end = $at + strlen($named[0]);
         // A later quote of the same or a deeper depth, on any later line, can close a value that holds
         // a whole name message and a field line. The next quote decides: a shallower one ends the
         // enclosing JSON string, so text after it is outside the message.

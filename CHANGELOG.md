@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Fixed
+
+- **PostgreSQL format and time zone values.** Masking now also hides the input value in the errors of PostgreSQL's date formatting functions (`to_date`, `to_timestamp`) and of time zone input. In `invalid value "…" for "MM"`, only the value is hidden, so the format pattern stays readable: `invalid value "[redacted]" for "MM"`. The pattern shows only when the value ends at its first space with a quote, a known pattern name follows, and nothing after the message can be part of the value: only the end of the text, Laravel's `(Connection: …)` suffix, or a line break before a PostgreSQL field line may follow, and no later text quotes at the same depth. Else the value is hidden to the end of the text, because for the patterns `TZ` and `Y,YYY` PostgreSQL shows the rest of the input, which can hold a closing quote and a pattern name. In `hour "…" is invalid for the 12-hour clock`, the hour is hidden. The value in `time zone "…" not recognized` (also `numeric time zone` and `interval time zone`) and in the jsonpath `datetime format is not recognized: "…"` is hidden to the end of the text. As before, the dashboard applies the rules when it shows a row, and stored `exception` and `exception_message` columns keep their old text until retention removes them.
+
 ## [0.5.4] - 2026-12-11
 
 ### Fixed
