@@ -260,7 +260,8 @@ final class PostgresFormatValuesTest extends TestCase
 
     /**
      * Rejects: a closed value that hides its format pattern, or a pattern kept for only the first
-     * of several messages, or a format value next to a MySQL value left visible.
+     * of several messages, or only the first closed value of each form masked, or a format value
+     * next to a MySQL value left visible.
      * Still passes: an implementation that hides the pattern when an escaped CRLF (\r\n written in
      * JSON) follows it.
      */
@@ -279,6 +280,9 @@ final class PostgresFormatValuesTest extends TestCase
             "Duplicate entry 'tail_canary' for key 'k'; invalid value \"tail_canary\" for \"DD\"" => "Duplicate entry '[redacted]' for key 'k'; invalid value \"[redacted]\" for \"DD\"",
             "invalid value \"tail_canary\" for \"DD\" (Connection: x); Duplicate entry 'tail_canary' for key 'k'" => "invalid value \"[redacted]\" for \"DD\" (Connection: x); Duplicate entry '[redacted]' for key 'k'",
             '{"a":"invalid value \\"a\\" for \\"MM\\"","b":"Token \\"tail_canary\\" is invalid."}' => '{"a":"invalid value \\"[redacted]\\" for \\"MM\\"","b":"Token \\"[redacted]',
+            // A second message of the same form is scanned too, not only the first.
+            '{"a":"invalid value \\"a\\" for \\"MM\\"","b":"invalid value \\"tail_canary\\" for \\"DD\\""}' => '{"a":"invalid value \\"[redacted]\\" for \\"MM\\"","b":"invalid value \\"[redacted]\\" for \\"DD\\""}',
+            '{"a":"argument \\"a\\" of jsonpath item method .double() is invalid for type double precision","b":"argument \\"tail_canary\\" of jsonpath item method .bigint() is invalid for type bigint"}' => '{"a":"argument \\"[redacted]\\" of jsonpath item method .double() is invalid for type double precision","b":"argument \\"[redacted]\\" of jsonpath item method .bigint() is invalid for type bigint"}',
         ] as $text => $expected) {
             self::assertSame($expected, DriverValues::redact($text), $text);
         }
