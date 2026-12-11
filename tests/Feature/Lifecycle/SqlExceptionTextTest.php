@@ -435,6 +435,9 @@ final class SqlExceptionTextTest extends TestCase
             'main with text after it' => ["#0 /app/x.php(3): f()\n#1 {main} in leak canary /a.php:1\nStack trace:\n#0 {main}\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'Next dropped after a forged main' => ["#0 /app/x.php(3): f(x)\n#1 {main}\nNext X: secret_canary\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'frame dropped after a forged main' => ["#0 /app/x.php(3): f(x)\n#1 {main}\n#2 /a.php(1): g('secret_canary')\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            // The outer location is hidden with the held lines, and the bare `{main}` line stays, so a second pass keeps the chain.
+            'outer main dropped before Next' => ["#0 {main} in /a.php:1\n#2 /a.php(3): h('secret_canary\n#1 {main}", '#0 {main}'],
+            'outer main dropped at the end' => ["#0 {main} in /a.php:1\nheld_canary", '#0 {main}'],
             'Next without a space' => ["#0 {main}\n\nNextsecret_canary\nNext\nmore_canary", "#0 {main}\n"],
             'cut trace' => ["#0 /app/x.php(3): f(a\nsecret_canary: 'v')", '#0 /app/x.php(3): f()'],
         ];
@@ -594,34 +597,80 @@ final class SqlExceptionTextTest extends TestCase
      */
     public function test_old_frames_remove_arguments_before_the_sql_cut(): void
     {
-        $make = static function (): LogicException {
+        $this->assertArgumentsRemovedFirst('SQLSTATE[23000]: Integrity constraint violation (Connection: mysql, SQL: insert into users values (secret_canary))', 1000, 'secret_canary');
+    }
+
+    /**
+     * Rejects: running the serialized-PHP redaction on raw frame arguments: an `unserialize('O:…`
+     * argument cut at its length limit never closes, so the text is redacted from it to the end and
+     * the later frames and the next exception are hidden.
+     * Still passes: any order that removes the arguments before the serialized redaction reads the trace.
+     */
+    public function test_old_frames_remove_arguments_before_serialized_redaction(): void
+    {
+        $this->assertArgumentsRemovedFirst(serialize((object) ['token' => 'secret_canary']), 15, 'O:8:"stdClass"');
+    }
+
+    /**
+     * Rejects: running the serialized-PHP redaction on a raw `SQL: insert …` argument whose cut
+     * binding opens a serialized array that never closes, which hides the rest of the trace.
+     * Still passes: any order that removes the arguments before the serialized redaction reads the trace.
+     */
+    public function test_old_frames_remove_sql_arguments_before_serialized_redaction(): void
+    {
+        $sql = 'SQLSTATE[22001]: String data, right truncated (Connection: mysql, SQL: insert into cache (key, value) values (report, '
+            .serialize(['token' => 'secret_canary', 'rows' => str_repeat('x', 40)]).'))';
+        $this->assertArgumentsRemovedFirst($sql, 160, 'secret_canary');
+    }
+
+    /**
+     * Rejects: removing frame arguments from an ordinary string (job data, a message) that only looks
+     * like a stored trace.
+     * Still passes: an implementation that removes them from the stored trace alone.
+     */
+    public function test_ordinary_strings_keep_frame_arguments(): void
+    {
+        $text = "RuntimeException: failed in /example.php:12\nStack trace:\n#0 /example.php(24): save('ordinary text')\n#1 {main}";
+        $redactor = $this->app->make(Redactor::class);
+        self::assertSame($text, $redactor->text($text));
+        self::assertSame(str_replace("('ordinary text')", '()', $text), $redactor->text($text, true));
+    }
+
+    /**
+     * A real chain whose inner frame got $argument, written with string arguments cut at $maxLength
+     * bytes, shows as the same chain written without arguments (assertShownTrace()). $marker proves
+     * that the argument reached the stored text.
+     */
+    private function assertArgumentsRemovedFirst(string $argument, int $maxLength, string $marker): void
+    {
+        $make = static function (string $argument): LogicException {
             $fail = static function (string $value): never {
                 throw new RuntimeException('inner');
             };
             try {
-                $fail('SQLSTATE[23000]: Integrity constraint violation (Connection: mysql, SQL: insert into users values (secret_canary))');
+                $fail($argument);
             } catch (RuntimeException $inner) {
                 return new LogicException('outer job failure', 0, $inner);
             }
         };
         $before = ini_get('zend.exception_ignore_args');
-        $maxLength = ini_get('zend.exception_string_param_max_len');
+        $maxBefore = ini_get('zend.exception_string_param_max_len');
         $built = [];
         try {
-            ini_set('zend.exception_string_param_max_len', '1000');
+            ini_set('zend.exception_string_param_max_len', (string) $maxLength);
             foreach (['0', '1'] as $ignore) {
                 ini_set('zend.exception_ignore_args', $ignore);
-                $built[$ignore] = (string) $make();
+                $built[$ignore] = (string) $make($argument);
             }
         } finally {
             ini_set('zend.exception_ignore_args', $before === false ? '1' : $before);
-            ini_set('zend.exception_string_param_max_len', $maxLength === false ? '15' : $maxLength);
+            ini_set('zend.exception_string_param_max_len', $maxBefore === false ? '15' : $maxBefore);
         }
-        self::assertStringContainsString('secret_canary', $built['0']);
+        self::assertStringContainsString($marker, $built['0']);
         self::assertStringContainsString("\n\nNext LogicException: outer job failure in ", $built['1']);
         // PHP keeps the argument of an include frame even when it ignores arguments.
         $expected = (string) preg_replace("/: include\\('[^']*'\\)/", ': include()', $built['1']);
-        self::assertSame($expected, $this->app->make(JobProjection::class)->exception($built['0'], null));
+        $this->assertShownTrace($expected, $built['0']);
     }
 
     /**

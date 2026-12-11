@@ -227,7 +227,9 @@ final class ExceptionText
      * arguments that did not close on their line, and a `Stack trace:`
      * line follows them straight after a line that ends in a location, they
      * are the rest of the message: they stay, and a new section starts at
-     * `#0`. Otherwise they are removed. A removed line can be part of an
+     * `#0`. Otherwise they are removed, except that a `{main}` line with
+     * the outer location keeps its bare `#<n> {main}`, so the section still
+     * ends there on a second pass. A removed line can be part of an
      * argument, and an argument can forge the lines after it. A held
      * line never parses as a frame, so 0.5.3 showed it unchanged too, and
      * never starts with `Next `.
@@ -238,7 +240,7 @@ final class ExceptionText
      * Without a `{main}` line (a cut trace), lines are removed to the end.
      * The result is stable: a second pass changes nothing.
      */
-    private static function withoutStoredArguments(string $text): string
+    public static function withoutStoredArguments(string $text): string
     {
         $lines = explode("\n", $text);
         $previous = '';
@@ -248,6 +250,8 @@ final class ExceptionText
         $held = [];
         $clean = true;
         $dropped = [];
+        // The bare `#<n> {main}` line of each held outer `{main}` line, by line index (see heldDropped()).
+        $bare = [];
         foreach ($lines as $index => &$line) {
             $plain = rtrim($line, "\r");
             if ($section === self::MESSAGE) {
@@ -272,7 +276,7 @@ final class ExceptionText
                     $section = self::FRAMES;
                     $expected = '0';
                 } elseif ($blank && str_starts_with($plain, 'Next ')) {
-                    array_push($dropped, ...$held);
+                    array_push($dropped, ...self::heldDropped($lines, $held, $bare));
                     $held = [];
                     $section = self::MESSAGE;
                     $previous = $plain;
@@ -299,6 +303,7 @@ final class ExceptionText
                 if ($outer) {
                     // The outer location after the `{main}` line of a trace in a message.
                     $held[] = $index;
+                    $bare[$index] = $main.(str_ends_with($line, "\r") ? "\r" : '');
                 }
 
                 continue;
@@ -318,11 +323,35 @@ final class ExceptionText
             $expected = (string) ((int) $expected + 1);
         }
         unset($line);
-        foreach ([...$dropped, ...$held] as $index) {
+        foreach ([...$dropped, ...self::heldDropped($lines, $held, $bare)] as $index) {
             unset($lines[$index]);
         }
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * The held lines to remove. A held outer `{main}` line (`#<n> {main} in
+     * <file>:<line>`) is not removed: it becomes its bare `#<n> {main}` line,
+     * so its section still ends there and a second pass changes nothing.
+     *
+     * @param  array<int, string>  $lines
+     * @param  list<int>  $held
+     * @param  array<int, string>  $bare
+     * @return list<int>
+     */
+    private static function heldDropped(array &$lines, array $held, array $bare): array
+    {
+        $dropped = [];
+        foreach ($held as $index) {
+            if (isset($bare[$index])) {
+                $lines[$index] = $bare[$index];
+            } else {
+                $dropped[] = $index;
+            }
+        }
+
+        return $dropped;
     }
 
     /** True for `<file>:<line>` with no space in the file, as PHP appends it to a message. */
