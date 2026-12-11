@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Added
+
+- **Top job classes on the Overview.** A card under the queue cards lists the five job classes of the past hour with the most failures, or with the longest average runtime. Each row opens the class on Job classes. It reads `GET /orrery/api/classes?minutes=60` when the Overview opens and then every 30 seconds. A count that is a lower bound reads "≥", a class whose count is unknown is not ranked, and a failed read keeps the last rows with an error line.
+
 ## [0.5.5] - 2026-12-11
 
 ### Fixed

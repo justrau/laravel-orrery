@@ -7,10 +7,12 @@
     import Icon from '../../components/ui/Icon.vue';
     import Notice from '../../components/ui/Notice.vue';
     import GroupRow from '../../components/ui/GroupRow.vue';
+    import TopClasses from '../../components/ui/TopClasses.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {failureGroups, groupsIncomplete, sidebarQueues} from '../../shell/data';
     import {live, liveWatcherHealth, requestLiveRefresh, setToolbar} from '../../shell/store';
     import {formatHourMinuteZoned, nowSeconds} from '../../support/time';
+    import {TOP_CLASSES_POLL_SECONDS} from '../../support/top-classes.js';
     import {codeText} from '../../support/wording.js';
     import {markerName} from '../../support/markers.js';
     import {
@@ -20,6 +22,7 @@
         queueName,
         shortName,
     } from '../failed/failures';
+    import {normalizeClasses} from '../classes/classes.js';
     import QueueCard from '../../components/ui/QueueCard.vue';
     import {
         GROUP_RANGE_SECONDS,
@@ -88,6 +91,9 @@
      * - Every poll reads the rest: the control signals, the throughput (and
      *   from it the rate of the last five minutes) and the markers. A
      *   response is applied only while its poll is the newest one.
+     * - The job classes of the past hour (the Top job classes card) are read
+     *   on the first poll (which takes the navigation's prefetch) and then
+     *   every TOP_CLASSES_POLL_SECONDS, on their own request sequence.
      * - The attention notices follow the spec's rule (attentionItems()), and
      *   the subtitle also names the watcher health.
      * - A pause, continue or terminate opens a ConfirmSheet with a FROZEN
@@ -122,6 +128,7 @@
             InspectorLayout,
             Notice,
             QueueCard,
+            TopClasses,
             'o-button': Button,
         },
 
@@ -143,8 +150,10 @@
                 control: null,
                 throughput: null,
                 markers: [],
-                errors: {throughput: null, control: null},
-                loaded: {throughput: false, control: false},
+                classes: null,
+                classesReadAt: null,
+                errors: {throughput: null, control: null, classes: null},
+                loaded: {throughput: false, control: false, classes: false},
                 sheet: null,
                 sheetOpen: false,
                 snapshotKey: 0,
@@ -396,18 +405,25 @@
 
             /**
              * One poll of the screen's own reads: the control signals, the
-             * throughput and the markers (the shell polls the rest). Each
-             * response is applied only while its poll is the newest one; a
-             * failed read marks its section and keeps the last good data. The
-             * open sheet is never touched here.
+             * throughput and the markers on every poll, and the job classes
+             * on the first poll and then every TOP_CLASSES_POLL_SECONDS (the
+             * shell polls the rest). Each response is applied only while its
+             * request is the newest of its kind; a failed read marks its
+             * section and keeps the last good data. The open sheet is never
+             * touched here.
              */
             refresh() {
                 const sequence = this.startRequest('overview');
-                const [control, throughput, markers] = overviewRequests(nowSeconds());
+                const [control, throughput, markers, classes] = overviewRequests(nowSeconds());
+                // The browser clock, not nowSeconds(): that one jumps when the shell learns the server offset.
+                const readAt = Date.now() / 1000;
                 const current = () => this.isCurrentRequest('overview', sequence);
-                const read = (path, params, assign, section) => this.get(path, params)
+                // Half a poll of slack, so a poll that runs a little early still reads.
+                const classesDue = this.classesReadAt === null || readAt - this.classesReadAt >= TOP_CLASSES_POLL_SECONDS - POLL_SECONDS / 2;
+                const classesSequence = classesDue ? this.startRequest('overview-classes') : null;
+                const read = (path, params, assign, section, isCurrent = current) => this.get(path, params)
                     .then(data => {
-                        if (!current()) return;
+                        if (!isCurrent()) return;
 
                         assign(data);
 
@@ -417,7 +433,7 @@
                         }
                     })
                     .catch(error => {
-                        if (current() && section) {
+                        if (isCurrent() && section) {
                             this.errors[section] = failureText(error);
                             this.loaded[section] = true;
                         }
@@ -425,7 +441,7 @@
                         throw error;
                     });
 
-                return Promise.allSettled([
+                const reads = [
                     read(control.url, control.params, data => {
                         if (!Array.isArray(data)) throw new TypeError('The control answer is not a list.');
 
@@ -437,7 +453,20 @@
                             .map(marker => ({...marker, at: num(marker && marker.at)}))
                             .filter(marker => marker.at !== null);
                     }),
-                ]);
+                ];
+
+                if (classesDue) {
+                    this.classesReadAt = readAt;
+                    reads.push(read(classes.url, classes.params, data => {
+                        const normalized = normalizeClasses(data);
+
+                        if (normalized === null) throw new TypeError('The classes answer has another shape.');
+
+                        this.classes = normalized;
+                    }, 'classes', () => this.isCurrentRequest('overview-classes', classesSequence)));
+                }
+
+                return Promise.allSettled(reads);
             },
 
             /** Open a sheet with a new, frozen snapshot. */
@@ -653,6 +682,15 @@
                 <queue-card v-for="entry in queueEntries" :key="entry.key" :row="entry.row" :label="entry.label" :now="now"
                             :busy="busy" @control="openControl($event, entry)" />
             </div>
+        </section>
+
+        <section class="o-overview__section" data-top-classes-section>
+            <div class="o-section-head">
+                <div class="o-section-head__title">Top job classes</div>
+                <div class="o-section-head__subtitle o-overview__grow">Past hour</div>
+                <o-button variant="link" to="/classes" data-classes-all>Show all</o-button>
+            </div>
+            <top-classes :data="classes" :loaded="loaded.classes" :error="errors.classes" />
         </section>
 
         <div class="o-overview__bottom">
