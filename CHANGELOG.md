@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Added
+
+- **Queue depth on the Overview.** A chart under the queue cards draws the ready jobs of each queue over the past hour as lines on one scale, with a tooltip per minute and a legend with each queue's latest value. It draws the first 8 queues and names the rest ("and 3 more queues"), so it reads at most 8 histories (`GET /orrery/api/queues/history`) every 30 seconds. A minute without data breaks the line, never a 0; a failed read keeps the last lines with an error line.
+
 ## [0.5.5] - 2026-12-11
 
 ### Fixed
