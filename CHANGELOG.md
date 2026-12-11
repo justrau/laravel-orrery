@@ -10,6 +10,19 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **Queue depth on the Overview.** A chart under the queue cards draws the ready jobs of each queue over the past hour as lines on one scale, with a tooltip per minute and a legend with each queue's latest value. It draws the first 8 queues and names the rest ("and 3 more queues"), so it reads at most 8 histories (`GET /orrery/api/queues/history`) every 30 seconds. A minute without data breaks the line, never a 0; a failed read keeps the last lines with an error line.
 
+## [0.5.4] - 2026-12-11
+
+### Fixed
+
+- **Arguments over several lines in stored traces.** A trace stored before 0.5.1 can hold a frame argument that runs over several lines. PHP escapes line breaks in string arguments, but it writes a named argument's key as it is, and an exception class that overrides `__toString()` can write any text. The dashboard removed the argument only on the frame's own line and showed the lines after it. The dashboard now shows a stored trace only in PHP's own layout. After a `Stack trace:` line that follows a line ending in ` in <file>:<line>`, it keeps: each frame line numbered one above the frame before it (`#0` first), without its arguments; the `#<n> {main}` line with the next number; and after that line, empty lines and then a `Next ` header after an empty line, which starts the next exception. It hides every other non-empty line up to the next exception, and to the end of the text when the trace has no `{main}` line. So a line inside an argument that looks like a frame, a `{main}` line, a `Next ` header or a `Stack trace:` line no longer shows. A message that holds a whole trace, such as a wrapped exception or a PHP fatal error in a process's output, still shows the lines after that trace's `{main}` line and the real trace after them, when no line of the embedded trace or after its `{main}` line was hidden and each of its frames closes its arguments on its own line. A `{main}` line followed by the outer location is read as the end of the embedded trace only when the file name has no spaces. When a message holds a trace that was cut inside a frame, the lines after that frame can now be hidden too. The SQL and database value masking now runs after the arguments are removed, so a SQL statement in an argument no longer hides the frames and the exception after it.
+- **Serialized PHP in stored trace arguments.** In a trace stored before 0.5.1, PHP cuts a long string argument after 15 bytes, so an argument such as `unserialize('O:20:"App\Jobs\Exa...')` holds serialized PHP that never closes. The dashboard hid serialized PHP that it cannot measure to the end of the text, so the frames after that argument and every later exception did not show. The same happened to a `SQL: insert …` argument whose values hold serialized PHP. The dashboard now removes the frame arguments before any other masking reads the trace, so these frames and exceptions show again. A trace stored by 0.5.1 or later has no arguments of its own and shows as before. The only change for those rows: when a message holds a whole trace with arguments, such as a wrapped exception, the frames after a serialized value in one of its arguments now show.
+
+## [0.5.3] - 2026-12-10
+
+### Fixed
+
+- **More MySQL value forms, cut PostgreSQL float values and text escaped twice.** Masking now also hides the value in MySQL's `Invalid utf8mb4 character string: '…'` (any character set), `Cannot convert string '…' from … to …`, `Illegal double '…' value found during parsing` and the foreign-key `record '…' would lead to a duplicate entry` errors; each such value is hidden to the end of the text. A PostgreSQL value that follows the bare `ERROR:  "` prefix is now hidden also when the message was cut before `" is out of range` and no range code comes before it. The quoted text after that prefix is now hidden to the end of the text in every other message too: complete `ERROR:  "…" is not a number`, the `is not a valid binary digit` and `hexadecimal digit` messages, and any other `ERROR:  "…"` text that is not a PostgreSQL message about a name, such as an application's `RAISE` text. Only PostgreSQL's own messages that quote a name, such as `ERROR:  "orders" is not a table`, stay readable, and only when nothing else follows on their line (only the end of the text, Laravel's `(Connection: …)` suffix, or a line break before a PostgreSQL field line such as `DETAIL:` may follow) and no later text quotes at the same depth. For example, a `LINE 1:` line that quotes an identifier masks the message before it. PostgreSQL values whose quotes were JSON-escaped twice or more (`\\\"…`), for example an error message stored in a JSON string that was encoded again, are now hidden as the once-escaped forms already were. As before, the dashboard applies the rules when it shows a row, and stored `exception` and `exception_message` columns keep their old text until retention removes them.
+
 ## [0.5.2] - 2026-12-10
 
 ### Fixed
@@ -187,7 +200,9 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/justrau/laravel-orrery/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/justrau/laravel-orrery/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/justrau/laravel-orrery/compare/v0.4.0...v0.5.0

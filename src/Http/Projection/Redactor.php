@@ -34,6 +34,9 @@ use Throwable;
  *   keys, logical property names, and header records (a record with `name`
  *   or `key` and `value` whose name matches redacts `value`). The value
  *   becomes REDACTED, whatever its type.
+ * - **Stored frame arguments** (text() with $trace): a stored trace first
+ *   loses the frame arguments that a trace stored before 0.5.1 can hold
+ *   (ExceptionText::withoutStoredArguments()), so no later step reads them.
  * - **Serialized PHP** (text()), on every string of job data, first and
  *   whatever the configuration: each fragment of serialized PHP (an
  *   object, a custom-serialized object or an array) becomes REDACTED, from
@@ -398,6 +401,12 @@ class Redactor
      */
     private function apply(string $text, array $rules, bool $trace = false): string
     {
+        if ($trace) {
+            // A trace stored before 0.5.1 can hold frame arguments. Remove them before any transform reads
+            // the text: an argument cut at its length limit can open a serialized fragment that never
+            // closes, and that fragment would be redacted over the later frames and exceptions.
+            $text = ExceptionText::withoutStoredArguments($text);
+        }
         $text = self::serialized($text);
         // Preserve serialized lengths first; bindings may contain driver closing phrases.
         $text = $trace ? ExceptionText::mapTraceMessages($text, ExceptionText::queryTail(...)) : ExceptionText::queryTail($text);

@@ -25,6 +25,13 @@ final class ExceptionText
 
     public const CLASS_CHARACTERS = 255;
 
+    /** The parts of a legacy stored trace, read by withoutStoredArguments(). */
+    private const MESSAGE = 0;
+
+    private const FRAMES = 1;
+
+    private const AFTER_MAIN = 2;
+
     /**
      * @return array{exception: ?string, exception_bytes: ?int, exception_class: ?string, exception_message: ?string, context: ?string, context_bytes: ?int}
      */
@@ -169,6 +176,9 @@ final class ExceptionText
      */
     public static function mapTraceMessages(string $text, callable $transform): string
     {
+        // Remove arguments first: a transform such as the SQL cut must never see them. A transform
+        // changes text only inside one message or frame segment, so the layout stays as it is.
+        $text = self::withoutStoredArguments($text);
         $result = '';
         $cursor = 0;
         $offset = 0;
@@ -196,70 +206,208 @@ final class ExceptionText
             $cursor = $offset;
         }
 
-        return self::withoutStoredArguments($result.$transform(substr($text, $cursor)));
+        return $result.$transform(substr($text, $cursor));
     }
 
-    /** Legacy frames are scrubbed one line at a time; multiline arguments remain best effort. */
-    private static function withoutStoredArguments(string $text): string
+    /**
+     * Legacy stored traces keep only PHP's own layout, and fail closed. A
+     * trace section starts at a `Stack trace:` line after a line that ends in
+     * ` in <file>:<line>`. In it, only these lines stay:
+     *
+     * - a frame line numbered one above the frame before it (the first is
+     *   `#0`), with its arguments removed;
+     * - the `#<n> {main}` line with the next number, which ends the frames;
+     * - after `{main}`: empty lines, then a `Next ` header after at least one
+     *   of them (PHP writes one), which starts the next exception's message.
+     *
+     * A message can hold a whole trace (a wrapped exception, a PHP fatal
+     * error). Its `{main}` line can carry the outer location (`#1 {main} in
+     * /app/x.php:6`, a file without spaces), or message lines can follow it. Those lines are held
+     * back. When no line of their section was removed, no frame of it had
+     * arguments that did not close on their line, and a `Stack trace:`
+     * line follows them straight after a line that ends in a location, they
+     * are the rest of the message: they stay, and a new section starts at
+     * `#0`. Otherwise they are removed, except that a `{main}` line with
+     * the outer location keeps its bare `#<n> {main}`, so the section still
+     * ends there on a second pass. A removed line can be part of an
+     * argument, and an argument can forge the lines after it. A held
+     * line never parses as a frame, so 0.5.3 showed it unchanged too, and
+     * never starts with `Next `.
+     *
+     * Every other non-empty line in a section (the continuation lines of an
+     * argument, a frame with the wrong number, a forged `{main}`, `Next ` or
+     * `Stack trace:` line) is removed with its line break. Empty lines stay.
+     * Without a `{main}` line (a cut trace), lines are removed to the end.
+     * The result is stable: a second pass changes nothing.
+     */
+    public static function withoutStoredArguments(string $text): string
     {
         $lines = explode("\n", $text);
         $previous = '';
-        $inTrace = false;
-        foreach ($lines as &$line) {
-            if (str_starts_with($line, 'Next ')) {
-                $inTrace = false;
-            }
-            if (rtrim($line, "\r") === 'Stack trace:') {
-                $in = strrpos($previous, ' in ');
-                $colon = strrpos($previous, ':');
-                $inTrace = $in !== false && $colon !== false && $colon > $in + 4
-                    && ctype_digit(substr($previous, $colon + 1));
-            }
-            $previous = rtrim($line, "\r");
-            if (! $inTrace || ! str_starts_with($line, '#')) {
+        $section = self::MESSAGE;
+        $expected = '0';
+        $blank = false;
+        $held = [];
+        $clean = true;
+        $dropped = [];
+        // The bare `#<n> {main}` line of each held outer `{main}` line, by line index (see heldDropped()).
+        $bare = [];
+        foreach ($lines as $index => &$line) {
+            $plain = rtrim($line, "\r");
+            if ($section === self::MESSAGE) {
+                if ($plain === 'Stack trace:' && self::endsInLocation($previous)) {
+                    $section = self::FRAMES;
+                    $expected = '0';
+                    $clean = true;
+                }
+                $previous = $plain;
+
                 continue;
             }
-            $digits = strspn($line, '0123456789', 1);
-            if ($digits === 0 || substr($line, $digits + 1, 1) !== ' ') {
+            if ($plain === '') {
+                $blank = true;
+
                 continue;
             }
-            $location = $digits + 2;
-            if (substr_compare($line, '[internal function]: ', $location, 21) === 0) {
-                $callable = $location + 21;
-            } else {
-                $end = strpos($line, '): ', $location);
-                $open = $end === false ? false : strrpos(substr($line, $location, $end - $location), '(');
-                if ($end === false || $open === false || ! ctype_digit(substr($line, $location + $open + 1, $end - $location - $open - 1))) {
-                    continue;
+            if ($section === self::AFTER_MAIN) {
+                if ($clean && $plain === 'Stack trace:' && end($held) === $index - 1 && self::endsInLocation(rtrim($lines[$index - 1], "\r"))) {
+                    // The held lines are the rest of a message that held a trace.
+                    $held = [];
+                    $section = self::FRAMES;
+                    $expected = '0';
+                } elseif ($blank && str_starts_with($plain, 'Next ')) {
+                    array_push($dropped, ...self::heldDropped($lines, $held, $bare));
+                    $held = [];
+                    $section = self::MESSAGE;
+                    $previous = $plain;
+                } else {
+                    $blank = false;
+                    $digits = str_starts_with($plain, '#') ? strspn($plain, '0123456789', 1) : 0;
+                    // PHP writes no frame and no `Next ` header without an empty line here.
+                    if (str_starts_with($plain, 'Next ') || ($digits > 0 && substr($plain, $digits + 1, 1) === ' ' && self::frameWithoutArguments($plain, $digits + 2) !== null)) {
+                        $dropped[] = $index;
+                        // A forged line here can sit inside an argument: trust no later held line.
+                        $clean = false;
+                    } else {
+                        $held[] = $index;
+                    }
                 }
-                $callable = $end + 3;
+
+                continue;
             }
-            $arguments = $callable;
-            $depth = 0;
-            $length = strlen($line);
-            while ($arguments < $length) {
-                $character = $line[$arguments];
-                if ($depth === 0 && $character === '(') {
-                    break;
+            $main = '#'.$expected.' {main}';
+            $outer = str_starts_with($plain, $main.' in ') && self::isFileAndLine(substr($plain, strlen($main) + 4));
+            if ($plain === $main || $outer) {
+                $section = self::AFTER_MAIN;
+                $blank = false;
+                if ($outer) {
+                    // The outer location after the `{main}` line of a trace in a message.
+                    $held[] = $index;
+                    $bare[$index] = $main.(str_ends_with($line, "\r") ? "\r" : '');
                 }
-                if ($character === '{' && ($depth > 0 || substr_compare($line, '{closure:', $arguments, 9) === 0)) {
-                    $depth++;
-                } elseif ($character === '}' && $depth > 0) {
-                    $depth--;
-                }
-                $arguments++;
+
+                continue;
             }
-            if ($arguments >= $length) {
-                // An unbalanced closure name: fail closed at the first parenthesis.
-                $first = strpos($line, '(', $callable);
-                $arguments = $first === false ? $length : $first;
+            $frame = str_starts_with($plain, '#'.$expected.' ') ? self::frameWithoutArguments($plain, strlen($expected) + 2) : null;
+            if ($frame === null) {
+                $dropped[] = $index;
+                $clean = false;
+
+                continue;
             }
-            if ($arguments < $length) {
-                $line = substr($line, 0, $arguments).'()'.(str_ends_with($line, "\r") ? "\r" : '');
+            if (! str_ends_with($plain, ')')) {
+                // The arguments may go on over the next lines and forge what follows.
+                $clean = false;
             }
+            $line = $frame.(str_ends_with($line, "\r") ? "\r" : '');
+            $expected = (string) ((int) $expected + 1);
+        }
+        unset($line);
+        foreach ([...$dropped, ...self::heldDropped($lines, $held, $bare)] as $index) {
+            unset($lines[$index]);
         }
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * The held lines to remove. A held outer `{main}` line (`#<n> {main} in
+     * <file>:<line>`) is not removed: it becomes its bare `#<n> {main}` line,
+     * so its section still ends there and a second pass changes nothing.
+     *
+     * @param  array<int, string>  $lines
+     * @param  list<int>  $held
+     * @param  array<int, string>  $bare
+     * @return list<int>
+     */
+    private static function heldDropped(array &$lines, array $held, array $bare): array
+    {
+        $dropped = [];
+        foreach ($held as $index) {
+            if (isset($bare[$index])) {
+                $lines[$index] = $bare[$index];
+            } else {
+                $dropped[] = $index;
+            }
+        }
+
+        return $dropped;
+    }
+
+    /** True for `<file>:<line>` with no space in the file, as PHP appends it to a message. */
+    private static function isFileAndLine(string $text): bool
+    {
+        $colon = strrpos($text, ':');
+
+        return $colon !== false && $colon > 0 && ! str_contains($text, ' ') && ctype_digit(substr($text, $colon + 1));
+    }
+
+    /** True when the line ends in ` in <file>:<line>`, as an exception header does. */
+    private static function endsInLocation(string $line): bool
+    {
+        $in = strrpos($line, ' in ');
+        $colon = strrpos($line, ':');
+
+        return $in !== false && $colon !== false && $colon > $in + 4 && ctype_digit(substr($line, $colon + 1));
+    }
+
+    /** A frame line from its location on, cut before its arguments, or null when it is no frame. */
+    private static function frameWithoutArguments(string $line, int $location): ?string
+    {
+        if (substr_compare($line, '[internal function]: ', $location, 21) === 0) {
+            $callable = $location + 21;
+        } else {
+            $end = strpos($line, '): ', $location);
+            $open = $end === false ? false : strrpos(substr($line, $location, $end - $location), '(');
+            if ($end === false || $open === false || ! ctype_digit(substr($line, $location + $open + 1, $end - $location - $open - 1))) {
+                return null;
+            }
+            $callable = $end + 3;
+        }
+        $arguments = $callable;
+        $depth = 0;
+        $length = strlen($line);
+        while ($arguments < $length) {
+            $character = $line[$arguments];
+            if ($depth === 0 && $character === '(') {
+                break;
+            }
+            if ($character === '{' && ($depth > 0 || substr_compare($line, '{closure:', $arguments, 9) === 0)) {
+                $depth++;
+            } elseif ($character === '}' && $depth > 0) {
+                $depth--;
+            }
+            $arguments++;
+        }
+        if ($arguments >= $length) {
+            // An unbalanced closure name: fail closed at the first parenthesis.
+            $arguments = strpos($line, '(', $callable);
+            if ($arguments === false) {
+                return null;
+            }
+        }
+
+        return substr($line, 0, $arguments).'()';
     }
 
     private static function context(Throwable $e): ?string
