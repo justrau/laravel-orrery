@@ -6,6 +6,8 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-11
+
 ### Fixed
 
 - **PostgreSQL format, time zone, jsonpath and parameter values.** Masking now also hides the input value in the errors of PostgreSQL's date formatting functions (`to_date`, `to_timestamp`), of time zone input, of the jsonpath item methods and of parameter settings. In `invalid value "…" for "MM"`, only the value is hidden, so the format pattern stays readable: `invalid value "[redacted]" for "MM"`. The pattern shows only when the value ends at its first whitespace with a quote, a known pattern name follows, and nothing after the message can be part of the value: only the end of the text, Laravel's `(Connection: …)` suffix, or a line break before a PostgreSQL field line may follow, and no later text quotes at the same depth. Else the value is hidden to the end of the text, because for the patterns `TZ` and `Y,YYY` PostgreSQL shows the rest of the input, which can hold a closing quote and a pattern name. The same rule applies to `argument "…" of jsonpath item method .double() is invalid for type double precision` (also `.bigint()`, `.boolean()`, `.decimal()`, `.number()` and `.integer()`): the method and the type stay readable when the JSON value closes. In `hour "…" is invalid for the 12-hour clock`, the hour is hidden. The value in `time zone "…" not recognized` (also `numeric time zone` and `interval time zone`), in the jsonpath `datetime format is not recognized: "…"` and in `invalid value for parameter "TimeZone": "…"` is hidden to the end of the text; the parameter name stays readable. Text that only looks like these messages is hidden too: an application's own text that contains `invalid value "`, `argument "`, `time zone "`, `hour "` and a digit, or `format is not recognized: "` is now hidden from that quote on, and one that contains `invalid value for parameter "` from that quote on, or from its `": "` after a plain name, as is PostgreSQL's own `argument "…"` text about a function's argument name. As before, the dashboard applies the rules when it shows a row, and stored `exception` and `exception_message` columns keep their old text until retention removes them.
@@ -200,7 +202,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/justrau/laravel-orrery/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/justrau/laravel-orrery/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...v0.5.2
