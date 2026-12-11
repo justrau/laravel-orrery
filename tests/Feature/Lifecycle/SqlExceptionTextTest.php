@@ -540,14 +540,18 @@ final class SqlExceptionTextTest extends TestCase
             }
         };
         $before = ini_get('zend.exception_ignore_args');
+        $maxLength = ini_get('zend.exception_string_param_max_len');
         $built = [];
         try {
+            // A runner's php.ini can shorten string arguments to '...' (max_len 0): set both.
+            ini_set('zend.exception_string_param_max_len', '15');
             foreach (['0', '1'] as $ignore) {
                 ini_set('zend.exception_ignore_args', $ignore);
                 $built[$ignore] = (string) ExceptionText::columns($make())['exception'];
             }
         } finally {
             ini_set('zend.exception_ignore_args', $before === false ? '1' : $before);
+            ini_set('zend.exception_string_param_max_len', $maxLength === false ? '15' : $maxLength);
         }
         self::assertStringContainsString("('arg_canary')", $built['0']);
         self::assertStringContainsString('{main} in ', $built['1']);
