@@ -435,6 +435,9 @@ final class SqlExceptionTextTest extends TestCase
             'main with text after it' => ["#0 /app/x.php(3): f()\n#1 {main} in leak canary /a.php:1\nStack trace:\n#0 {main}\n#1 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'Next dropped after a forged main' => ["#0 /app/x.php(3): f(x)\n#1 {main}\nNext X: secret_canary\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
             'frame dropped after a forged main' => ["#0 /app/x.php(3): f(x)\n#1 {main}\n#2 /a.php(1): g('secret_canary')\nleak_canary in /a.php:1\nStack trace:\n#0 {main}", "#0 /app/x.php(3): f()\n#1 {main}"],
+            // The outer location is hidden with the held lines, and the bare `{main}` line stays, so a second pass keeps the chain.
+            'outer main dropped before Next' => ["#0 {main} in /a.php:1\n#2 /a.php(3): h('secret_canary\n#1 {main}", '#0 {main}'],
+            'outer main dropped at the end' => ["#0 {main} in /a.php:1\nheld_canary", '#0 {main}'],
             'Next without a space' => ["#0 {main}\n\nNextsecret_canary\nNext\nmore_canary", "#0 {main}\n"],
             'cut trace' => ["#0 /app/x.php(3): f(a\nsecret_canary: 'v')", '#0 /app/x.php(3): f()'],
         ];
