@@ -238,7 +238,7 @@ final class ExceptionText
      * Without a `{main}` line (a cut trace), lines are removed to the end.
      * The result is stable: a second pass changes nothing.
      */
-    private static function withoutStoredArguments(string $text): string
+    public static function withoutStoredArguments(string $text): string
     {
         $lines = explode("\n", $text);
         $previous = '';
