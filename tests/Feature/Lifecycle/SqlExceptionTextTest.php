@@ -126,6 +126,8 @@ final class SqlExceptionTextTest extends TestCase
             'format value' => ['invalid value "', '" for "MM"'],
             'time zone name' => ['time zone "', '" not recognized'],
             'format not recognized' => ['datetime format is not recognized: "', '"'],
+            'jsonpath argument' => ['argument "', '" of jsonpath item method .double() is invalid for type double precision'],
+            'parameter value' => ['invalid value for parameter "TimeZone": "', '"'],
         ];
     }
 
@@ -742,6 +744,8 @@ final class SqlExceptionTextTest extends TestCase
             'format value' => ['invalid value "'],
             'time zone name' => ['time zone "'],
             'format not recognized' => ['format is not recognized: "'],
+            'jsonpath argument' => ['argument "'],
+            'parameter value' => ['invalid value for parameter "TimeZone": "'],
         ];
     }
 
@@ -1294,6 +1298,7 @@ final class SqlExceptionTextTest extends TestCase
             'x\\\\\\" is out of range for type real; value \\\\\\"y ' => true,
             // Closed format values, each in its own JSON string, keep their patterns.
             '{"e":"invalid value \\"ab\\" for \\"MM\\""}, ' => true,
+            '{"e":"argument \\"ab\\" of jsonpath item method .double() is invalid for type double precision"}, ' => true,
             'hour "13" is invalid for the 12-hour clock; ' => true,
         ];
         // Two megabytes: a scan that is quadratic without the JIT takes about 0.7 s for one.

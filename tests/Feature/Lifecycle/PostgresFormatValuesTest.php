@@ -17,8 +17,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use stdClass;
 
 /**
- * PostgreSQL 18's formatting functions (to_date, to_timestamp, to_number), the time zone inputs and the
- * jsonpath datetime methods quote the input value in shapes that the other driver forms do not cover.
+ * PostgreSQL 18's date formatting functions (to_date, to_timestamp), the time zone inputs, the jsonpath
+ * item methods and the parameter checks quote the input value in shapes that the other driver forms do
+ * not cover.
  */
 final class PostgresFormatValuesTest extends TestCase
 {
@@ -93,6 +94,53 @@ final class PostgresFormatValuesTest extends TestCase
                 "SQLSTATE[22031]: <<Unknown error>>: 7 ERROR:  datetime format is not recognized: \"tail_canary\"\nHINT:  Use a datetime template argument to specify the input data format.",
                 'SQLSTATE[22031]: <<Unknown error>>: 7 ERROR:  datetime format is not recognized: "[redacted]',
             ],
+            'jsonpath double' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.double()')", ['{"p":"tail_canary"}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "tail_canary" of jsonpath item method .double() is invalid for type double precision',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]" of jsonpath item method .double() is invalid for type double precision',
+            ],
+            // The value is the row's JSON string: with a space in it, it can hold a closer, so it runs to the end.
+            'jsonpath double with a space' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.double()')", ['{"p":"tail canary"}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "tail canary" of jsonpath item method .double() is invalid for type double precision',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]',
+            ],
+            'jsonpath bigint' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.bigint()')", ['{"p":"tail_canary"}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "tail_canary" of jsonpath item method .bigint() is invalid for type bigint',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]" of jsonpath item method .bigint() is invalid for type bigint',
+            ],
+            'jsonpath bigint number' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.bigint()')", ['{"p":98765432109876543210}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "98765432109876543210" of jsonpath item method .bigint() is invalid for type bigint',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]" of jsonpath item method .bigint() is invalid for type bigint',
+            ],
+            'jsonpath boolean' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.boolean()')", ['{"p":"tail_canary"}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "tail_canary" of jsonpath item method .boolean() is invalid for type boolean',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]" of jsonpath item method .boolean() is invalid for type boolean',
+            ],
+            'jsonpath decimal' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.decimal()')", ['{"p":"tail_canary"}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "tail_canary" of jsonpath item method .decimal() is invalid for type numeric',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]" of jsonpath item method .decimal() is invalid for type numeric',
+            ],
+            'jsonpath number' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.number()')", ['{"p":"tail_canary"}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "tail_canary" of jsonpath item method .number() is invalid for type numeric',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]" of jsonpath item method .number() is invalid for type numeric',
+            ],
+            'jsonpath integer' => [
+                "select jsonb_path_query(cast(? as jsonb), '\$.p.integer()')", ['{"p":"tail_canary"}'],
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "tail_canary" of jsonpath item method .integer() is invalid for type integer',
+                'SQLSTATE[22036]: <<Unknown error>>: 7 ERROR:  argument "[redacted]" of jsonpath item method .integer() is invalid for type integer',
+            ],
+            // The parameter name stays readable; the value runs to the end.
+            'parameter value' => [
+                "select set_config('TimeZone', ?, false)", ['tail_canary'],
+                'SQLSTATE[22023]: Invalid parameter value: 7 ERROR:  invalid value for parameter "TimeZone": "tail_canary"',
+                'SQLSTATE[22023]: Invalid parameter value: 7 ERROR:  invalid value for parameter "TimeZone": "[redacted]',
+            ],
         ];
     }
 
@@ -154,7 +202,9 @@ final class PostgresFormatValuesTest extends TestCase
     /**
      * Rejects: keeping text after a format value that can still be part of the value: a closer inside
      * the rest of a TZ or Y,YYY input, a name that is no format pattern, text after the pattern, a later
-     * quote of the value's depth, a quote of another depth, a value with whitespace, a cut value.
+     * quote of the value's depth, a quote of another depth, a value with whitespace, a cut value; a
+     * jsonpath method or type that PostgreSQL does not name; a parameter value, or a name that is no
+     * identifier.
      * Still passes: keeping the pattern when a cut TZ value holds a false closer and then only a field
      * line without quotes (the real closer was cut off): no text check can tell that from a real message.
      */
@@ -181,6 +231,23 @@ final class PostgresFormatValuesTest extends TestCase
             'ERROR:  invalid value \\\\\\\\\\"x\\\\\\\\\\" for \\\\\\\\\\"MM\\\\\\\\\\"' => 'ERROR:  invalid value \\\\\\\\\\"[redacted]',
             // A quote in a later field line can close a TZ value that holds the message and the field line.
             "ERROR:  invalid value \"tail_canary\" for \"MM\"\nCONTEXT:  SQL function \"f\" statement 1" => 'ERROR:  invalid value "[redacted]',
+            'ERROR:  argument "tail_canary' => 'ERROR:  argument "[redacted]',
+            'ERROR:  argument "x tail_canary" of jsonpath item method .double() is invalid for type double precision' => 'ERROR:  argument "[redacted]',
+            'ERROR:  argument "tail_canary" of jsonpath item method .secret() is invalid for type double precision' => 'ERROR:  argument "[redacted]',
+            'ERROR:  argument "tail_canary" of jsonpath item method .double() is invalid for type secret' => 'ERROR:  argument "[redacted]',
+            'ERROR:  argument "tail_canary" of jsonpath item method .double() is invalid for type double precision and more' => 'ERROR:  argument "[redacted]',
+            "ERROR:  argument \"x\" of jsonpath item method .double() is invalid for type double precision\nDETAIL:  tail_canary\" of jsonpath item method .double() is invalid for type double precision" => 'ERROR:  argument "[redacted]',
+            'ERROR:  argument \\"tail_canary" of jsonpath item method .double() is invalid for type double precision' => 'ERROR:  argument \\"[redacted]',
+            // Other argument msgids quote a name: they are hidden too, as the value form cannot be told apart when cut.
+            'ERROR:  argument "seed" must be a finite value' => 'ERROR:  argument "[redacted]',
+            'ERROR:  invalid value for parameter "TimeZone": "tail_canary"' => 'ERROR:  invalid value for parameter "TimeZone": "[redacted]',
+            "ERROR:  invalid value for parameter \"TimeZone\": \"tail_canary\"\nHINT:  x" => 'ERROR:  invalid value for parameter "TimeZone": "[redacted]',
+            'ERROR:  invalid value for parameter "my.setting": 12345' => 'ERROR:  invalid value for parameter "my.setting": [redacted]',
+            'ERROR:  invalid value for parameter \\"TimeZone\\": \\"tail_canary\\"' => 'ERROR:  invalid value for parameter \\"TimeZone\\": \\"[redacted]',
+            // A parameter name that is no identifier, or a quote of another depth, hides the name too.
+            'ERROR:  invalid value for parameter "tail canary": "x"' => 'ERROR:  invalid value for parameter "[redacted]',
+            'ERROR:  invalid value for parameter "TimeZone"tail_canary' => 'ERROR:  invalid value for parameter "[redacted]',
+            'ERROR:  invalid value for parameter \\"TimeZone": "tail_canary' => 'ERROR:  invalid value for parameter \\"[redacted]',
             'ERROR:  hour "13tail_canary' => 'ERROR:  hour "[redacted]',
             'ERROR:  hour "13" tail_canary' => 'ERROR:  hour "[redacted]',
             'ERROR:  hour \\"13" is invalid for the 12-hour clock' => 'ERROR:  hour \\"[redacted]',
@@ -205,6 +272,8 @@ final class PostgresFormatValuesTest extends TestCase
             'invalid value "" for "Y,YYY"' => 'invalid value "[redacted]" for "Y,YYY"',
             'invalid value "tail"canary" for "a.m."' => 'invalid value "[redacted]" for "a.m."',
             'hour "-7" is invalid for the 12-hour clock' => 'hour "[redacted]" is invalid for the 12-hour clock',
+            'ARGUMENT "TAIL_CANARY" OF JSONPATH ITEM METHOD .INTEGER() IS INVALID FOR TYPE INTEGER' => 'ARGUMENT "[redacted]" OF JSONPATH ITEM METHOD .INTEGER() IS INVALID FOR TYPE INTEGER',
+            '{"a":"argument \\"tail_canary\\" of jsonpath item method .number() is invalid for type numeric","b":"invalid value \\"tail_canary\\" for \\"MM\\""}' => '{"a":"argument \\"[redacted]\\" of jsonpath item method .number() is invalid for type numeric","b":"invalid value \\"[redacted]\\" for \\"MM\\""}',
             "ERROR:  invalid value \"tail_canary\" for \"MM\"\r\nDETAIL:  Value must be an integer.\r\n" => "ERROR:  invalid value \"[redacted]\" for \"MM\"\r\nDETAIL:  Value must be an integer.\r\n",
             '{"a":"invalid value \\"tail_canary\\" for \\"MM\\"","b":"hour \\"13\\" is invalid for the 12-hour clock"}' => '{"a":"invalid value \\"[redacted]\\" for \\"MM\\"","b":"hour \\"[redacted]\\" is invalid for the 12-hour clock"}',
             "Duplicate entry 'tail_canary' for key 'k'; invalid value \"tail_canary\" for \"DD\"" => "Duplicate entry '[redacted]' for key 'k'; invalid value \"[redacted]\" for \"DD\"",

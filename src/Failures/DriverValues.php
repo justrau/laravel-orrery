@@ -59,6 +59,13 @@ final class DriverValues
         .'(?:%bdetail:  field requires [0-9]++ characters, but only [0-9]++ could be parsed\.'
         .'%bhint:  if your source string is not fixed-width, try using the %qfm%q modifier\.)?+'.self::END;
 
+    /**
+     * The rest of PostgreSQL 18's jsonpath message 'argument "%s" of jsonpath item method .%s() is
+     * invalid for type %s' (jsonpath_exec.c) after its value, in folded case: every method and type
+     * that the message names, then END.
+     */
+    private const JSONPATH = '/\G of jsonpath item method \.(?:bigint|boolean|decimal|double|integer|number)\(\) is invalid for type (?:bigint|boolean|double precision|integer|numeric)'.self::END;
+
     public static function redact(string $text): string
     {
         $end = strlen($text);
@@ -146,6 +153,11 @@ final class DriverValues
         // A caseless search without the JIT can scan to the end for each line: search a folded copy.
         $folded = strtolower($text);
         $start = min($start, self::formatValues($folded, $closed));
+        // 'invalid value for parameter "%s": "%s"' (guc.c, also with an unquoted number): the name, an
+        // identifier, stays readable and the value runs to the end; any other name is hidden with it.
+        if (preg_match('/invalid value for parameter ('.self::QUOTE.')(?:[a-z0-9_$.]++\1: (?:\1)?+)?+/', $folded, $match, PREG_OFFSET_CAPTURE) === 1) {
+            $start = min($start, $match[0][1] + strlen($match[0][0]));
+        }
         $start = min($start, self::delimitedStart($folded, '/key \(/', '/\)=\(/'));
         $start = min($start, self::delimitedStart($folded, '/invalid input syntax for (?:type )?|invalid input value for enum /', '/: '.self::QUOTE.'/'));
 
@@ -269,28 +281,47 @@ final class DriverValues
             $offset = $close + strlen($closer);
         }
 
-        // 'invalid value "%s" for "%s"': PostgreSQL cuts the value at its first whitespace, except for
-        // the patterns TZ and Y,YYY, whose value is the rest of the input. So the value closes only at
-        // its first whitespace, with a quote of its own depth before it and a whole message after it.
+        // 'invalid value "%s" for "%s"': PostgreSQL cuts the value at its first whitespace when no
+        // allowed value matches, copies the field's length (at most 6 characters, which can hold a
+        // space) for an integer, and shows the rest of the input for the patterns TZ and Y,YYY.
+        $start = min($start, self::closedValues($folded, 'invalid value ', self::FORMAT, $closed));
+
+        // 'argument "%s" of jsonpath item method .%s() is invalid for type %s': the value is the
+        // JSON item as text, which can hold any character.
+        $start = min($start, self::closedValues($folded, 'argument ', self::JSONPATH, $closed));
+        usort($closed, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+
+        return $start;
+    }
+
+    /**
+     * The values that $opener and a quote open, up to the first one that does not close. A value
+     * closes only at its first whitespace, with a quote of its own depth before it and the rest of a
+     * whole message ($pattern) after it: a value with whitespace can hold a false closer, so it runs
+     * to the end. Each closed value goes to $closed; the offset of the first other value is returned,
+     * or the text length.
+     *
+     * @param  list<array{int, int}>  $closed
+     */
+    private static function closedValues(string $folded, string $opener, string $pattern, array &$closed): int
+    {
         $offset = 0;
-        while (preg_match('/invalid value '.self::QUOTE.'/', $folded, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
+        while (preg_match('/'.$opener.self::QUOTE.'/', $folded, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
             $value = $match[0][1] + strlen($match[0][0]);
-            $quote = substr($match[0][0], 14);
+            $quote = substr($match[0][0], strlen($opener));
             $slashes = strlen($quote) - 1;
             $space = $value + strcspn($folded, " \t\n\r\f\v", $value);
             $end = $space - 1 - $slashes >= $value && $folded[$space - 1] === '"' && self::backslashesBefore($folded, $space - 1, $value) === $slashes
-                ? self::wholeMessageEnd($folded, $space, $quote, self::FORMAT)
+                ? self::wholeMessageEnd($folded, $space, $quote, $pattern)
                 : null;
             if ($end === null) {
-                $start = min($start, $value);
-                break;
+                return $value;
             }
             $closed[] = [$value, $space - 1 - $slashes];
             $offset = $end;
         }
-        usort($closed, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
 
-        return $start;
+        return strlen($folded);
     }
 
     /**
