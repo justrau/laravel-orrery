@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Added
+
+- **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
+
 ## [0.5.5] - 2026-12-11
 
 ### Fixed

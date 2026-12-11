@@ -11,7 +11,7 @@ import {countOf, num, overLimitSinceText} from '../../support/queue-card.js';
 import {queuePath} from '../../support/redirects.js';
 import {readStored, removeStored, writeStored} from '../../support/storage.js';
 import {slotStarts, slotValue} from '../../support/series.js';
-import {formatCount, formatDuration, formatHourMinuteZoned, formatLimit, formatTimeRangeZoned, relativeTime} from '../../support/time.js';
+import {formatCompactCount, formatCount, formatDuration, formatDurationShort, formatLimit, formatTimeRangeZoned, relativeTime} from '../../support/time.js';
 import {groupCountAtLeast, groupQueueNames} from '../../support/group-row.js';
 import {
     groupSinceText,
@@ -362,6 +362,11 @@ export function throughputBuckets(throughput) {
  * a null value) is not counted as zero: the total is then "at least".
  */
 export function completedInWindow(throughput) {
+    return windowTotal(throughput, 'completed');
+}
+
+/** The total of one throughput series over the window: { count, atLeast }, or null (completedInWindow()). */
+function windowTotal(throughput, series) {
     if (!throughput) return null;
 
     const from = num(throughput.from);
@@ -371,12 +376,12 @@ export function completedInWindow(throughput) {
     if (from === null || to === null) return null;
 
     const byStart = new Map(throughputBuckets(throughput).map(bucket => [bucket.at, bucket]));
-    const retention = retentionOf(throughput, 'completed');
+    const retention = retentionOf(throughput, series);
     let count = 0;
     let atLeast = false;
 
     slotStarts(from, to, size).forEach(at => {
-        const value = slotValue(byStart.get(at), 'completed', at, retention, size);
+        const value = slotValue(byStart.get(at), series, at, retention, size);
 
         if (value === null) {
             atLeast = true;
@@ -386,6 +391,95 @@ export function completedInWindow(throughput) {
     });
 
     return {count, atLeast};
+}
+
+/**
+ * A tile of a total: the count, "at least" for a lower bound, and unknown
+ * when nothing is known. "At least 0" says nothing, so it is unknown too.
+ */
+function totalTile(key, label, total) {
+    if (!total || (total.atLeast && total.count === 0)) return {key, label, value: null, atLeast: false, unknown: true};
+
+    return {key, label, value: total.count, atLeast: total.atLeast, unknown: false};
+}
+
+/**
+ * The ready jobs and the longest wait of the workload rows: { ready,
+ * wait }, each { count, atLeast } or null. A row with an unknown backlog,
+ * or with ready jobs but no oldest age, is not counted as zero: the value
+ * is then "at least". A row with no ready jobs waits 0 s. A queue with a
+ * definite pause is left out of the wait (its jobs wait on purpose, as in
+ * attentionItems()); an unknown or possible pause still counts.
+ */
+function workloadTotals(workload) {
+    if (!Array.isArray(workload)) return {ready: null, wait: null};
+
+    const ready = {count: 0, atLeast: false};
+    const wait = {count: 0, atLeast: false};
+
+    workload.forEach(row => {
+        const length = row && row.backlog_unknown !== true ? num(row.length) : null;
+        const age = length !== null && length > 0 ? num(row.oldest_age) : 0;
+
+        if (length === null) ready.atLeast = true;
+        else ready.count += length;
+
+        if (pauseState(row).paused) return;
+
+        if (length === null || age === null) wait.atLeast = true;
+        else wait.count = Math.max(wait.count, age);
+    });
+
+    return {ready, wait};
+}
+
+/** From this wait on, the wait tile drops the seconds. */
+const WAIT_SECONDS_SHOWN_BELOW = 600;
+
+/**
+ * A wait for a tile, on one line: "9m 41s" below 10 minutes, then whole
+ * minutes ("24m", "2h 5m"), so "≥ 24m" fits a tile at 768 px.
+ */
+function waitText(seconds) {
+    return formatDurationShort(seconds < WAIT_SECONDS_SHOWN_BELOW ? seconds : Math.floor(seconds / 60) * 60);
+}
+
+/**
+ * The headline tiles of the Overview (StatTiles): { tiles, stale }.
+ *
+ * - Completed and Failed, last hour: the totals of the Overview's
+ *   throughput read (60 minutes), "at least" when a minute is unknown,
+ *   compact ("123k", a lower bound rounded down), so a large total fits;
+ *   so is Jobs ready.
+ *   The failed value is coloured only when it is known to be above 0.
+ * - Jobs ready: the sum of the workload rows' `length`; Longest wait: the
+ *   largest `oldest_age` (workloadTotals()), as waitText().
+ * - Workers: the shell's live worker rows.
+ *
+ * A part that has not answered, or whose first read failed, is unknown
+ * ("—"), never 0. `stale` is true while one of the reads failed: the row
+ * then shows its last data.
+ */
+export function overviewTiles({workload = null, workers = null, throughput = null, workloadError = false, workersError = false, throughputError = false} = {}) {
+    const completed = totalTile('completed', 'Completed, last hour', windowTotal(throughput, 'completed'));
+    const failed = totalTile('failed', 'Failed, last hour', windowTotal(throughput, 'failed'));
+    const totals = workloadTotals(workload);
+    const ready = totalTile('ready', 'Jobs ready', totals.ready);
+    const wait = totalTile('wait', 'Longest wait', totals.wait);
+    const count = Array.isArray(workers) ? {count: workers.length, atLeast: false} : null;
+
+    failed.tone = !failed.unknown && failed.value > 0 ? 'danger' : null;
+
+    [completed, failed, ready].forEach(tile => {
+        if (!tile.unknown) tile.value = formatCompactCount(tile.value, {down: tile.atLeast});
+    });
+
+    if (!wait.unknown) wait.value = waitText(wait.value);
+
+    return {
+        tiles: [completed, failed, ready, wait, totalTile('workers', 'Workers', count)],
+        stale: !!(workloadError || workersError || throughputError),
+    };
 }
 
 /** The minutes that the rate of throughputRate() averages. */
