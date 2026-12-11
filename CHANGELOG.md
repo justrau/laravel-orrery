@@ -6,6 +6,8 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-11
+
 ### Fixed
 
 - **Arguments over several lines in stored traces.** A trace stored before 0.5.1 can hold a frame argument that runs over several lines. PHP escapes line breaks in string arguments, but it writes a named argument's key as it is, and an exception class that overrides `__toString()` can write any text. The dashboard removed the argument only on the frame's own line and showed the lines after it. The dashboard now shows a stored trace only in PHP's own layout. After a `Stack trace:` line that follows a line ending in ` in <file>:<line>`, it keeps: each frame line numbered one above the frame before it (`#0` first), without its arguments; the `#<n> {main}` line with the next number; and after that line, empty lines and then a `Next ` header after an empty line, which starts the next exception. It hides every other non-empty line up to the next exception, and to the end of the text when the trace has no `{main}` line. So a line inside an argument that looks like a frame, a `{main}` line, a `Next ` header or a `Stack trace:` line no longer shows. A message that holds a whole trace, such as a wrapped exception or a PHP fatal error in a process's output, still shows the lines after that trace's `{main}` line and the real trace after them, when no line of the embedded trace or after its `{main}` line was hidden and each of its frames closes its arguments on its own line. A `{main}` line followed by the outer location is read as the end of the embedded trace only when the file name has no spaces. When a message holds a trace that was cut inside a frame, the lines after that frame can now be hidden too. The SQL and database value masking now runs after the arguments are removed, so a SQL statement in an argument no longer hides the frames and the exception after it.
@@ -194,7 +196,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/justrau/laravel-orrery/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/justrau/laravel-orrery/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/justrau/laravel-orrery/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/justrau/laravel-orrery/compare/v0.5.0...v0.5.1
