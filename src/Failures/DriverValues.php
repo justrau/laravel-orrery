@@ -12,7 +12,7 @@ final class DriverValues
 
     /**
      * The backslashes before a quote that plain text and text JSON-encoded one to four times give.
-     * Only these depths compile a pattern from NAMED or FORMAT, so a worker caches at most ten of them.
+     * Only these depths compile a pattern from NAMED, FORMAT or JSONPATH, so a worker caches at most fifteen of them.
      */
     private const NAMED_DEPTHS = [0, 1, 3, 7, 15];
 
