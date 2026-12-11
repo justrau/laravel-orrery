@@ -123,6 +123,11 @@ final class SqlExceptionTextTest extends TestCase
             'convert string' => ["Cannot convert string '", "' from binary to utf8mb4"],
             'illegal value' => ["Illegal double '", "' value found during parsing"],
             'foreign record' => ["Foreign key constraint for table 'parent', record '", "' would lead to a duplicate entry in table 'child', key 'child_unique'"],
+            'format value' => ['invalid value "', '" for "MM"'],
+            'time zone name' => ['time zone "', '" not recognized'],
+            'format not recognized' => ['datetime format is not recognized: "', '"'],
+            'jsonpath argument' => ['argument "', '" of jsonpath item method .double() is invalid for type double precision'],
+            'parameter value' => ['invalid value for parameter "TimeZone": "', '"'],
         ];
     }
 
@@ -736,6 +741,11 @@ final class SqlExceptionTextTest extends TestCase
             'timestamp' => ['timestamp out of range: "'],
             'time zone' => ['time zone displacement out of range: "'],
             'float range state' => ['SQLSTATE[22003]: Numeric value out of range: 7 ERROR:  "'],
+            'format value' => ['invalid value "'],
+            'time zone name' => ['time zone "'],
+            'format not recognized' => ['format is not recognized: "'],
+            'jsonpath argument' => ['argument "'],
+            'parameter value' => ['invalid value for parameter "TimeZone": "'],
         ];
     }
 
@@ -1286,6 +1296,10 @@ final class SqlExceptionTextTest extends TestCase
             'Token \\\\"x; ' => false,
             'invalid input syntax for type t: \\\\\\\\x; ' => false,
             'x\\\\\\" is out of range for type real; value \\\\\\"y ' => true,
+            // Closed format values, each in its own JSON string, keep their patterns.
+            '{"e":"invalid value \\"ab\\" for \\"MM\\""}, ' => true,
+            '{"e":"argument \\"ab\\" of jsonpath item method .double() is invalid for type double precision"}, ' => true,
+            'hour "13" is invalid for the 12-hour clock; ' => true,
         ];
         // Two megabytes: a scan that is quadratic without the JIT takes about 0.7 s for one.
         $texts = array_map(fn (string $unit): string => substr(str_repeat($unit, (int) ceil(2_097_152 / strlen($unit))), 0, 2_097_152), array_keys($units));
