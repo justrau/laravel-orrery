@@ -167,7 +167,9 @@ final class PostgresFormatValuesTest extends TestCase
             $row = $this->record($exception);
             self::assertStringStartsWith($masked, $row->exception_message);
             // The first binding is the input value; a second one is the format pattern, which stays readable.
-            self::assertStringNotContainsString($bindings[0], $row->exception_message);
+            // Only the message before the connection suffix: a database name or port can hold the same digits.
+            $message = explode(' (Connection: ', $row->exception_message, 2)[0];
+            self::assertStringNotContainsString($bindings[0], $message);
         }
     }
 
