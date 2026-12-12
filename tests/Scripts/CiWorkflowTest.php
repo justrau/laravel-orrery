@@ -254,7 +254,7 @@ final class CiWorkflowTest extends TestCase
      * Rejects: a CI database service that keeps its data on the runner disk (no --tmpfs, or a
      * tmpfs on another directory than the data directory of the local server of its engine).
      * Every test migrates and rolls back, and on disk each DDL statement waits for fsync.
-     * Still passes: a tmpfs too small for the run (Docker sizes it at half the runner memory).
+     * Still passes: a tmpfs too small for the run (without a size, Docker gives it half the runner memory).
      */
     public function test_every_service_keeps_its_data_in_a_tmpfs_like_the_local_server(): void
     {
@@ -268,7 +268,7 @@ final class CiWorkflowTest extends TestCase
                     $tmpfs = array_values(array_filter($compose[$name]['volumes'], static fn (array $volume): bool => $volume['type'] === 'tmpfs'));
                     self::assertCount(1, $tmpfs, "the local {$name} server");
                     self::assertMatchesRegularExpression(
-                        '/(^|\s)--tmpfs '.preg_quote($tmpfs[0]['target'], '/').'(\s|$)/',
+                        '/(^|\s)--tmpfs '.preg_quote($tmpfs[0]['target'], '/').'(:\S*)?(\s|$)/',
                         (string) ($service['options'] ?? ''),
                         basename($file)." {$id} {$name}: the data directory is not a tmpfs",
                     );
