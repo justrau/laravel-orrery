@@ -212,6 +212,7 @@ final class Options
         public readonly bool $quick = false,
         public readonly bool $memoryOnly = false,
         public readonly bool $dbGiven = false,
+        public readonly bool $onlyServers = false,
     ) {}
 
     /**
@@ -240,7 +241,7 @@ final class Options
                 continue;
             }
 
-            if (in_array($argument, ['--no-lowest', '--no-latest', '--dry-run', '--ci', '--all-fresh', '--quick', '--memory-only'], true)) {
+            if (in_array($argument, ['--no-lowest', '--no-latest', '--dry-run', '--ci', '--all-fresh', '--quick', '--memory-only', '--only-servers'], true)) {
                 $flags[$argument] = true;
 
                 continue;
@@ -250,7 +251,7 @@ final class Options
         }
 
         if (isset($flags['--quick'])) {
-            foreach (['--php' => isset($values['php']), '--laravel' => isset($values['laravel']), '--no-lowest' => isset($flags['--no-lowest']), '--no-latest' => isset($flags['--no-latest']), '--memory-only' => isset($flags['--memory-only'])] as $option => $given) {
+            foreach (['--php' => isset($values['php']), '--laravel' => isset($values['laravel']), '--no-lowest' => isset($flags['--no-lowest']), '--no-latest' => isset($flags['--no-latest']), '--memory-only' => isset($flags['--memory-only']), '--only-servers' => isset($flags['--only-servers'])] as $option => $given) {
                 if ($given) {
                     throw new UsageError("--quick selects its own legs, so it takes no {$option}");
                 }
@@ -263,7 +264,15 @@ final class Options
             throw new UsageError('--memory-only runs in-memory SQLite only, so it takes no --db other than sqlite');
         }
 
+        if (isset($flags['--only-servers']) && isset($flags['--memory-only'])) {
+            throw new UsageError('--only-servers and --memory-only leave no run together');
+        }
+
         $db = isset($flags['--memory-only']) ? ['sqlite'] : self::list($values['db'] ?? implode(',', DEFAULT_ENGINES), ENGINES, 'db');
+
+        if (isset($flags['--only-servers']) && array_intersect($db, SERVER_ENGINES) === []) {
+            throw new UsageError('--only-servers runs only server engines, so it needs a server engine in --db');
+        }
         $mirror = self::list($values['mirror'] ?? implode(',', MIRRORS), MIRRORS, 'mirror');
         $variants = self::list($values['variants'] ?? implode(',', VARIANTS), VARIANTS, 'variants');
 
@@ -322,6 +331,7 @@ final class Options
             isset($flags['--quick']),
             isset($flags['--memory-only']),
             isset($values['db']),
+            isset($flags['--only-servers']),
         );
     }
 
@@ -478,6 +488,7 @@ final class Leg
      * @param  bool  $scripts  run the scripts and workbench groups; else only the workbench group
      * @param  bool  $docker  run the docker group, after every leg of the matrix
      * @param  bool  $memoryOnly  run only the in-memory SQLite runs of each variant (--memory-only)
+     * @param  bool  $onlyServers  run only the server runs of each variant (--only-servers)
      */
     public function __construct(
         public readonly string $php,
@@ -490,6 +501,7 @@ final class Leg
         public readonly bool $scripts = true,
         public readonly bool $docker = false,
         public readonly bool $memoryOnly = false,
+        public readonly bool $onlyServers = false,
     ) {}
 
     public function id(): string
@@ -528,6 +540,12 @@ final class Leg
         $units = [];
 
         foreach ($this->variants as $variant) {
+            if ($this->onlyServers) {
+                $units[] = new Unit($this, $variant->label(), Unit::suffix($variant), $this->serverRuns($variant));
+
+                continue;
+            }
+
             $runs = [];
 
             if (in_array('sqlite', $this->engines, true)) {
@@ -549,7 +567,9 @@ final class Leg
             $units[] = new Unit($this, $variant->label(), Unit::suffix($variant), $runs);
         }
 
-        if ($this->memoryOnly) {
+        // --only-servers (a CI job of the server engines) leaves the
+        // scripts or workbench unit to the SQLite job.
+        if ($this->memoryOnly || $this->onlyServers) {
             return $units;
         }
 
@@ -588,10 +608,21 @@ final class Leg
      */
     private function fileAndServerRuns(Variant $variant): array
     {
-        $runs = [
+        return [
             new RunSpec($variant, 'sqlite', 'file', 'suite', [], [], $this->fileSchema),
             new RunSpec($variant, 'sqlite', 'file', 'groups', REQUIRED_GROUPS, [], $this->fileSchema),
+            ...$this->serverRuns($variant),
         ];
+    }
+
+    /**
+     * The suite and the required groups on each selected server engine.
+     *
+     * @return list<RunSpec>
+     */
+    private function serverRuns(Variant $variant): array
+    {
+        $runs = [];
 
         foreach ($this->engines as $engine) {
             if ($engine !== 'sqlite') {
@@ -751,8 +782,9 @@ final class Plan
                 $fileFresh ? SCHEMA_FRESH : SCHEMA_REUSE,
                 $serverFresh ? SCHEMA_FRESH : SCHEMA_REUSE,
                 $lowest || ($scripts[$php] ?? null) === $laravel,
-                ! $options->ci && $hasServer && ($options->quick ? $id === QUICK_DOCKER_LEG : ($docker[$php] ?? null) === $key),
+                ! $options->ci && ! $options->onlyServers && $hasServer && ($options->quick ? $id === QUICK_DOCKER_LEG : ($docker[$php] ?? null) === $key),
                 $options->memoryOnly,
+                $options->onlyServers,
             );
         }
 
@@ -2637,6 +2669,7 @@ final class MatrixCommand
         Usage: bin/matrix [--php=8.3,8.4,8.5] [--laravel=12,13] [--db=sqlite,mysql,pgsql,mariadb]
                           [--mirror=same,separate] [--variants=same/none,...]
                           [--no-lowest] [--no-latest] [--quick] [--all-fresh] [--memory-only]
+                          [--only-servers]
                           [--dry-run] [--php-binary=<version>=<path>]... [--composer=<path>]
                           [--run-id=<id>] [--timeout=<seconds>] [--slot-wait=<seconds>] [--ci]
 
@@ -2681,6 +2714,12 @@ final class MatrixCommand
                                      groups on in-memory SQLite: no file or server run,
                                      no scripts, workbench or docker group (the quick
                                      CI tier). Implies --db=sqlite; not with --quick
+          --only-servers             each variant runs only the suite and the required
+                                     groups on the server engines of --db: no in-memory
+                                     or file SQLite run, no scripts, workbench or docker
+                                     group (the server jobs of the quick CI tier). Needs
+                                     a server engine in --db; not with --quick or
+                                     --memory-only
           --variants=<labels>        the variants to run, from same/none,
                                      separate/none, same/prefix, separate/prefix
                                      (default: all); with --mirror, a variant runs
