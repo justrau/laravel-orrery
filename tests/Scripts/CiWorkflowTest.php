@@ -251,6 +251,35 @@ final class CiWorkflowTest extends TestCase
     }
 
     /**
+     * Rejects: a CI database service that keeps its data on the runner disk (no --tmpfs, or a
+     * tmpfs on another directory than the data directory of the local server of its engine).
+     * Every test migrates and rolls back, and on disk each DDL statement waits for fsync.
+     * Still passes: a tmpfs too small for the run (without a size, Docker gives it half the runner memory).
+     */
+    public function test_every_service_keeps_its_data_in_a_tmpfs_like_the_local_server(): void
+    {
+        $compose = Yaml::parseFile(self::root().'/docker/testing/compose.yaml')['services'];
+        $seen = 0;
+
+        foreach (glob(self::root().'/.github/workflows/*.yml') ?: [] as $file) {
+            foreach (self::workflow(basename($file))['jobs'] as $id => $job) {
+                foreach ($job['services'] ?? [] as $name => $service) {
+                    $seen++;
+                    $tmpfs = array_values(array_filter($compose[$name]['volumes'], static fn (array $volume): bool => $volume['type'] === 'tmpfs'));
+                    self::assertCount(1, $tmpfs, "the local {$name} server");
+                    self::assertMatchesRegularExpression(
+                        '/(^|\s)--tmpfs '.preg_quote($tmpfs[0]['target'], '/').'(:\S*)?(\s|$)/',
+                        (string) ($service['options'] ?? ''),
+                        basename($file)." {$id} {$name}: the data directory is not a tmpfs",
+                    );
+                }
+            }
+        }
+
+        self::assertGreaterThanOrEqual(6, $seen);
+    }
+
+    /**
      * Rejects: a workflow that grants more than read access to the contents, that keeps the
      * checkout credentials, or that uses an action by a tag or a branch instead of a commit SHA.
      * Still passes: a SHA that is not the commit of the release its comment names.
