@@ -26,9 +26,9 @@
  *      required groups, then the required groups (harness, process,
  *      process-control) explicitly with --group, on the selected engines
  *      (in-memory SQLite, MySQL, Postgres, and MariaDB on MARIADB_LEGS or
- *      with --db) and always on file SQLite (the
+ *      with --db) and on file SQLite (the
  *      suite and the required groups, so a test that runs only on a SQLite
- *      file runs too). Only the members of the shared-database group may
+ *      file runs too), except with --only-servers. Only the members of the shared-database group may
  *      skip, and only on in-memory SQLite. The schema mode of each run is in
  *      SCHEMA_FRESH's comment. The MySQL and Postgres runs use the unit's
  *      database name with bin/test --drop-database, so each run's lease drops
@@ -559,7 +559,8 @@ final class Leg
             // server engines. The file suite runs the tests that skip in
             // memory and on the servers. No engine skip: only in-memory
             // SQLite may skip the shared-database members. --memory-only
-            // (the quick CI tier) leaves them out.
+            // (the quick CI tier) leaves them out, and --only-servers (the
+            // server jobs of the quick tier, whose SQLite job runs them).
             if (! $this->memoryOnly) {
                 $runs = [...$runs, ...$this->fileAndServerRuns($variant)];
             }

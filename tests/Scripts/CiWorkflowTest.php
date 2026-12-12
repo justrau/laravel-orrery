@@ -145,6 +145,7 @@ final class CiWorkflowTest extends TestCase
         self::assertStringContainsString('bin/matrix --ci ', $script);
         self::assertStringContainsString('--php=8.5 --laravel=13 --no-lowest --variants=same/none "--db=${DB}"', $script);
         self::assertStringContainsString('scope=(--only-servers)', $script);
+        self::assertStringContainsString('"--db=${DB}" ${scope[@]+"${scope[@]}"} \\', $script, 'the scope reaches bin/matrix');
         self::assertStringContainsString('if [ "$ONLY_SERVERS" = true ]', $script);
         self::assertStringNotContainsString('--memory-only', $script);
         self::assertStringNotContainsString('--schema=reuse', $script);
