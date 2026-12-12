@@ -8,7 +8,10 @@
 #   Laravel 12 and 13 on PHP 8.5. Each runs the suite and the required groups;
 #   the lowest legs also check that Composer resolved the declared floors.
 # - engines: the latest Laravel 13 on PHP 8.5 on in-memory SQLite, a SQLite
-#   file, MySQL and Postgres, every run fresh. The provisioning is the one of
+#   file, MySQL and Postgres, every run fresh, as three parallel jobs: SQLite
+#   (memory, file and the scripts and workbench groups), MySQL and Postgres
+#   (bin/matrix --only-servers). Together they run the runs of one
+#   bin/matrix --ci leg on every engine. The provisioning is the one of
 #   tests.yml (its header comment has the contract).
 # The full matrix is tests.yml (nightly), the latest framework releases are
 # framework-latest.yml (weekly).
@@ -146,9 +149,17 @@ jobs:
           if-no-files-found: warn
 
   engines:
-    name: PHP 8.5, Laravel 13, latest, every engine
+    name: PHP 8.5, Laravel 13, latest, ${{ matrix.engine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: SQLite, db: sqlite, only_servers: false}
+          - {engine: MySQL, db: mysql, only_servers: true}
+          - {engine: Postgres, db: pgsql, only_servers: true}
 
     services:
       mysql:
@@ -183,7 +194,9 @@ jobs:
           --health-start-period 30s
 
     env:
-      ORRERY_TEST_DATABASE: orrery_ci_${{ github.run_id }}_q
+      ORRERY_TEST_DATABASE: orrery_ci_${{ github.run_id }}_q_${{ matrix.db }}
+      DB: ${{ matrix.db }}
+      ONLY_SERVERS: ${{ matrix.only_servers }}
 
     steps:
       - name: Check out
@@ -227,11 +240,15 @@ jobs:
 
           echo "ORRERY_TEST_TOKEN=${token}" >>"$GITHUB_ENV"
 
-      - name: Run the leg on every engine
+      - name: Run the leg on its engine
         run: |
           set -euo pipefail
+          scope=()
+          if [ "$ONLY_SERVERS" = true ]; then
+            scope=(--only-servers)
+          fi
           bin/matrix --ci --run-id=ci \
-            --php=8.5 --laravel=13 --no-lowest --variants=same/none \
+            --php=8.5 --laravel=13 --no-lowest --variants=same/none "--db=${DB}" ${scope[@]+"${scope[@]}"} \
             "--php-binary=8.5=$(command -v php)" \
             "--composer=$(command -v composer)"
 
@@ -239,6 +256,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quick-engines-php8.5-laravel13-latest
+          name: quick-engines-php8.5-laravel13-latest-${{ matrix.db }}
           path: .matrix/ci/
           if-no-files-found: warn
