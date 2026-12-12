@@ -157,7 +157,10 @@ jobs:
           MYSQL_ROOT_PASSWORD: orrery
         ports:
           - 33106:3306
+        # The data is in a tmpfs, as on the local test servers (docker/testing/compose.yaml):
+        # every test migrates and rolls back, and on the runner disk each DDL statement waits for fsync.
         options: >-
+          --tmpfs /var/lib/mysql
           --health-cmd "mysqladmin ping --host=127.0.0.1 --user=root --password=orrery --silent"
           --health-interval 5s
           --health-timeout 5s
@@ -169,7 +172,10 @@ jobs:
           POSTGRES_PASSWORD: orrery
         ports:
           - 54336:5432
+        # The data is in a tmpfs, as on the local test servers (docker/testing/compose.yaml):
+        # every test migrates and rolls back, and on the runner disk each DDL statement waits for fsync.
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready --host=127.0.0.1 --username=postgres --dbname=postgres"
           --health-interval 5s
           --health-timeout 5s
