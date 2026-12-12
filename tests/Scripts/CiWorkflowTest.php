@@ -93,10 +93,13 @@ final class CiWorkflowTest extends TestCase
     /**
      * Rejects: a quick tier that a push to main or a pull request does not start, that runs for a
      * docs-only change, that a newer push does not cancel, that drops one of the four in-memory legs
-     * or runs them on the full engine set (no --memory-only), that leaves out the engine job, Pint,
-     * static analysis or the JavaScript tests and the dist/ check (with pnpm).
-     * Still passes: a leg that passes --memory-only but whose bin/matrix ignores it (MatrixRunnerTest
-     * guards that).
+     * or runs them on the full engine set (no --memory-only), that leaves out the engine jobs, Pint,
+     * static analysis or the JavaScript tests and the dist/ check (with pnpm), that drops an engine
+     * from the engine jobs or runs one in two of them (a server job without --only-servers, or the
+     * SQLite job with it), that lets one engine job cancel the others, or that gives two engine jobs
+     * one database or artifact name.
+     * Still passes: a leg that passes --memory-only or --only-servers but whose bin/matrix ignores it
+     * (MatrixRunnerTest guards that).
      */
     public function test_the_quick_tier_runs_on_pushes_and_pull_requests_with_the_fast_legs(): void
     {
@@ -121,12 +124,36 @@ final class CiWorkflowTest extends TestCase
 
         $engines = $jobs['engines'];
         self::assertSame(['mysql', 'postgres'], array_keys($engines['services']));
+        self::assertFalse($engines['strategy']['fail-fast'], 'one failing engine must not cancel the others');
+        $entries = $engines['strategy']['matrix']['include'];
+        self::assertArrayNotHasKey('db', $engines['strategy']['matrix'], 'a matrix axis besides include adds jobs');
+        $selected = array_column($entries, 'db');
+        sort($selected);
+        self::assertSame(['mysql', 'pgsql', 'sqlite'], $selected, 'the engine jobs together run every engine, each once');
+
+        foreach ($entries as $entry) {
+            self::assertSame($entry['db'] !== 'sqlite', $entry['only_servers'], "{$entry['db']}: a server job runs only its server runs, the SQLite job the rest");
+        }
+
+        self::assertCount(count($entries), array_unique(array_column($entries, 'engine')), 'two engine jobs share a name');
+        self::assertStringContainsString('${{ matrix.engine }}', $engines['name']);
+        self::assertSame('orrery_ci_${{ github.run_id }}_q_${{ matrix.db }}', $engines['env']['ORRERY_TEST_DATABASE']);
+        self::assertSame('${{ matrix.db }}', $engines['env']['DB']);
+        self::assertSame('${{ matrix.only_servers }}', $engines['env']['ONLY_SERVERS']);
+
         $script = implode("\n", array_column($engines['steps'], 'run'));
         self::assertStringContainsString('bin/matrix --ci ', $script);
-        self::assertStringContainsString('--php=8.5 --laravel=13 --no-lowest', $script);
+        self::assertStringContainsString('--php=8.5 --laravel=13 --no-lowest --variants=same/none "--db=${DB}"', $script);
+        self::assertStringContainsString('scope=(--only-servers)', $script);
+        self::assertStringContainsString('"--db=${DB}" ${scope[@]+"${scope[@]}"} \\', $script, 'the scope reaches bin/matrix');
+        self::assertStringContainsString('if [ "$ONLY_SERVERS" = true ]', $script);
         self::assertStringNotContainsString('--memory-only', $script);
-        self::assertStringNotContainsString('--db=', $script, 'the engine job runs every engine');
         self::assertStringNotContainsString('--schema=reuse', $script);
+        $runScripts = implode("\n", array_filter(array_column($engines['steps'], 'run'), static fn (string $run): bool => str_contains($run, 'bin/matrix')));
+        self::assertStringNotContainsString('${{', $runScripts, 'values reach the script through env:, never a template expression');
+
+        $artifact = array_values(array_filter($engines['steps'], static fn (array $step): bool => str_starts_with((string) ($step['uses'] ?? ''), 'actions/upload-artifact')))[0];
+        self::assertStringEndsWith('-${{ matrix.db }}', $artifact['with']['name'], 'two engine jobs would upload one artifact name');
     }
 
     /**

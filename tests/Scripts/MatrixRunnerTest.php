@@ -8,6 +8,8 @@ use Justrau\Orrery\Tests\Scripts\Concerns\RunsScripts;
 use OrreryMatrix\Leg;
 use OrreryMatrix\LegResult;
 use OrreryMatrix\LockRules;
+use OrreryMatrix\Options;
+use OrreryMatrix\Plan;
 use OrreryMatrix\Variant;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -812,6 +814,85 @@ final class MatrixRunnerTest extends TestCase
     }
 
     /**
+     * Rejects: an --only-servers leg that still runs in-memory SQLite or a SQLite file, the scripts or
+     * workbench unit or the docker group, that drops the server suite or the server required groups,
+     * that runs another schema mode than fresh with --ci, or that loses the provisioned database.
+     * Still passes: an --only-servers leg whose server runs take as long as before (the test counts
+     * runs, not time).
+     */
+    public function test_only_servers_runs_only_the_server_suite_and_groups(): void
+    {
+        $token = str_repeat('cd', 16);
+        $run = $this->matrix(['--ci', '--only-servers', '--php=8.5', '--laravel=13', '--no-lowest', '--db=mysql'], [
+            'CI' => 'true',
+            'ORRERY_TEST_DATABASE' => 'orrery_ci_123_q_mysql',
+            'ORRERY_TEST_TOKEN' => $token,
+        ]);
+
+        self::assertSame(0, $run['exit'], $run['stdout'].$run['stderr']);
+        $leg = $this->onlyLeg($run, 'php8.5-laravel13');
+        self::assertSame(['same-none.mysql.suite', 'same-none.mysql.groups'], array_column($leg['runs'], 'run'));
+        self::assertSame(['orrery_ci_123_q_mysql'], array_values(array_filter($leg['databases'])));
+
+        foreach ($this->callsOf('bin/test') as $call) {
+            if (! str_ends_with($call['run'], '/list')) {
+                self::assertSame('mysql', $call['engine'], $call['run']);
+                self::assertContains('--schema=fresh', $call['wrapper'], $call['run']);
+            }
+        }
+
+        // Outside CI too: no docker group after the leg, no file runs on the variant leg.
+        $dry = $this->matrix(['--dry-run', '--only-servers', '--php=8.4', '--laravel=12', '--no-lowest', '--db=mysql,pgsql']);
+
+        self::assertSame(0, $dry['exit'], $dry['stderr']);
+        self::assertStringContainsString('bin/matrix --dry-run: 1 legs, 4 units, from ', $dry['stdout']);
+        self::assertStringNotContainsString('sqlite', $dry['stdout']);
+        self::assertStringNotContainsString('group docker', $dry['stdout']);
+        self::assertStringNotContainsString('workbench', $dry['stdout']);
+        self::assertStringContainsString("  unit separate/prefix (database orrery_m_<run>_p84l12_pp):\n  - separate/prefix mysql suite (schema reuse)\n  - separate/prefix mysql groups harness,process,process-control (schema reuse)\n  - separate/prefix pgsql suite (schema reuse)\n", $dry['stdout']);
+    }
+
+    /**
+     * The three engine jobs of the quick tier (quick.yml) together run exactly the runs of the one
+     * engine job they replaced: bin/matrix --ci --php=8.5 --laravel=13 --no-lowest --variants=same/none.
+     *
+     * Rejects: a split that loses a run (the SQLite file runs, the scripts unit, a server's required
+     * groups), that runs one twice (the SQLite runs in a server job), or that changes a run's schema
+     * mode, required groups or engine skip.
+     * Still passes: a quick.yml whose jobs pass other arguments than these (CiWorkflowTest checks the
+     * workflow).
+     */
+    public function test_the_three_engine_jobs_together_run_exactly_the_runs_of_the_single_engine_job(): void
+    {
+        require_once self::repoRoot().'/bin/lib/matrix.php';
+
+        $common = ['--ci', '--php=8.5', '--laravel=13', '--no-lowest', '--variants=same/none'];
+        $runs = static function (array $arguments): array {
+            $names = [];
+
+            foreach (Plan::legs(Options::parse($arguments)) as $leg) {
+                foreach ($leg->runs() as $run) {
+                    $names[] = implode('|', [$leg->id(), $run->name(), $run->storage, $run->schema, implode(',', $run->require), implode(',', $run->engineSkip)]);
+                }
+            }
+
+            return $names;
+        };
+
+        $before = $runs($common);
+        $after = [
+            ...$runs([...$common, '--db=sqlite']),
+            ...$runs([...$common, '--db=mysql', '--only-servers']),
+            ...$runs([...$common, '--db=pgsql', '--only-servers']),
+        ];
+
+        sort($before);
+        sort($after);
+        self::assertCount(9, $before, 'memory, file, MySQL and Postgres suite and groups, and the scripts unit');
+        self::assertSame($before, $after);
+    }
+
+    /**
      * @return iterable<string, array{0: list<string>, 1: array<string, string>, 2: string}>
      */
     public static function refusedSelections(): iterable
@@ -833,6 +914,9 @@ final class MatrixRunnerTest extends TestCase
         yield 'an option of the removed parallel mode' => [['--jobs=2'], [], 'unknown argument --jobs=2'];
         yield '--memory-only with a server engine' => [['--memory-only', '--db=sqlite,mysql'], [], '--memory-only runs in-memory SQLite only, so it takes no --db'];
         yield '--memory-only with --quick' => [['--memory-only', '--quick'], [], '--quick selects its own legs, so it takes no --memory-only'];
+        yield '--only-servers without a server engine' => [['--only-servers', '--db=sqlite'], [], '--only-servers runs only server engines, so it needs a server engine in --db'];
+        yield '--only-servers with --memory-only' => [['--only-servers', '--memory-only'], [], '--only-servers and --memory-only leave no run together'];
+        yield '--only-servers with --quick' => [['--only-servers', '--quick'], [], '--quick selects its own legs, so it takes no --only-servers'];
         yield 'CI mode without a token' => [['--ci', '--php=8.4', '--laravel=13', '--db=mysql', '--no-lowest'], ['CI' => 'true', 'ORRERY_TEST_DATABASE' => 'orrery_ci_1_1'], 'needs ORRERY_TEST_TOKEN'];
     }
 
