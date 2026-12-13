@@ -96,10 +96,11 @@ final class CiWorkflowTest extends TestCase
      * or runs them on the full engine set (no --memory-only), that leaves out the engine jobs, Pint,
      * static analysis or the JavaScript tests and the dist/ check (with pnpm), that drops an engine
      * from the engine jobs or runs one in two of them (a server job without --only-servers, or the
-     * SQLite job with it), that lets one engine job cancel the others, or that gives two engine jobs
-     * one database or artifact name.
-     * Still passes: a leg that passes --memory-only or --only-servers but whose bin/matrix ignores it
-     * (MatrixRunnerTest guards that).
+     * SQLite job with it), that lets one engine job cancel the others, that gives two engine jobs
+     * one name, database or artifact name, that leaves out a shard of an engine (shards 1..N, one N
+     * per engine) or does not pass --shard to bin/matrix.
+     * Still passes: a leg that passes --memory-only, --only-servers or --shard but whose bin/matrix
+     * ignores it (MatrixRunnerTest guards that).
      */
     public function test_the_quick_tier_runs_on_pushes_and_pull_requests_with_the_fast_legs(): void
     {
@@ -127,25 +128,37 @@ final class CiWorkflowTest extends TestCase
         self::assertFalse($engines['strategy']['fail-fast'], 'one failing engine must not cancel the others');
         $entries = $engines['strategy']['matrix']['include'];
         self::assertArrayNotHasKey('db', $engines['strategy']['matrix'], 'a matrix axis besides include adds jobs');
-        $selected = array_column($entries, 'db');
+        $selected = array_values(array_unique(array_column($entries, 'db')));
         sort($selected);
-        self::assertSame(['mysql', 'pgsql', 'sqlite'], $selected, 'the engine jobs together run every engine, each once');
+        self::assertSame(['mysql', 'pgsql', 'sqlite'], $selected, 'the engine jobs together run every engine');
+        $shards = [];
 
         foreach ($entries as $entry) {
             self::assertSame($entry['db'] !== 'sqlite', $entry['only_servers'], "{$entry['db']}: a server job runs only its server runs, the SQLite job the rest");
+            $shards[$entry['db']][$entry['shards']][] = $entry['shard'];
         }
 
-        self::assertCount(count($entries), array_unique(array_column($entries, 'engine')), 'two engine jobs share a name');
-        self::assertStringContainsString('${{ matrix.engine }}', $engines['name']);
-        self::assertSame('orrery_ci_${{ github.run_id }}_q_${{ matrix.db }}', $engines['env']['ORRERY_TEST_DATABASE']);
+        foreach ($shards as $db => $byCount) {
+            self::assertCount(1, $byCount, "{$db}: every shard of an engine has the same N");
+            $count = (int) array_key_first($byCount);
+            self::assertGreaterThanOrEqual(2, $count, $db);
+            self::assertSame(range(1, $count), $byCount[$count], "{$db}: the shards 1..N, each once");
+        }
+
+        self::assertLessThanOrEqual(8, count($entries), 'at most 8 engine jobs');
+        $names = array_map(static fn (array $entry): string => "{$entry['engine']} {$entry['shard']}/{$entry['shards']}", $entries);
+        self::assertCount(count($entries), array_unique($names), 'two engine jobs share a name');
+        self::assertStringEndsWith('${{ matrix.engine }} ${{ matrix.shard }}/${{ matrix.shards }}', $engines['name']);
+        self::assertSame('orrery_ci_${{ github.run_id }}_q_${{ matrix.db }}_${{ matrix.shard }}', $engines['env']['ORRERY_TEST_DATABASE']);
         self::assertSame('${{ matrix.db }}', $engines['env']['DB']);
         self::assertSame('${{ matrix.only_servers }}', $engines['env']['ONLY_SERVERS']);
+        self::assertSame('${{ matrix.shard }}/${{ matrix.shards }}', $engines['env']['SHARD']);
 
         $script = implode("\n", array_column($engines['steps'], 'run'));
         self::assertStringContainsString('bin/matrix --ci ', $script);
         self::assertStringContainsString('--php=8.5 --laravel=13 --no-lowest --variants=same/none "--db=${DB}"', $script);
         self::assertStringContainsString('scope=(--only-servers)', $script);
-        self::assertStringContainsString('"--db=${DB}" ${scope[@]+"${scope[@]}"} \\', $script, 'the scope reaches bin/matrix');
+        self::assertStringContainsString('"--db=${DB}" "--shard=${SHARD}" ${scope[@]+"${scope[@]}"} \\', $script, 'the scope and the shard reach bin/matrix');
         self::assertStringContainsString('if [ "$ONLY_SERVERS" = true ]', $script);
         self::assertStringNotContainsString('--memory-only', $script);
         self::assertStringNotContainsString('--schema=reuse', $script);
@@ -153,7 +166,7 @@ final class CiWorkflowTest extends TestCase
         self::assertStringNotContainsString('${{', $runScripts, 'values reach the script through env:, never a template expression');
 
         $artifact = array_values(array_filter($engines['steps'], static fn (array $step): bool => str_starts_with((string) ($step['uses'] ?? ''), 'actions/upload-artifact')))[0];
-        self::assertStringEndsWith('-${{ matrix.db }}', $artifact['with']['name'], 'two engine jobs would upload one artifact name');
+        self::assertStringEndsWith('-${{ matrix.db }}-${{ matrix.shard }}', $artifact['with']['name'], 'two engine jobs would upload one artifact name');
     }
 
     /**

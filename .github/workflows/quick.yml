@@ -8,11 +8,13 @@
 #   Laravel 12 and 13 on PHP 8.5. Each runs the suite and the required groups;
 #   the lowest legs also check that Composer resolved the declared floors.
 # - engines: the latest Laravel 13 on PHP 8.5 on in-memory SQLite, a SQLite
-#   file, MySQL and Postgres, every run fresh, as three parallel jobs: SQLite
-#   (memory, file and the scripts and workbench groups), MySQL and Postgres
-#   (bin/matrix --only-servers). Together they run the runs of one
-#   bin/matrix --ci leg on every engine. The provisioning is the one of
-#   tests.yml (its header comment has the contract).
+#   file, MySQL and Postgres, every run fresh, as eight parallel jobs: SQLite
+#   (memory, file and the scripts and workbench groups) in 2 shards, MySQL and
+#   Postgres (bin/matrix --only-servers) in 3 shards each (bin/matrix
+#   --shard=K/N: each suite run runs its share of the test files, every other
+#   run runs whole on one shard). Together they run the runs of one
+#   bin/matrix --ci leg on every engine, each test file once. The
+#   provisioning is the one of tests.yml (its header comment has the contract).
 # The full matrix is tests.yml (nightly), the latest framework releases are
 # framework-latest.yml (weekly).
 
@@ -149,7 +151,7 @@ jobs:
           if-no-files-found: warn
 
   engines:
-    name: PHP 8.5, Laravel 13, latest, ${{ matrix.engine }}
+    name: PHP 8.5, Laravel 13, latest, ${{ matrix.engine }} ${{ matrix.shard }}/${{ matrix.shards }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
 
@@ -157,9 +159,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {engine: SQLite, db: sqlite, only_servers: false}
-          - {engine: MySQL, db: mysql, only_servers: true}
-          - {engine: Postgres, db: pgsql, only_servers: true}
+          - {engine: SQLite, db: sqlite, only_servers: false, shard: 1, shards: 2}
+          - {engine: SQLite, db: sqlite, only_servers: false, shard: 2, shards: 2}
+          - {engine: MySQL, db: mysql, only_servers: true, shard: 1, shards: 3}
+          - {engine: MySQL, db: mysql, only_servers: true, shard: 2, shards: 3}
+          - {engine: MySQL, db: mysql, only_servers: true, shard: 3, shards: 3}
+          - {engine: Postgres, db: pgsql, only_servers: true, shard: 1, shards: 3}
+          - {engine: Postgres, db: pgsql, only_servers: true, shard: 2, shards: 3}
+          - {engine: Postgres, db: pgsql, only_servers: true, shard: 3, shards: 3}
 
     services:
       mysql:
@@ -194,9 +201,10 @@ jobs:
           --health-start-period 30s
 
     env:
-      ORRERY_TEST_DATABASE: orrery_ci_${{ github.run_id }}_q_${{ matrix.db }}
+      ORRERY_TEST_DATABASE: orrery_ci_${{ github.run_id }}_q_${{ matrix.db }}_${{ matrix.shard }}
       DB: ${{ matrix.db }}
       ONLY_SERVERS: ${{ matrix.only_servers }}
+      SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
 
     steps:
       - name: Check out
@@ -240,7 +248,7 @@ jobs:
 
           echo "ORRERY_TEST_TOKEN=${token}" >>"$GITHUB_ENV"
 
-      - name: Run the leg on its engine
+      - name: Run the shard of the leg on its engine
         run: |
           set -euo pipefail
           scope=()
@@ -248,7 +256,7 @@ jobs:
             scope=(--only-servers)
           fi
           bin/matrix --ci --run-id=ci \
-            --php=8.5 --laravel=13 --no-lowest --variants=same/none "--db=${DB}" ${scope[@]+"${scope[@]}"} \
+            --php=8.5 --laravel=13 --no-lowest --variants=same/none "--db=${DB}" "--shard=${SHARD}" ${scope[@]+"${scope[@]}"} \
             "--php-binary=8.5=$(command -v php)" \
             "--composer=$(command -v composer)"
 
@@ -256,6 +264,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quick-engines-php8.5-laravel13-latest-${{ matrix.db }}
+          name: quick-engines-php8.5-laravel13-latest-${{ matrix.db }}-${{ matrix.shard }}
           path: .matrix/ci/
           if-no-files-found: warn
