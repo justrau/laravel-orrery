@@ -50,6 +50,14 @@ final class MatrixRunnerTest extends TestCase
     /** The documented engine skip: test_deadline needs no shared database, so it runs in memory too. */
     private const SHARED_DATABASE = ['Fx\\Tests\\ProcessTest::test_worker', 'Fx\\Tests\\ProcessTest::test_barrier'];
 
+    /** The files of the fixture classes for the --shard tests (the fake bin/test puts the others in x.php). */
+    private const SHARD_FILES = [
+        'Fx\\Tests\\FeatureTest' => 'tests/Feature/FeatureTest.php',
+        'Fx\\Tests\\MetricsTest' => 'tests/Unit/MetricsTest.php',
+        'Fx\\Tests\\HarnessTest' => 'tests/Feature/HarnessTest.php',
+        'Fx\\Tests\\ProcessTest' => 'tests/Feature/ProcessTest.php',
+    ];
+
     private const SUITE = ['Fx\\Tests\\FeatureTest::test_a', 'Fx\\Tests\\FeatureTest::test_b', 'Fx\\Tests\\MetricsTest::test_prefixed'];
 
     private string $work;
@@ -1439,7 +1447,7 @@ final class MatrixRunnerTest extends TestCase
     }
 
     /**
-     * The sharded engine jobs of the quick tier (SQLite 1/2 and 2/2, MySQL and Postgres 1/3 to 3/3)
+     * The sharded engine jobs of the quick tier (SQLite, MySQL and Postgres, 1/3 to 3/3 each)
      * together run every run of the single engine job: each run that is not a suite (the required
      * groups, the scripts unit) on exactly one shard, and each suite run on every shard, where it runs
      * only its share of the test files (test_the_file_split_... checks that share).
@@ -1458,7 +1466,7 @@ final class MatrixRunnerTest extends TestCase
         $whole = [];
         $suites = [];
 
-        foreach ([[['--db=sqlite'], 2], [['--db=mysql', '--only-servers'], 3], [['--db=pgsql', '--only-servers'], 3]] as [$scope, $count]) {
+        foreach ([[['--db=sqlite'], 3], [['--db=mysql', '--only-servers'], 3], [['--db=pgsql', '--only-servers'], 3]] as [$scope, $count]) {
             for ($index = 1; $index <= $count; $index++) {
                 foreach (Plan::legs(Options::parse([...$common, ...$scope, "--shard={$index}/{$count}"])) as $leg) {
                     foreach ($leg->runs() as $run) {
@@ -1497,7 +1505,7 @@ final class MatrixRunnerTest extends TestCase
         self::assertSame($beforeSuites, $suiteNames, 'each suite run on every shard');
 
         foreach ($suites as $name => $shards) {
-            self::assertSame(str_contains($name, '|same-none.sqlite') ? ['1/2', '2/2'] : ['1/3', '2/3', '3/3'], $shards, $name);
+            self::assertSame(['1/3', '2/3', '3/3'], $shards, $name);
         }
     }
 
@@ -1628,18 +1636,13 @@ final class MatrixRunnerTest extends TestCase
      * suite), a shard that runs a file of another shard, a groups run on two shards or on none, a
      * shard whose suite share is empty but still starts PHPUnit (without files PHPUnit runs the whole
      * suite), and a shard leg that fails.
-     * Still passes: a bin/test that ignores its file arguments (the fake bin/test honours them as
-     * PHPUnit does).
+     * Still passes: a shard whose PHPUnit runs other tests than its files hold, in the same number
+     * (test_a_shard_whose_phpunit_runs_another_number_of_tests_than_its_share_fails checks the number).
      */
     public function test_each_ci_shard_runs_its_share_of_the_suite_files_and_its_whole_runs(): void
     {
-        $this->scenario['files'] = [
-            'Fx\\Tests\\FeatureTest' => 'tests/Feature/FeatureTest.php',
-            'Fx\\Tests\\MetricsTest' => 'tests/Unit/MetricsTest.php',
-            'Fx\\Tests\\HarnessTest' => 'tests/Feature/HarnessTest.php',
-            'Fx\\Tests\\ProcessTest' => 'tests/Feature/ProcessTest.php',
-        ];
-        $env = ['CI' => 'true', 'ORRERY_TEST_DATABASE' => 'orrery_ci_123_q_mysql_1', 'ORRERY_TEST_TOKEN' => str_repeat('ef', 16)];
+        $this->scenario['files'] = self::SHARD_FILES;
+        $env = self::shardEnv();
         $suiteFiles = [];
         $groups = [];
 
@@ -1682,6 +1685,58 @@ final class MatrixRunnerTest extends TestCase
 
         $help = $this->runProcess([PHP_BINARY, self::repoRoot().'/bin/matrix', '--help'], $this->scriptEnv(), 30.0);
         self::assertStringContainsString('--shard=K/N', $help['stdout']);
+    }
+
+    /**
+     * Rejects: a sharded suite run that passes although PHPUnit ran another number of tests than its
+     * share holds (a bin/test or PHPUnit that ignores the file arguments, or a runner whose test list
+     * gave another split).
+     * Still passes: a share whose PHPUnit runs the right number of other tests (the check compares
+     * totals, not ids).
+     */
+    public function test_a_shard_whose_phpunit_runs_another_number_of_tests_than_its_share_fails(): void
+    {
+        $this->scenario['files'] = self::SHARD_FILES;
+        $this->scenario['runs'] = ['*.suite' => ['ignore_files' => true]];
+        $run = $this->matrix(['--ci', '--only-servers', '--php=8.5', '--laravel=13', '--no-lowest', '--db=mysql', '--shard=2/3'], self::shardEnv());
+
+        self::assertSame(1, $run['exit'], $run['stdout'].$run['stderr']);
+        $leg = $this->onlyLeg($run, 'php8.5-laravel13');
+        self::assertSame('fail', $leg['verdict']);
+        self::assertSame(['the shard share expected 2 tests (1 test files), PHPUnit ran 3'], $leg['runs'][0]['reasons']);
+    }
+
+    /**
+     * Rejects: a shard that splits an empty test list (every suite share empty, so every shard would
+     * pass without running the suite), and a shard with nothing to run that fails without saying why.
+     * Still passes: a test list that lists only some of the suite (the count check of each share
+     * cannot see a file that the list left out).
+     */
+    public function test_a_shard_with_an_empty_test_list_or_nothing_to_run_fails_with_a_reason(): void
+    {
+        $this->scenario['files'] = self::SHARD_FILES;
+        $suite = $this->scenario['groups']['default'];
+        $this->scenario['groups']['default'] = [];
+        $empty = $this->matrix(['--ci', '--memory-only', '--php=8.5', '--laravel=13', '--no-lowest', '--run-id=empty', '--shard=2/3'], ['CI' => 'true']);
+
+        self::assertSame(1, $empty['exit'], $empty['stdout'].$empty['stderr']);
+        self::assertStringContainsString('--shard: the test list has no suite test, so the shards would split nothing', $empty['stdout']);
+        self::assertSame([], array_values(array_filter($this->callsOf('bin/test'), static fn (array $call): bool => ! str_ends_with($call['run'], '/list'))), 'a run started after the empty test list');
+
+        // The memory groups go to shard 1, FeatureTest to 2 and MetricsTest to 3: shard 4 has nothing.
+        $this->scenario['groups']['default'] = $suite;
+        $idle = $this->matrix(['--ci', '--memory-only', '--php=8.5', '--laravel=13', '--no-lowest', '--run-id=idle', '--shard=4/4'], ['CI' => 'true']);
+
+        self::assertSame(1, $idle['exit'], $idle['stdout'].$idle['stderr']);
+        self::assertStringContainsString('shard 4/4 has nothing to run: no whole run is placed on it and its suite shares are empty; choose a smaller N', $idle['stdout']);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function shardEnv(): array
+    {
+        return ['CI' => 'true', 'ORRERY_TEST_DATABASE' => 'orrery_ci_123_q_mysql_1', 'ORRERY_TEST_TOKEN' => str_repeat('ef', 16)];
     }
 
     /**

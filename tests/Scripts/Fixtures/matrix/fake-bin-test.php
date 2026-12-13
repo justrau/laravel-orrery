@@ -37,6 +37,8 @@
  *              waits up to 60 seconds for SIGTERM. On SIGTERM it records the signal in the calls file
  *              and exits 143, like bin/test after its cleanup.
  *   sleep:     seconds to wait before it writes anything (for durations)
+ *   ignore_files: true: test files as arguments select nothing (the whole
+ *              selection runs, as a bin/test that drops them would)
  *
  * The first record of a call has its start time ("started", microtime) and
  * pid; when the process ends, an "end" record gets the run, the pid and the
@@ -200,7 +202,7 @@ foreach ($phpunit as $index => $argument) {
     }
 }
 
-if ($paths !== []) {
+if ($paths !== [] && ($override['ignore_files'] ?? false) !== true) {
     $selected = array_filter($selected, static fn (string $id): bool => in_array($fileOf(explode('::', $id)[0]), $paths, true));
 }
 

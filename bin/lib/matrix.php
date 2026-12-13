@@ -19,7 +19,8 @@
  *    - records the resolved PHP, laravel/framework, Testbench and PHPUnit
  *      versions. A lowest leg fails when laravel/framework is not the floor
  *      of composer.json, or when the lock has a package that is not stable;
- *    - lists the tests (phpunit --list-tests-xml) for the group inventory;
+ *    - lists the tests (phpunit --list-tests-xml) for the group inventory,
+ *      and with --shard for the split of the suite files (Shard);
  *    - then runs its units (Leg::units()): one per variant (mirror and
  *      prefix), and the scripts (or only the workbench) run. A variant unit runs PHPUnit through the leg's
  *      bin/test with the leg's PHP binary per engine: the suite without the
@@ -777,11 +778,13 @@ final class Shard
     /**
      * Measured milliseconds of the runs that run whole, by kind and storage
      * or engine: the quick engine jobs of 2026-12-13 (PHP 8.5, Laravel 13,
-     * fresh). MariaDB has the MySQL value; workbench and docker are estimates.
+     * fresh); scripts (the scripts and workbench groups) from the sharded
+     * jobs of the same day. MariaDB has the MySQL value; workbench and docker
+     * are estimates.
      */
     private const WHOLE_MS = [
         'groups' => ['memory' => 7_000, 'file' => 89_000, 'mysql' => 115_000, 'mariadb' => 115_000, 'pgsql' => 100_000],
-        'scripts' => 216_000,
+        'scripts' => 265_000,
         'workbench' => 60_000,
         'docker' => 300_000,
     ];
@@ -1736,6 +1739,7 @@ final class Prepared
     /**
      * @param  list<string>  $configExcludes
      * @param  array<string, list<string>>|null  $shardFiles  with --shard: suite run name => the test files of this shard
+     * @param  array<string, int>|null  $shardTests  with --shard: suite run name => the suite tests of its files (the test list)
      */
     public function __construct(
         public readonly string $dir,
@@ -1747,6 +1751,7 @@ final class Prepared
         public readonly Unconditional $unconditional,
         public readonly string $logs,
         public readonly ?array $shardFiles = null,
+        public readonly ?array $shardTests = null,
     ) {}
 
     /**
@@ -2195,6 +2200,13 @@ final class Runner
                 return;
             }
         }
+
+        // A leg without a run fails (LegResult::verdict()); say why.
+        $shard = $result->leg->shard;
+
+        if ($shard !== null && $result->runs === [] && $result->leg->dockerRun() === null) {
+            $result->reasons[] = "shard {$shard->label()} has nothing to run: no whole run is placed on it and its suite shares are empty; choose a smaller N";
+        }
     }
 
     private function writeLeg(LegResult $result): void
@@ -2451,10 +2463,11 @@ final class Runner
         }
 
         $shardFiles = null;
+        $shardTests = null;
 
         if ($leg->shard !== null) {
             try {
-                $shardFiles = $this->shardFiles($leg, $dir, $configExcludes, $logs);
+                [$shardFiles, $shardTests] = $this->shardFiles($leg, $dir, $configExcludes, $logs);
             } catch (\RuntimeException $failure) {
                 $result->reasons[] = $failure->getMessage();
 
@@ -2462,7 +2475,7 @@ final class Runner
             }
         }
 
-        $result->prepared = new Prepared($dir, $php, $probed['version'], $configExcludes, $inventory, $manifest, $unconditional, $logs, $shardFiles);
+        $result->prepared = new Prepared($dir, $php, $probed['version'], $configExcludes, $inventory, $manifest, $unconditional, $logs, $shardFiles, $shardTests);
 
         return true;
     }
@@ -2503,7 +2516,7 @@ final class Runner
      * N jobs show that they computed the same split.
      *
      * @param  list<string>  $configExcludes
-     * @return array<string, list<string>> suite run name => files
+     * @return array{0: array<string, list<string>>, 1: array<string, int>} suite run name => files; suite run name => their suite tests
      */
     private function shardFiles(Leg $leg, string $dir, array $configExcludes, string $logs): array
     {
@@ -2511,6 +2524,10 @@ final class Runner
         // The suite run's exclusions (RunSpec::selection()).
         $excluded = array_values(array_unique([...$configExcludes, ...REQUIRED_GROUPS]));
         $fileTests = Shard::fileTests((string) file_get_contents($logs.'/tests.xml'), $dir, $excluded);
+
+        if (array_sum($fileTests) === 0) {
+            throw new \RuntimeException("--shard: the test list has no suite test, so the shards would split nothing; see {$logs}/tests.xml");
+        }
         $split = Shard::split($leg->allRuns(), $fileTests, $shard->count);
         $lines = [sprintf('# bin/matrix --shard=%s: the split of %s over %d shards (%d test files with suite tests)', $shard->label(), $leg->id(), $shard->count, count(array_filter($fileTests)))];
 
@@ -2531,7 +2548,10 @@ final class Runner
 
         file_put_contents($logs.'/shard.txt', implode("\n", $lines)."\n");
 
-        return $split['files'][$shard->index];
+        $files = $split['files'][$shard->index];
+        $tests = array_map(static fn (array $list): int => array_sum(array_map(static fn (string $file): int => $fileTests[$file], $list)), $files);
+
+        return [$files, $tests];
     }
 
     /**
@@ -2604,6 +2624,10 @@ final class Runner
         $logs = $prepared->logs;
         $base = $spec->storage === 'server' ? $base : null;
         $name = $spec->name();
+
+        if ($prepared->emptyShare($spec)) {
+            throw new \LogicException("the suite run {$name} has no test file on shard {$spec->shard?->label()}; PHPUnit without files would run the whole suite");
+        }
         $junit = $logs.'/'.$name.'.junit.xml';
         $log = $logs.'/'.$name.'.log';
         $identityLog = $logs.'/'.$name.'.identity';
@@ -2714,6 +2738,18 @@ final class Runner
             $reasons[] = 'the PHPUnit output has no Runtime line';
         } elseif ($match[1] !== $version) {
             $reasons[] = "PHPUnit ran on PHP {$match[1]}, not on the leg's PHP {$version}";
+        }
+
+        // A shard's suite run must run the tests of its files: another
+        // number means that its files did not reach PHPUnit, or that this
+        // runner's test list split the files differently.
+        if ($spec->shard !== null && $check->counts !== null) {
+            $expected = $prepared->shardTests[$name] ?? 0;
+            $files = count($prepared->shardFiles[$name] ?? []);
+
+            if ($check->counts['tests'] !== $expected) {
+                $reasons[] = "the shard share expected {$expected} tests ({$files} test files), PHPUnit ran {$check->counts['tests']}";
+            }
         }
 
         $identity = null;
