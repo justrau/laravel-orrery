@@ -12,7 +12,9 @@
  * - `--list-tests-xml <file>`: writes a test list in the format of PHPUnit
  *   11.5 and 12.5 from the scenario's groups.
  * - Every other run: writes a JUnit file with the tests that the run selects
- *   (all passed; on in-memory SQLite the members of the scenario's
+ *   (test files as arguments select only the tests of their classes, which
+ *   the scenario's "files" map places; other classes are in x.php;
+ *   all passed; on in-memory SQLite the members of the scenario's
  *   shared-database group skip, as the documented engine skip), the identity
  *   line of the harness to ORRERY_IDENTITY_LOG (for the groups runs), a
  *   Runtime line and a PHPUnit summary, and exits like PHPUnit.
@@ -84,13 +86,22 @@ $option = static function (string $name) use ($phpunit): ?string {
 
 $groups = $scenario['groups'];
 $version = (string) getenv('ORRERY_EXPECT_PHP');
+// The scenario's "files" map gives a test class its file (relative to the
+// working directory; the list names it absolute, like PHPUnit). Other classes
+// are in x.php.
+$fileOf = static function (string $class) use ($scenario): string {
+    $file = $scenario['files'][$class] ?? null;
+
+    return $file === null ? 'x.php' : getcwd().'/'.$file;
+};
 
 if (($list = $option('--list-tests-xml')) !== null) {
     $xml = "<?xml version=\"1.0\"?>\n<testSuite xmlns=\"https://xml.phpunit.de/testSuite\">\n <tests>\n";
     $all = array_values(array_unique(array_merge(...array_values($groups))));
 
     foreach ($all as $id) {
-        $xml .= sprintf("  <testClass name=\"%s\" file=\"x.php\">\n   <testMethod id=\"%s\" name=\"%s\"/>\n  </testClass>\n", htmlspecialchars(explode('::', $id)[0]), htmlspecialchars($id), htmlspecialchars(explode('#', explode('::', $id)[1])[0]));
+        $class = explode('::', $id)[0];
+        $xml .= sprintf("  <testClass name=\"%s\" file=\"%s\">\n   <testMethod id=\"%s\" name=\"%s\"/>\n  </testClass>\n", htmlspecialchars($class), htmlspecialchars($fileOf($class)), htmlspecialchars($id), htmlspecialchars(explode('#', explode('::', $id)[1])[0]));
     }
 
     $xml .= " </tests>\n <groups>\n";
@@ -176,6 +187,21 @@ foreach ($phpunit as $index => $argument) {
     if ($argument === '--exclude-group') {
         $selected = array_diff($selected, $groups[$phpunit[$index + 1] ?? ''] ?? []);
     }
+}
+
+// Like PHPUnit: test files as arguments select only the tests of their classes.
+$paths = [];
+
+foreach ($phpunit as $index => $argument) {
+    $previous = $phpunit[$index - 1] ?? '';
+
+    if (! str_starts_with($argument, '--') && ! in_array($previous, ['--group', '--exclude-group', '--log-junit', '--list-tests-xml'], true)) {
+        $paths[] = str_starts_with($argument, '/') ? $argument : getcwd().'/'.$argument;
+    }
+}
+
+if ($paths !== []) {
+    $selected = array_filter($selected, static fn (string $id): bool => in_array($fileOf(explode('::', $id)[0]), $paths, true));
 }
 
 $selected = array_values(array_unique($selected));

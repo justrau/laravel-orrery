@@ -213,6 +213,7 @@ final class Options
         public readonly bool $memoryOnly = false,
         public readonly bool $dbGiven = false,
         public readonly bool $onlyServers = false,
+        public readonly ?Shard $shard = null,
     ) {}
 
     /**
@@ -225,7 +226,7 @@ final class Options
         $binaries = [];
 
         foreach ($arguments as $argument) {
-            if (preg_match('/^--(php|laravel|db|mirror|variants|composer|run-id|timeout|slot-wait)=(.*)$/sD', $argument, $match) === 1) {
+            if (preg_match('/^--(php|laravel|db|mirror|variants|composer|run-id|timeout|slot-wait|shard)=(.*)$/sD', $argument, $match) === 1) {
                 if (array_key_exists($match[1], $values)) {
                     throw new UsageError("--{$match[1]} is given twice");
                 }
@@ -312,6 +313,8 @@ final class Options
             throw new UsageError('--no-lowest and --no-latest together leave no leg');
         }
 
+        $shard = isset($values['shard']) ? Shard::parse($values['shard']) : null;
+
         return new self(
             $php,
             $laravel,
@@ -332,6 +335,7 @@ final class Options
             isset($flags['--memory-only']),
             isset($values['db']),
             isset($flags['--only-servers']),
+            $shard,
         );
     }
 
@@ -389,6 +393,7 @@ final class RunSpec
      * @param  list<string>  $require
      * @param  list<string>  $engineSkip
      * @param  'fresh'|'reuse'  $schema  the bin/test --schema mode
+     * @param  Shard|null  $shard  a suite run of --shard: it runs only its share of the test files
      */
     public function __construct(
         public readonly Variant $variant,
@@ -398,7 +403,16 @@ final class RunSpec
         public readonly array $require,
         public readonly array $engineSkip,
         public readonly string $schema = SCHEMA_FRESH,
+        public readonly ?Shard $shard = null,
     ) {}
+
+    /**
+     * The same run as a suite run of the shard.
+     */
+    public function onShard(Shard $shard): self
+    {
+        return new self($this->variant, $this->engine, $this->storage, $this->kind, $this->require, $this->engineSkip, $this->schema, $shard);
+    }
 
     public function name(): string
     {
@@ -414,7 +428,7 @@ final class RunSpec
             'scripts' => 'groups '.implode(',', SCRIPT_GROUPS).' (sqlite in memory)',
             'workbench' => 'group '.WORKBENCH_GROUP.' (sqlite in memory)',
             'docker' => 'group docker',
-            'suite' => $this->variant->label().' '.$this->storageLabel().' suite'.($this->schema === SCHEMA_REUSE ? ' (schema reuse)' : ''),
+            'suite' => $this->variant->label().' '.$this->storageLabel().' suite'.($this->schema === SCHEMA_REUSE ? ' (schema reuse)' : '').($this->shard === null ? '' : ' (shard '.$this->shard->label().': its share of the test files)'),
             default => $this->variant->label().' '.$this->storageLabel().' groups '.implode(',', REQUIRED_GROUPS).($this->schema === SCHEMA_REUSE ? ' (schema reuse)' : ''),
         };
     }
@@ -489,6 +503,7 @@ final class Leg
      * @param  bool  $docker  run the docker group, after every leg of the matrix
      * @param  bool  $memoryOnly  run only the in-memory SQLite runs of each variant (--memory-only)
      * @param  bool  $onlyServers  run only the server runs of each variant (--only-servers)
+     * @param  Shard|null  $shard  run only this shard of the leg's runs (--shard)
      */
     public function __construct(
         public readonly string $php,
@@ -502,6 +517,7 @@ final class Leg
         public readonly bool $docker = false,
         public readonly bool $memoryOnly = false,
         public readonly bool $onlyServers = false,
+        public readonly ?Shard $shard = null,
     ) {}
 
     public function id(): string
@@ -531,11 +547,58 @@ final class Leg
      * The units of the leg, in the order of a serial run: one per variant,
      * and the scripts (or workbench) run. Each unit runs
      * after the leg's Composer step and test list, and its runs one after
-     * another.
+     * another. With --shard, only the runs of the shard: its share of each
+     * suite run, and the other runs that Shard::placeWhole() gives it; a unit
+     * without such a run is left out.
      *
      * @return list<Unit>
      */
     public function units(): array
+    {
+        if ($this->shard === null) {
+            return $this->allUnits();
+        }
+
+        $placed = Shard::placeWhole($this->allRuns(), $this->shard->count)['placement'];
+        $units = [];
+
+        foreach ($this->allUnits() as $unit) {
+            $runs = [];
+
+            foreach ($unit->runs as $run) {
+                if ($run->kind === 'suite') {
+                    $runs[] = $run->onShard($this->shard);
+                } elseif ($placed[$run->name()] === $this->shard->index) {
+                    $runs[] = $run;
+                }
+            }
+
+            if ($runs !== []) {
+                $units[] = new Unit($this, $unit->key, $unit->suffix, $runs);
+            }
+        }
+
+        return $units;
+    }
+
+    /**
+     * Every run of the leg without --shard, the docker run last: the input
+     * of the shard split, the same on every shard.
+     *
+     * @return list<RunSpec>
+     */
+    public function allRuns(): array
+    {
+        $runs = array_merge(...array_map(static fn (Unit $unit): array => $unit->runs, $this->allUnits()));
+        $docker = $this->allDockerRun();
+
+        return $docker === null ? $runs : [...$runs, $docker];
+    }
+
+    /**
+     * @return list<Unit>
+     */
+    private function allUnits(): array
     {
         $units = [];
 
@@ -587,6 +650,17 @@ final class Leg
      * after every leg.
      */
     public function dockerRun(): ?RunSpec
+    {
+        $run = $this->allDockerRun();
+
+        if ($run === null || $this->shard === null) {
+            return $run;
+        }
+
+        return Shard::placeWhole($this->allRuns(), $this->shard->count)['placement'][$run->name()] === $this->shard->index ? $run : null;
+    }
+
+    private function allDockerRun(): ?RunSpec
     {
         return $this->docker ? new RunSpec(Variant::base(), 'sqlite', 'memory', 'docker', [DOCKER_GROUP], []) : null;
     }
@@ -682,6 +756,233 @@ final class Unit
     }
 }
 
+/**
+ * --shard=K/N: one of N disjoint parts of one leg, so N CI jobs run the leg
+ * in parallel (the engine jobs of quick.yml).
+ *
+ * The runs that are not a suite (the required groups, the scripts or
+ * workbench unit, the docker group) keep their own checks, so each runs
+ * whole on one shard: placeWhole() gives them out by their measured seconds,
+ * the largest first, each to the shard with the least load (ties: the lower
+ * shard). Each suite run runs on every shard, with its share of the test
+ * files: split() gives out the files of every suite run, the largest first,
+ * each to the shard with the least load after the whole runs. The weight of a
+ * file is its number of suite tests (the test list) times the measured
+ * seconds per suite test of its run. Ties go by run name, then by path, so
+ * every runner of one commit computes the same split, and the N shards
+ * together run every run and every file once.
+ */
+final class Shard
+{
+    /**
+     * Measured milliseconds of the runs that run whole, by kind and storage
+     * or engine: the quick engine jobs of 2026-12-13 (PHP 8.5, Laravel 13,
+     * fresh). MariaDB has the MySQL value; workbench and docker are estimates.
+     */
+    private const WHOLE_MS = [
+        'groups' => ['memory' => 7_000, 'file' => 89_000, 'mysql' => 115_000, 'mariadb' => 115_000, 'pgsql' => 100_000],
+        'scripts' => 216_000,
+        'workbench' => 60_000,
+        'docker' => 300_000,
+    ];
+
+    /**
+     * Measured milliseconds per suite test (the suite's seconds over its
+     * 3,339 tests in the same runs), by storage or engine.
+     */
+    private const TEST_MS = ['memory' => 25, 'file' => 52, 'mysql' => 194, 'mariadb' => 194, 'pgsql' => 156];
+
+    public function __construct(public readonly int $index, public readonly int $count) {}
+
+    public static function parse(string $value): self
+    {
+        if (preg_match('/^([1-9][0-9]{0,2})\/([1-9][0-9]{0,2})$/D', $value, $match) !== 1 || (int) $match[2] < 2 || (int) $match[1] > (int) $match[2]) {
+            throw new UsageError("--shard={$value}: the shard must be K/N with 1 <= K <= N and N >= 2");
+        }
+
+        return new self((int) $match[1], (int) $match[2]);
+    }
+
+    public function label(): string
+    {
+        return $this->index.'/'.$this->count;
+    }
+
+    public static function wholeCost(RunSpec $run): int
+    {
+        $cost = self::WHOLE_MS[$run->kind] ?? throw new \LogicException("no cost for the run {$run->name()}");
+
+        return is_array($cost) ? $cost[self::costKey($run)] : $cost;
+    }
+
+    public static function testCost(RunSpec $run): int
+    {
+        return self::TEST_MS[self::costKey($run)];
+    }
+
+    /**
+     * The shard of each run that runs whole, and the load of each shard.
+     *
+     * @param  list<RunSpec>  $runs  every run of the leg (Leg::allRuns())
+     * @return array{placement: array<string, int>, loads: array<int, int>} run name => shard; shard => milliseconds
+     */
+    public static function placeWhole(array $runs, int $count): array
+    {
+        $whole = array_values(array_filter($runs, static fn (RunSpec $run): bool => $run->kind !== 'suite'));
+        usort($whole, static fn (RunSpec $a, RunSpec $b): int => [self::wholeCost($b), $a->name()] <=> [self::wholeCost($a), $b->name()]);
+        $loads = array_fill(1, $count, 0);
+        $placement = [];
+
+        foreach ($whole as $run) {
+            $shard = self::leastLoaded($loads);
+            $placement[$run->name()] = $shard;
+            $loads[$shard] += self::wholeCost($run);
+        }
+
+        return ['placement' => $placement, 'loads' => $loads];
+    }
+
+    /**
+     * The whole runs and the suite files of every shard: whole maps a shard
+     * to its run names, files maps a shard to suite run name => its sorted
+     * files (a suite run without a file on the shard has no key), loads maps
+     * a shard to its estimated milliseconds.
+     *
+     * @param  list<RunSpec>  $runs  every run of the leg (Leg::allRuns())
+     * @param  array<string, int>  $fileTests  test file => its number of suite tests (fileTests())
+     * @return array{whole: array<int, list<string>>, files: array<int, array<string, list<string>>>, loads: array<int, int>}
+     */
+    public static function split(array $runs, array $fileTests, int $count): array
+    {
+        ['placement' => $placement, 'loads' => $loads] = self::placeWhole($runs, $count);
+        $whole = array_fill(1, $count, []);
+
+        foreach ($placement as $name => $shard) {
+            $whole[$shard][] = $name;
+        }
+
+        $items = [];
+
+        foreach ($runs as $run) {
+            if ($run->kind !== 'suite') {
+                continue;
+            }
+
+            foreach ($fileTests as $file => $tests) {
+                if ($tests > 0) {
+                    $items[] = [$tests * self::testCost($run), $run->name(), (string) $file];
+                }
+            }
+        }
+
+        usort($items, static fn (array $a, array $b): int => [$b[0], $a[1], $a[2]] <=> [$a[0], $b[1], $b[2]]);
+        $files = array_fill(1, $count, []);
+
+        foreach ($items as [$weight, $name, $file]) {
+            $shard = self::leastLoaded($loads);
+            $files[$shard][$name][] = $file;
+            $loads[$shard] += $weight;
+        }
+
+        foreach ($files as $shard => $shares) {
+            ksort($shares);
+
+            foreach ($shares as $name => $list) {
+                sort($list);
+                $shares[$name] = $list;
+            }
+
+            $files[$shard] = $shares;
+        }
+
+        return ['whole' => $whole, 'files' => $files, 'loads' => $loads];
+    }
+
+    /**
+     * The number of suite tests of each test file in a `phpunit
+     * --list-tests-xml` list: its test ids outside the excluded groups (the
+     * suite run's --exclude-group). A file in the leg's directory is relative
+     * to it, as bin/test runs PHPUnit there.
+     *
+     * @param  list<string>  $excludedGroups
+     * @return array<string, int> sorted by file
+     */
+    public static function fileTests(string $xml, string $dir, array $excludedGroups): array
+    {
+        $previous = libxml_use_internal_errors(true);
+        $document = new \DOMDocument;
+
+        try {
+            $loaded = $document->loadXML($xml, LIBXML_NONET);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+
+        if (! $loaded) {
+            throw new \RuntimeException('the test list is not valid XML');
+        }
+
+        $excluded = [];
+
+        foreach ($document->getElementsByTagName('group') as $group) {
+            if (in_array($group->getAttribute('name'), $excludedGroups, true)) {
+                foreach ($group->getElementsByTagName('test') as $test) {
+                    $excluded[$test->getAttribute('id')] = true;
+                }
+            }
+        }
+
+        $prefixes = array_values(array_unique([rtrim($dir, '/').'/', rtrim(realpath($dir) ?: $dir, '/').'/']));
+        $counts = [];
+
+        foreach ($document->getElementsByTagName('testClass') as $class) {
+            $file = $class->getAttribute('file');
+
+            foreach ($prefixes as $prefix) {
+                if (str_starts_with($file, $prefix)) {
+                    $file = substr($file, strlen($prefix));
+
+                    break;
+                }
+            }
+
+            $counts[$file] ??= 0;
+
+            foreach ($class->getElementsByTagName('testMethod') as $method) {
+                if (! isset($excluded[$method->getAttribute('id')])) {
+                    $counts[$file]++;
+                }
+            }
+        }
+
+        ksort($counts);
+
+        return $counts;
+    }
+
+    /**
+     * @param  array<int, int>  $loads
+     */
+    private static function leastLoaded(array $loads): int
+    {
+        $best = 1;
+
+        foreach ($loads as $shard => $load) {
+            if ($load < $loads[$best]) {
+                $best = $shard;
+            }
+        }
+
+        return $best;
+    }
+
+    private static function costKey(RunSpec $run): string
+    {
+        return $run->storage === 'server' ? $run->engine : $run->storage;
+    }
+}
+
 final class Plan
 {
     /**
@@ -715,6 +1016,12 @@ final class Plan
             $ids = array_map(static fn (array $spec): string => (new Leg($spec[0], $spec[1], $spec[2], [], []))->id(), $specs);
 
             throw new UsageError(sprintf('--ci runs exactly one leg, but the selection has %d: %s', count($specs), implode(', ', $ids)));
+        }
+
+        if ($options->shard !== null && count($specs) !== 1) {
+            $ids = array_map(static fn (array $spec): string => (new Leg($spec[0], $spec[1], $spec[2], [], []))->id(), $specs);
+
+            throw new UsageError(sprintf('--shard splits one leg, but the selection has %d: %s', count($specs), implode(', ', $ids)));
         }
 
         // The scripts group: the first selected latest leg of each PHP,
@@ -786,6 +1093,7 @@ final class Plan
                 ! $options->ci && ! $options->onlyServers && $hasServer && ($options->quick ? $id === QUICK_DOCKER_LEG : ($docker[$php] ?? null) === $key),
                 $options->memoryOnly,
                 $options->onlyServers,
+                $options->shard,
             );
         }
 
@@ -1427,6 +1735,7 @@ final class Prepared
 {
     /**
      * @param  list<string>  $configExcludes
+     * @param  array<string, list<string>>|null  $shardFiles  with --shard: suite run name => the test files of this shard
      */
     public function __construct(
         public readonly string $dir,
@@ -1437,7 +1746,17 @@ final class Prepared
         public readonly Manifest $manifest,
         public readonly Unconditional $unconditional,
         public readonly string $logs,
+        public readonly ?array $shardFiles = null,
     ) {}
+
+    /**
+     * A suite run of --shard whose share of the test files is empty: it
+     * does not run (PHPUnit without files would run the whole suite).
+     */
+    public function emptyShare(RunSpec $spec): bool
+    {
+        return $spec->shard !== null && ($this->shardFiles[$spec->name()] ?? []) === [];
+    }
 }
 
 final class Runner
@@ -1663,7 +1982,19 @@ final class Runner
         foreach ($legs as $leg) {
             $this->say('');
             $this->say(sprintf('%s: PHP %s (%s), Laravel %d, %s, orchestra/testbench:%s', $leg->id(), $leg->php, $this->binaries[$leg->php], $leg->laravel, $leg->lowest ? 'lowest (--prefer-lowest --prefer-stable, COMPOSER_NO_BLOCKING=1)' : 'latest', $leg->testbench()));
-            $this->say('  variants: '.implode(', ', array_map(static fn (Variant $variant): string => $variant->label(), $leg->variants)).'; engines: '.implode(', ', $leg->engines).'; file runs: --schema='.$leg->fileSchema.'; server runs: --schema='.$leg->serverSchema);
+            $this->say('  variants: '.implode(', ', array_map(static fn (Variant $variant): string => $variant->label(), $leg->variants)).'; engines: '.implode(', ', $leg->engines).'; file runs: --schema='.$leg->fileSchema.'; server runs: --schema='.$leg->serverSchema.($leg->shard === null ? '' : '; shard '.$leg->shard->label()));
+
+            if ($leg->shard !== null) {
+                $placed = Shard::placeWhole($leg->allRuns(), $leg->shard->count);
+                $this->say('  the whole runs by shard (estimated seconds), before the suite files:');
+
+                for ($shard = 1; $shard <= $leg->shard->count; $shard++) {
+                    $names = array_keys(array_filter($placed['placement'], static fn (int $on): bool => $on === $shard));
+                    $this->say(sprintf('    %d/%d: %s (%d s)', $shard, $leg->shard->count, $names === [] ? 'none' : implode(', ', $names), intdiv($placed['loads'][$shard], 1000)));
+                }
+
+                $this->say('  each suite run runs its share of the test files: split by test count after the test list (logs/<leg>/shard.txt)');
+            }
 
             foreach ($leg->units() as $unit) {
                 $database = $unit->hasServerRun() ? ($this->ci['database'] ?? $unit->database('<run>')) : null;
@@ -1795,7 +2126,7 @@ final class Runner
                 }
 
                 $recorded = array_map(static fn (RunResult $run): string => $run->spec->name(), $result->runs);
-                $missing = array_values(array_filter($result->leg->runs(), static fn (RunSpec $spec): bool => ! in_array($spec->name(), $recorded, true)));
+                $missing = array_values(array_filter($result->leg->runs(), static fn (RunSpec $spec): bool => ! in_array($spec->name(), $recorded, true) && ! ($result->prepared?->emptyShare($spec) ?? false)));
 
                 if ($missing !== []) {
                     $result->reasons[] = $result->runs === []
@@ -2119,7 +2450,19 @@ final class Runner
             return false;
         }
 
-        $result->prepared = new Prepared($dir, $php, $probed['version'], $configExcludes, $inventory, $manifest, $unconditional, $logs);
+        $shardFiles = null;
+
+        if ($leg->shard !== null) {
+            try {
+                $shardFiles = $this->shardFiles($leg, $dir, $configExcludes, $logs);
+            } catch (\RuntimeException $failure) {
+                $result->reasons[] = $failure->getMessage();
+
+                return false;
+            }
+        }
+
+        $result->prepared = new Prepared($dir, $php, $probed['version'], $configExcludes, $inventory, $manifest, $unconditional, $logs, $shardFiles);
 
         return true;
     }
@@ -2140,12 +2483,55 @@ final class Runner
                 return false;
             }
 
+            if ($result->prepared->emptyShare($spec)) {
+                $this->say(sprintf('[%s] %s: no test file on this shard, not run', $result->leg->id(), $spec->label()));
+
+                continue;
+            }
+
             $run = $this->runOne($result->leg, $spec, $result->prepared, $base);
             $result->runs[] = $run;
             $this->report($result->leg, $run);
         }
 
         return true;
+    }
+
+    /**
+     * The test files of this shard's suite runs, from the leg's test list.
+     * It writes the split of every shard to shard.txt, so the logs of the
+     * N jobs show that they computed the same split.
+     *
+     * @param  list<string>  $configExcludes
+     * @return array<string, list<string>> suite run name => files
+     */
+    private function shardFiles(Leg $leg, string $dir, array $configExcludes, string $logs): array
+    {
+        $shard = $leg->shard ?? throw new \LogicException('the leg has no shard');
+        // The suite run's exclusions (RunSpec::selection()).
+        $excluded = array_values(array_unique([...$configExcludes, ...REQUIRED_GROUPS]));
+        $fileTests = Shard::fileTests((string) file_get_contents($logs.'/tests.xml'), $dir, $excluded);
+        $split = Shard::split($leg->allRuns(), $fileTests, $shard->count);
+        $lines = [sprintf('# bin/matrix --shard=%s: the split of %s over %d shards (%d test files with suite tests)', $shard->label(), $leg->id(), $shard->count, count(array_filter($fileTests)))];
+
+        for ($index = 1; $index <= $shard->count; $index++) {
+            $lines[] = '';
+            $lines[] = sprintf('[%d/%d] estimated %d s', $index, $shard->count, intdiv($split['loads'][$index], 1000));
+
+            foreach ($split['whole'][$index] as $name) {
+                $lines[] = 'whole '.$name;
+            }
+
+            foreach ($split['files'][$index] as $name => $files) {
+                foreach ($files as $file) {
+                    $lines[] = $name.' '.$file;
+                }
+            }
+        }
+
+        file_put_contents($logs.'/shard.txt', implode("\n", $lines)."\n");
+
+        return $split['files'][$shard->index];
     }
 
     /**
@@ -2287,6 +2673,8 @@ final class Runner
             '--log-junit', $junit,
             '--colors=never',
             '--do-not-cache-result',
+            // With --shard, a suite run gets its share of the test files.
+            ...($spec->shard === null ? [] : $prepared->shardFiles[$spec->name()] ?? []),
         ];
 
         foreach ([$junit, $identityLog] as $stale) {
@@ -2670,7 +3058,7 @@ final class MatrixCommand
         Usage: bin/matrix [--php=8.3,8.4,8.5] [--laravel=12,13] [--db=sqlite,mysql,pgsql,mariadb]
                           [--mirror=same,separate] [--variants=same/none,...]
                           [--no-lowest] [--no-latest] [--quick] [--all-fresh] [--memory-only]
-                          [--only-servers]
+                          [--only-servers] [--shard=K/N]
                           [--dry-run] [--php-binary=<version>=<path>]... [--composer=<path>]
                           [--run-id=<id>] [--timeout=<seconds>] [--slot-wait=<seconds>] [--ci]
 
@@ -2721,6 +3109,15 @@ final class MatrixCommand
                                      group (the server jobs of the quick CI tier). Needs
                                      a server engine in --db; not with --quick or
                                      --memory-only
+          --shard=K/N                run only part K of N disjoint parts of one leg
+                                     (1 <= K <= N, N >= 2), so N CI jobs run the leg
+                                     in parallel. Each suite run runs its share of
+                                     the test files (split by test count after the
+                                     test list; logs/<leg>/shard.txt); every other
+                                     run (the required groups, scripts, workbench,
+                                     docker) runs whole on one shard, placed by its
+                                     measured seconds. The N shards together run
+                                     every run and every file once. One leg only
           --variants=<labels>        the variants to run, from same/none,
                                      separate/none, same/prefix, separate/prefix
                                      (default: all); with --mirror, a variant runs

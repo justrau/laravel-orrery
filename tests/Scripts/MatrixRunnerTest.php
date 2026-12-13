@@ -10,6 +10,8 @@ use OrreryMatrix\LegResult;
 use OrreryMatrix\LockRules;
 use OrreryMatrix\Options;
 use OrreryMatrix\Plan;
+use OrreryMatrix\RunSpec;
+use OrreryMatrix\Shard;
 use OrreryMatrix\Variant;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -917,6 +919,13 @@ final class MatrixRunnerTest extends TestCase
         yield '--only-servers without a server engine' => [['--only-servers', '--db=sqlite'], [], '--only-servers runs only server engines, so it needs a server engine in --db'];
         yield '--only-servers with --memory-only' => [['--only-servers', '--memory-only'], [], '--only-servers and --memory-only leave no run together'];
         yield '--only-servers with --quick' => [['--only-servers', '--quick'], [], '--quick selects its own legs, so it takes no --only-servers'];
+        yield '--shard with shard 0' => [['--shard=0/3'], [], '--shard=0/3: the shard must be K/N with 1 <= K <= N and N >= 2'];
+        yield '--shard with K above N' => [['--shard=4/3'], [], '--shard=4/3: the shard must be K/N with 1 <= K <= N and N >= 2'];
+        yield '--shard with one shard' => [['--shard=1/1'], [], '--shard=1/1: the shard must be K/N with 1 <= K <= N and N >= 2'];
+        yield '--shard without a fraction' => [['--shard=2'], [], '--shard=2: the shard must be K/N with 1 <= K <= N and N >= 2'];
+        yield '--shard given twice' => [['--shard=1/2', '--shard=2/2'], [], '--shard is given twice'];
+        yield '--shard with two legs' => [['--shard=1/2', '--php=8.4,8.5', '--laravel=13', '--no-lowest'], [], '--shard splits one leg, but the selection has 2: php8.4-laravel13, php8.5-laravel13'];
+        yield '--shard with --quick' => [['--shard=1/2', '--quick'], [], '--shard splits one leg, but the selection has 3'];
         yield 'CI mode without a token' => [['--ci', '--php=8.4', '--laravel=13', '--db=mysql', '--no-lowest'], ['CI' => 'true', 'ORRERY_TEST_DATABASE' => 'orrery_ci_1_1'], 'needs ORRERY_TEST_TOKEN'];
     }
 
@@ -1427,6 +1436,271 @@ final class MatrixRunnerTest extends TestCase
         $status = $this->testdb(['status', '--no-services'], $this->scriptEnv($slotEnv + ['ORRERY_OPS' => 'fake']));
         self::assertSame(0, $status['exit'], $status['stderr']);
         self::assertNull($status['json']['slot']['holder']);
+    }
+
+    /**
+     * The sharded engine jobs of the quick tier (SQLite 1/2 and 2/2, MySQL and Postgres 1/3 to 3/3)
+     * together run every run of the single engine job: each run that is not a suite (the required
+     * groups, the scripts unit) on exactly one shard, and each suite run on every shard, where it runs
+     * only its share of the test files (test_the_file_split_... checks that share).
+     *
+     * Rejects: a plan that puts a groups run or the scripts unit on every shard or on none, that drops
+     * a suite run from a shard, or that changes a run's schema mode, required groups or engine skip.
+     * Still passes: a plan whose suite runs run every file on every shard (the fixture run
+     * test_each_ci_shard_runs_its_share_of_the_suite_files_and_its_whole_runs rejects that).
+     */
+    public function test_the_sharded_engine_jobs_together_run_each_run_of_the_single_engine_job_once(): void
+    {
+        require_once self::repoRoot().'/bin/lib/matrix.php';
+
+        $common = ['--ci', '--php=8.5', '--laravel=13', '--no-lowest', '--variants=same/none'];
+        $key = static fn (Leg $leg, RunSpec $run): string => implode('|', [$leg->id(), $run->name(), $run->storage, $run->schema, implode(',', $run->require), implode(',', $run->engineSkip)]);
+        $whole = [];
+        $suites = [];
+
+        foreach ([[['--db=sqlite'], 2], [['--db=mysql', '--only-servers'], 3], [['--db=pgsql', '--only-servers'], 3]] as [$scope, $count]) {
+            for ($index = 1; $index <= $count; $index++) {
+                foreach (Plan::legs(Options::parse([...$common, ...$scope, "--shard={$index}/{$count}"])) as $leg) {
+                    foreach ($leg->runs() as $run) {
+                        if ($run->kind === 'suite') {
+                            self::assertSame("{$index}/{$count}", $run->shard?->label(), $run->name());
+                            $suites[$key($leg, $run)][] = "{$index}/{$count}";
+                        } else {
+                            self::assertNull($run->shard, $run->name());
+                            $whole[] = $key($leg, $run);
+                        }
+                    }
+                }
+            }
+        }
+
+        $beforeWhole = [];
+        $beforeSuites = [];
+
+        foreach (Plan::legs(Options::parse($common)) as $leg) {
+            foreach ($leg->runs() as $run) {
+                if ($run->kind === 'suite') {
+                    $beforeSuites[] = $key($leg, $run);
+                } else {
+                    $beforeWhole[] = $key($leg, $run);
+                }
+            }
+        }
+
+        sort($whole);
+        sort($beforeWhole);
+        self::assertCount(5, $beforeWhole, 'the memory, file, MySQL and Postgres groups and the scripts unit');
+        self::assertSame($beforeWhole, $whole, 'each whole run on exactly one shard');
+        sort($beforeSuites);
+        $suiteNames = array_keys($suites);
+        sort($suiteNames);
+        self::assertSame($beforeSuites, $suiteNames, 'each suite run on every shard');
+
+        foreach ($suites as $name => $shards) {
+            self::assertSame(str_contains($name, '|same-none.sqlite') ? ['1/2', '2/2'] : ['1/3', '2/3', '3/3'], $shards, $name);
+        }
+    }
+
+    /**
+     * Rejects: a split that loses a file or gives it to two shards (the last file of a shard dropped,
+     * a file on every shard), that passes a file without suite tests (PHPUnit would run nothing from
+     * it), that depends on the order of its input (two runners of one commit would split
+     * differently), or that balances worse than the greedy bound (round robin by name).
+     * Still passes: a split whose shards differ in real seconds (it knows test counts, not times).
+     */
+    public function test_the_file_split_gives_each_file_with_suite_tests_to_exactly_one_shard_deterministically(): void
+    {
+        require_once self::repoRoot().'/bin/lib/matrix.php';
+
+        $files = [
+            'tests/Feature/BigTest.php' => 400,
+            'tests/Feature/ATest.php' => 30,
+            'tests/Feature/BTest.php' => 30,
+            'tests/Feature/CTest.php' => 25,
+            'tests/Unit/DTest.php' => 12,
+            'tests/Unit/ETest.php' => 9,
+            'tests/Unit/FTest.php' => 7,
+            'tests/Unit/GTest.php' => 5,
+            'tests/Unit/HTest.php' => 3,
+            'tests/Unit/ITest.php' => 1,
+            'tests/Unit/JTest.php' => 1,
+            'tests/Scripts/OnlyScriptsTest.php' => 0,
+        ];
+        $withTests = array_keys(array_filter($files));
+        sort($withTests);
+
+        foreach ([2, 3, 4] as $count) {
+            $leg = Plan::legs(Options::parse(['--php=8.5', '--laravel=13', '--no-lowest', '--variants=same/none', '--db=sqlite,mysql', "--shard=1/{$count}"]))[0];
+            $runs = $leg->allRuns();
+            $split = Shard::split($runs, $files, $count);
+            $reversed = Shard::split($runs, array_reverse($files, true), $count);
+            self::assertSame($split, $reversed, 'the split depends on the order of its input');
+            self::assertSame(range(1, $count), array_keys($split['files']));
+            $suiteNames = array_map(static fn (RunSpec $run): string => $run->name(), array_values(array_filter($runs, static fn (RunSpec $run): bool => $run->kind === 'suite')));
+            self::assertCount(3, $suiteNames, 'memory, file and MySQL suites');
+
+            foreach ($suiteNames as $name) {
+                $all = [];
+
+                foreach ($split['files'] as $shares) {
+                    $all = [...$all, ...($shares[$name] ?? [])];
+                }
+
+                sort($all);
+                self::assertSame($withTests, $all, "{$name} on {$count} shards: every file with suite tests once");
+            }
+
+            // Every whole run on exactly one shard.
+            $placed = [];
+
+            foreach ($split['whole'] as $names) {
+                $placed = [...$placed, ...$names];
+            }
+
+            $wholeNames = array_map(static fn (RunSpec $run): string => $run->name(), array_values(array_filter($runs, static fn (RunSpec $run): bool => $run->kind !== 'suite')));
+            sort($placed);
+            sort($wholeNames);
+            self::assertSame($wholeNames, $placed);
+
+            // The greedy bound: no shard is ahead of another by more than the largest single item.
+            $largest = 0;
+
+            foreach ($runs as $run) {
+                $largest = max($largest, $run->kind === 'suite' ? 400 * Shard::testCost($run) : Shard::wholeCost($run));
+            }
+
+            self::assertLessThanOrEqual($largest, max($split['loads']) - min($split['loads']), "{$count} shards: ".json_encode($split['loads']));
+        }
+    }
+
+    /**
+     * Rejects: a count that keeps the tests of an excluded group (the required groups run in their
+     * own run), a count per class instead of per file, and a path that stays absolute although it is
+     * in the leg's directory.
+     * Still passes: a test list whose test ids have no file (PHPUnit always writes one).
+     */
+    public function test_the_suite_tests_of_each_file_come_from_the_test_list(): void
+    {
+        require_once self::repoRoot().'/bin/lib/matrix.php';
+
+        $dir = '/work/leg';
+        $xml = <<<'XML'
+            <?xml version="1.0"?>
+            <testSuite xmlns="https://xml.phpunit.de/testSuite">
+             <tests>
+              <testClass name="Fx\ATest" file="/work/leg/tests/Unit/ATest.php">
+               <testMethod id="Fx\ATest::test_one" name="test_one"/>
+               <testMethod id="Fx\ATest::test_two" name="test_two"/>
+               <testMethod id="Fx\ATest::test_process" name="test_process"/>
+              </testClass>
+              <testClass name="Fx\BTest" file="/work/leg/tests/Unit/Two.php">
+               <testMethod id="Fx\BTest::test_one" name="test_one"/>
+              </testClass>
+              <testClass name="Fx\CTest" file="/work/leg/tests/Unit/Two.php">
+               <testMethod id="Fx\CTest::test_one" name="test_one"/>
+              </testClass>
+              <testClass name="Fx\ScriptTest" file="/work/leg/tests/Scripts/ScriptTest.php">
+               <testMethod id="Fx\ScriptTest::test_one" name="test_one"/>
+              </testClass>
+              <testClass name="Fx\OutsideTest" file="/elsewhere/OutsideTest.php">
+               <testMethod id="Fx\OutsideTest::test_one" name="test_one"/>
+              </testClass>
+             </tests>
+             <groups>
+              <group name="process">
+               <test id="Fx\ATest::test_process"/>
+              </group>
+              <group name="scripts">
+               <test id="Fx\ScriptTest::test_one"/>
+              </group>
+             </groups>
+            </testSuite>
+            XML;
+
+        self::assertSame(
+            ['/elsewhere/OutsideTest.php' => 1, 'tests/Scripts/ScriptTest.php' => 0, 'tests/Unit/ATest.php' => 2, 'tests/Unit/Two.php' => 2],
+            Shard::fileTests($xml, $dir, ['docker', 'scripts', 'workbench', 'harness', 'process', 'process-control']),
+        );
+    }
+
+    /**
+     * Rejects: a shard whose suite run gets no file arguments (every shard would run the whole
+     * suite), a shard that runs a file of another shard, a groups run on two shards or on none, a
+     * shard whose suite share is empty but still starts PHPUnit (without files PHPUnit runs the whole
+     * suite), and a shard leg that fails.
+     * Still passes: a bin/test that ignores its file arguments (the fake bin/test honours them as
+     * PHPUnit does).
+     */
+    public function test_each_ci_shard_runs_its_share_of_the_suite_files_and_its_whole_runs(): void
+    {
+        $this->scenario['files'] = [
+            'Fx\\Tests\\FeatureTest' => 'tests/Feature/FeatureTest.php',
+            'Fx\\Tests\\MetricsTest' => 'tests/Unit/MetricsTest.php',
+            'Fx\\Tests\\HarnessTest' => 'tests/Feature/HarnessTest.php',
+            'Fx\\Tests\\ProcessTest' => 'tests/Feature/ProcessTest.php',
+        ];
+        $env = ['CI' => 'true', 'ORRERY_TEST_DATABASE' => 'orrery_ci_123_q_mysql_1', 'ORRERY_TEST_TOKEN' => str_repeat('ef', 16)];
+        $suiteFiles = [];
+        $groups = [];
+
+        for ($index = 1; $index <= 3; $index++) {
+            if (is_file($this->calls)) {
+                unlink($this->calls);
+            }
+
+            $run = $this->matrix(['--ci', '--only-servers', '--php=8.5', '--laravel=13', '--no-lowest', '--db=mysql', "--run-id=shard{$index}", "--shard={$index}/3"], $env);
+            self::assertSame(0, $run['exit'], $run['stdout'].$run['stderr']);
+            self::assertStringContainsString("shard {$index}/3", $run['stdout']);
+            self::assertFileExists($this->out."/shard{$index}/logs/php8.5-laravel13/shard.txt");
+
+            foreach ($this->callsOf('bin/test') as $call) {
+                if (str_ends_with($call['run'], '/list')) {
+                    continue;
+                }
+
+                $files = self::fileArguments($call['phpunit']);
+
+                if (str_ends_with($call['run'], '.suite')) {
+                    self::assertNotSame([], $files, "shard {$index}: a suite run without files runs the whole suite");
+                    $suiteFiles = [...$suiteFiles, ...$files];
+                } else {
+                    self::assertSame([], $files, $call['run']);
+                    $groups[] = $call['run'];
+                }
+            }
+        }
+
+        sort($suiteFiles);
+        self::assertSame(['tests/Feature/FeatureTest.php', 'tests/Unit/MetricsTest.php'], $suiteFiles, 'every suite file once; the process file has no suite test');
+        self::assertSame(['php8.5-laravel13/same-none.mysql.groups'], $groups);
+
+        $dry = $this->matrix(['--dry-run', '--only-servers', '--php=8.5', '--laravel=13', '--no-lowest', '--db=mysql', '--shard=2/3']);
+        self::assertSame(0, $dry['exit'], $dry['stderr']);
+        self::assertStringContainsString('; shard 2/3', $dry['stdout']);
+        self::assertStringContainsString('  - same/none mysql suite (shard 2/3: its share of the test files)', $dry['stdout']);
+        self::assertStringNotContainsString('groups harness', $dry['stdout'], 'the groups run is on shard 1/3');
+
+        $help = $this->runProcess([PHP_BINARY, self::repoRoot().'/bin/matrix', '--help'], $this->scriptEnv(), 30.0);
+        self::assertStringContainsString('--shard=K/N', $help['stdout']);
+    }
+
+    /**
+     * The test files among PHPUnit arguments: the arguments that are no option and no option value.
+     *
+     * @param  list<string>  $arguments
+     * @return list<string>
+     */
+    private static function fileArguments(array $arguments): array
+    {
+        $files = [];
+
+        foreach ($arguments as $index => $argument) {
+            if (! str_starts_with($argument, '--') && ! in_array($arguments[$index - 1] ?? '', ['--group', '--exclude-group', '--log-junit', '--list-tests-xml'], true)) {
+                $files[] = $argument;
+            }
+        }
+
+        return $files;
     }
 
     // Helpers
