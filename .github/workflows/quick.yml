@@ -8,9 +8,9 @@
 #   Laravel 12 and 13 on PHP 8.5. Each runs the suite and the required groups;
 #   the lowest legs also check that Composer resolved the declared floors.
 # - engines: the latest Laravel 13 on PHP 8.5 on in-memory SQLite, a SQLite
-#   file, MySQL and Postgres, every run fresh, as eight parallel jobs: SQLite
-#   (memory, file and the scripts and workbench groups) in 2 shards, MySQL and
-#   Postgres (bin/matrix --only-servers) in 3 shards each (bin/matrix
+#   file, MySQL and Postgres, every run fresh, as nine parallel jobs: SQLite
+#   (memory, file and the scripts and workbench groups), MySQL and Postgres
+#   (bin/matrix --only-servers) in 3 shards each (bin/matrix
 #   --shard=K/N: each suite run runs its share of the test files, every other
 #   run runs whole on one shard). Together they run the runs of one
 #   bin/matrix --ci leg on every engine, each test file once. The
@@ -159,8 +159,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {engine: SQLite, db: sqlite, only_servers: false, shard: 1, shards: 2}
-          - {engine: SQLite, db: sqlite, only_servers: false, shard: 2, shards: 2}
+          - {engine: SQLite, db: sqlite, only_servers: false, shard: 1, shards: 3}
+          - {engine: SQLite, db: sqlite, only_servers: false, shard: 2, shards: 3}
+          - {engine: SQLite, db: sqlite, only_servers: false, shard: 3, shards: 3}
           - {engine: MySQL, db: mysql, only_servers: true, shard: 1, shards: 3}
           - {engine: MySQL, db: mysql, only_servers: true, shard: 2, shards: 3}
           - {engine: MySQL, db: mysql, only_servers: true, shard: 3, shards: 3}

@@ -145,7 +145,7 @@ final class CiWorkflowTest extends TestCase
             self::assertSame(range(1, $count), $byCount[$count], "{$db}: the shards 1..N, each once");
         }
 
-        self::assertLessThanOrEqual(8, count($entries), 'at most 8 engine jobs');
+        self::assertLessThanOrEqual(9, count($entries), 'at most 9 engine jobs');
         $names = array_map(static fn (array $entry): string => "{$entry['engine']} {$entry['shard']}/{$entry['shards']}", $entries);
         self::assertCount(count($entries), array_unique($names), 'two engine jobs share a name');
         self::assertStringEndsWith('${{ matrix.engine }} ${{ matrix.shard }}/${{ matrix.shards }}', $engines['name']);
