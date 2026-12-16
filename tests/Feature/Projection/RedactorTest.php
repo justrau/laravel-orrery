@@ -491,6 +491,7 @@ final class RedactorTest extends TestCase
             'pair in parentheses on the next line' => ["\"password\":\n(token: canary one)", "\"password\":\n[redacted] [redacted]"],
             'secret key after another key on the next line' => ["\"password\":\nurl:token: canary one", "\"password\":\n[redacted] [redacted]"],
             'secret key after a crossed separator' => ["\"password\"\n: \"api_key\": \"canary\"", "\"password\"\n: \"[redacted]\": \"[redacted]\""],
+            'string that holds a header line' => ["{\"password\":\n\"my token: canary\", \"canary two\"}\nnext", "{\"password\":\n\"[redacted]\nnext"],
             'string that starts like a secret pair' => ["{\"password\":\n\"token: canary one\"}", "{\"password\":\n\"[redacted]\"}"],
         ];
     }
@@ -515,6 +516,8 @@ final class RedactorTest extends TestCase
             "{\"name\":\n\"Bob\",\n\"tokens_count\"\n:\n3}",
             '{\"name\":\n\"Bob\",\"tokens_count\":\n3}',
             "password:\nuser: bob",
+            "{\"name\":\n\"Bob\"}\npassword:\nuser: bob",
+            "{\"name\":\n\"Bob\"}\nMissing password\n: \"user\"",
             "password:\n\"user\": \"bob\"",
             "password:\r\nuser: bob",
             "PASSWORD=\nUSER=bob",
@@ -634,6 +637,7 @@ final class RedactorTest extends TestCase
             'quoted keys on each line' => str_repeat("\"token\":\n", 7_000),
             'quoted words before line breaks' => str_repeat('"token"'.str_repeat("\n", 120), 512),
             'quoted keys before open brackets' => str_repeat("\"token\":\n[", 6_500),
+            'nested lists after quoted keys' => str_repeat("\"token\":\n[", 5_500).str_repeat(']', 5_500).' end',
             'quoted keys before backslashes' => str_repeat("\"token\":\n".str_repeat('\\', 120), 500),
         ];
 

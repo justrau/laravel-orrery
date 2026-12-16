@@ -771,8 +771,7 @@ class Redactor
             return;
         }
 
-        // Once a joined value runs to the end of the text, nothing is left to find.
-        while ($offset < $length && $covered < $length) {
+        while ($offset < $length) {
             if (self::matches($joined ? self::JOINED_PAIR : self::PAIR, $text, $match, $offset) === 0) {
                 return;
             }
@@ -793,19 +792,18 @@ class Redactor
             if ($form !== 'bracket' && in_array(substr($match[3][0], -1), ['"', "'"], true)) {
                 self::matches('/'.self::GAP.'/A', $text, $gap, $end);
                 $next += strlen($gap[0][0]);
-                $keyEnd = $match[3][1] + strlen($match[3][0]);
+            }
 
-                if ($joined && ($next > $end || $keyEnd + strspn($text, " \t", $keyEnd) < $match[4][1])) {
-                    [$from, $to] = $next < $covered ? [0, 0] : self::valueRange($text, $next, $length, $separator, $form);
+            if ($joined && $next > $end) {
+                [$from, $to] = $next < $covered ? [0, 0] : self::valueRange($text, $next, $length, $separator, $form);
 
-                    if ($to > $from) {
-                        $covered = $to;
+                if ($to > $from) {
+                    $covered = $to;
 
-                        yield [$from, $to];
-                    }
-
-                    continue;
+                    yield [$from, $to];
                 }
+
+                continue;
             }
 
             [$from, $to] = self::valueRange($text, $end, $length, $separator, $form);
@@ -816,7 +814,7 @@ class Redactor
 
             $offset = max($offset, $to);
 
-            if ($next > $end && $from === $end && ! self::lineScoped($separator, $form)) {
+            if ($next > $end && $from === $end) {
                 // Only the escaped break, and the backslashes before a quote after it, are left out: the second scan
                 // redacts the value behind them.
                 $from = $next;
@@ -834,6 +832,7 @@ class Redactor
      * preg_match() with offsets, from an offset; an error throws.
      *
      * @param  array<array-key, array{string, int}>|null  $match
+     *
      * @param-out array<array-key, array{string, int}>  $match
      */
     private static function matches(string $pattern, string $text, ?array &$match, int $offset): int
@@ -845,17 +844,6 @@ class Redactor
         }
 
         return $found;
-    }
-
-    /**
-     * Whether an unquoted value runs to the end of its line: a header line
-     * (`key: value`) and print_r's `[key] => value`.
-     *
-     * @param  'plain'|'quoted'|'bracket'  $form  how the key was written
-     */
-    private static function lineScoped(string $separator, string $form): bool
-    {
-        return ($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket');
     }
 
     /**
@@ -919,7 +907,8 @@ class Redactor
             return [$at, $block];
         }
 
-        $lineScoped = self::lineScoped($separator, $form);
+        // A header line (`key: value`) and print_r's `[key] => value` run to the end of the line.
+        $lineScoped = ($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket');
 
         if ($run === 0 && ($quote === '[' || $quote === '{')) {
             $end = self::bracketEnd($text, $at, $length);
