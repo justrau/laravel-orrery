@@ -446,7 +446,9 @@ final class RedactorTest extends TestCase
      * Rejects: a value range that starts at the line break (the value stays in clear text); one that
      * skips only real line breaks, only `\n` and not `\r\n`, or only after the separator; and one that
      * reads the text after the break only as a value, or only as the next key, so that a secret which the
-     * other reading hides stays in clear text.
+     * other reading hides stays in clear text; one that joins a separator on the next line only to a quoted
+     * value; and one that reads the closing quote of a hidden value as the opening quote of a new one, and so
+     * hides the text after it.
      * Still passes: a rule that skips other whitespace too (a form feed, a no-break space).
      *
      * @return array<string, array{string, string}>
@@ -496,6 +498,20 @@ final class RedactorTest extends TestCase
             'a secret key on the same line, then a value on the next line' => ["\"password\": \"api_key\":\n\"canary\"", "\"password\": \"[redacted]\":\n\"[redacted]\""],
             'escaped, two crossed separators' => ['\"password\"\n: \"api_key\"\n: \"canary\"', '\"password\"\n: \"[redacted]\"\n: \"[redacted]\"'],
             'string that holds a header line' => ["{\"password\":\n\"my token: canary\", \"canary two\"}\nnext", "{\"password\":\n\"[redacted]\nnext"],
+            'number after a line break before the separator' => ["{\"cvv\"\n: 4821}", "{\"cvv\"\n: [redacted]}"],
+            'object after a line break before the separator' => ["{\"password\"\n: {\"old\": \"canary\"}}", "{\"password\"\n: [redacted]}"],
+            'line break before the arrow' => ["['password'\n  => 'canary']", "['password'\n  => '[redacted]']"],
+            'escaped tab after an escaped line break' => ['{\"password\":\n\t\"canary\"}', '{\"password\":\n\t\"[redacted]\"}'],
+            'line break after an equals sign' => ["\"password\" =\n'canary one'", "\"password\" =\n'[redacted]'"],
+            'escaped quoted word before more text' => ['\"user token\":\n\"a\" canary', '\"user token\":\n[redacted]'],
+            'hidden value that ends like a key, before a trace' => [
+                "{\n    \"id\": \"7\"\n}\nBody: {\"password\": \"token=\"}\n#0 /app/Foo.php(12): bar()\n#1 {main}",
+                "{\n    \"id\": \"7\"\n}\nBody: {\"password\": \"[redacted]\"}\n#0 /app/Foo.php(12): bar()\n#1 {main}",
+            ],
+            'header line that ends like a key, before more lines' => [
+                "Field \"a\"\nAuthorization failed, token: invalid token:\n    at Foo.bar (a.js:1)\nnext",
+                "Field \"a\"\nAuthorization failed, token: [redacted]\n    at Foo.bar (a.js:1)\nnext",
+            ],
             'string that starts like a secret pair' => ["{\"password\":\n\"token: canary one\"}", "{\"password\":\n\"[redacted]\"}"],
         ];
     }
@@ -504,6 +520,25 @@ final class RedactorTest extends TestCase
     public function test_a_value_on_the_line_after_its_quoted_key_is_redacted(string $text, string $expected): void
     {
         self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
+     * Rejects: a pair pattern that reads a PCRE error as "no match", so the value stays in clear text.
+     * Still passes: a pattern that fails at another limit.
+     */
+    public function test_a_pair_pattern_that_fails_redacts_the_whole_text(): void
+    {
+        $jit = (string) ini_set('pcre.jit', '0');
+        $limit = (string) ini_set('pcre.backtrack_limit', '1000');
+
+        try {
+            $text = '"user"'.str_repeat('\n', 1000).":\"x\"\n\"password\":\n\"canary\"";
+
+            self::assertSame('[redaction failed]', $this->redactor()->text($text));
+        } finally {
+            ini_set('pcre.jit', $jit);
+            ini_set('pcre.backtrack_limit', $limit);
+        }
     }
 
     /**

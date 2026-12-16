@@ -699,7 +699,8 @@ class Redactor
      * second also joins a quoted key to a value after a line break. A text after a break can
      * be a value or the next key (`"password":`, then `"api_key": "x"`), and
      * no rule tells them apart in every format. The union hides both
-     * readings, so the second scan never shows what the first one hides.
+     * readings. Only the characters of an escaped line break before a value
+     * stay readable (pairRanges()).
      *
      * - A quoted value ends at the next quote with exactly as many
      *   backslashes before it as its opening quote had; without one, the
@@ -753,8 +754,11 @@ class Redactor
      * - $joined true: each pair, also over line breaks (JOINED_PAIR). It
      *   never skips ahead: the next match starts after the separator, so a
      *   value that is itself a key counts as both, and its own value is
-     *   redacted too. A value that starts inside an earlier one is hidden
-     *   already and is not read again, so the ranges do not overlap: linear.
+     *   redacted too. A value that starts inside an earlier one, or right at
+     *   its end (its key is hidden, and its first quote can be the closing
+     *   quote of the earlier value), is not read, so the ranges do not
+     *   overlap: linear. When it ends later than the earlier one, its end
+     *   shows, as it does without this scan.
      *
      * An escaped line break after a quoted key is text for the first scan,
      * so it would redact it as a word; that scan then leaves the break out.
@@ -795,7 +799,7 @@ class Redactor
             }
 
             if ($joined) {
-                [$from, $to] = $next < $covered ? [0, 0] : self::valueRange($text, $next, $length, $separator, $form);
+                [$from, $to] = $next <= $covered ? [0, 0] : self::valueRange($text, $next, $length, $separator, $form);
 
                 if ($to > $from) {
                     $covered = $to;
