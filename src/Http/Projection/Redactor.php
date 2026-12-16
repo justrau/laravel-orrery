@@ -754,11 +754,12 @@ class Redactor
      * - $joined true: each pair, also over line breaks (JOINED_PAIR). It
      *   never skips ahead: the next match starts after the separator, so a
      *   value that is itself a key counts as both, and its own value is
-     *   redacted too. A value that starts inside an earlier one, or right at
-     *   its end (its key is hidden, and its first quote can be the closing
-     *   quote of the earlier value), is not read, so the ranges do not
-     *   overlap: linear. When it ends later than the earlier one, its end
-     *   shows, as it does without this scan.
+     *   redacted too. A value that starts inside an earlier one is not read,
+     *   so the ranges do not overlap: linear. When it ends later than the
+     *   earlier one, its end shows, as it does without this scan. Right at
+     *   the end of an earlier one, only a quoted value after an unquoted one
+     *   is read (`api_key:"x"` as a value): any other text there is the
+     *   closing quote of the earlier value, or the text after it.
      *
      * An escaped line break after a quoted key is text for the first scan,
      * so it would redact it as a word; that scan then leaves the break out.
@@ -770,6 +771,7 @@ class Redactor
         $length = strlen($text);
         $offset = 0;
         $covered = 0;
+        $inQuotes = false;
 
         if ($joined && self::matches(self::JOINED, $text, $match, 0) === 0) {
             return;
@@ -799,10 +801,14 @@ class Redactor
             }
 
             if ($joined) {
-                [$from, $to] = $next <= $covered ? [0, 0] : self::valueRange($text, $next, $length, $separator, $form);
+                // At the end of a hidden word only a quote starts a value; at the end of a hidden string it closes that string.
+                $read = $next > $covered || ($next === $covered && ! $inQuotes
+                    && in_array($text[$next + strspn($text, '\\', $next)] ?? '', ['"', "'"], true));
+                [$from, $to] = $read ? self::valueRange($text, $next, $length, $separator, $form) : [0, 0];
 
                 if ($to > $from) {
                     $covered = $to;
+                    $inQuotes = $from > $next;
 
                     yield [$from, $to];
                 }

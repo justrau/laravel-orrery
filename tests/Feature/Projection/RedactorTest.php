@@ -447,8 +447,9 @@ final class RedactorTest extends TestCase
      * skips only real line breaks, only `\n` and not `\r\n`, or only after the separator; and one that
      * reads the text after the break only as a value, or only as the next key, so that a secret which the
      * other reading hides stays in clear text; one that joins a separator on the next line only to a quoted
-     * value; and one that reads the closing quote of a hidden value as the opening quote of a new one, and so
-     * hides the text after it.
+     * value; one that reads the closing quote of a hidden value as the opening quote of a new one, and so
+     * hides the text after it; and one that reads no value right at the end of a hidden word, and so shows the
+     * quoted value of a hidden key.
      * Still passes: a rule that skips other whitespace too (a form feed, a no-break space).
      *
      * @return array<string, array{string, string}>
@@ -504,6 +505,8 @@ final class RedactorTest extends TestCase
             'escaped tab after an escaped line break' => ['{\"password\":\n\t\"canary\"}', '{\"password\":\n\t\"[redacted]\"}'],
             'line break after an equals sign' => ["\"password\" =\n'canary one'", "\"password\" =\n'[redacted]'"],
             'escaped quoted word before more text' => ['\"user token\":\n\"a\" canary', '\"user token\":\n[redacted]'],
+            'quoted value of a plain key after an escaped line break' => ['"password":\napi_key:"canary one"', '"password":\n[redacted]"[redacted]"'],
+            'the same with an equals sign and single quotes' => ['"password":\nDB_PASSWORD=\'canary one\'', '"password":\n[redacted]\'[redacted]\''],
             'hidden value that ends like a key, before a trace' => [
                 "{\n    \"id\": \"7\"\n}\nBody: {\"password\": \"token=\"}\n#0 /app/Foo.php(12): bar()\n#1 {main}",
                 "{\n    \"id\": \"7\"\n}\nBody: {\"password\": \"[redacted]\"}\n#0 /app/Foo.php(12): bar()\n#1 {main}",
