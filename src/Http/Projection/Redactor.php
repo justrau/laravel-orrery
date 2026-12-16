@@ -2,6 +2,7 @@
 
 namespace Justrau\Orrery\Http\Projection;
 
+use Generator;
 use Illuminate\Container\Container;
 use Justrau\Orrery\Failures\DriverValues;
 use Justrau\Orrery\Lifecycle\ExceptionText;
@@ -108,28 +109,29 @@ class Redactor
     /** Webhook URLs of known hosts; group 1 keeps the host and the fixed path, the rest is redacted. JSON-escaped slashes are allowed. */
     private const WEBHOOK = '~((?:https?:\\\\?/\\\\?/)?(?:hooks\.slack\.com\\\\?/(?:services|workflows|triggers)|(?:(?<![a-z0-9-])[a-z0-9-]{1,63}\.)?discord(?:app)?\.com\\\\?/api\\\\?/webhooks|outlook\.office\.com\\\\?/webhook|(?<![a-z0-9-])[a-z0-9-]{1,63}\.webhook\.office\.com))\\\\?/[^\s"\'<>]*+~i';
 
+    /**
+     * A key: after a non-key character or a JSON-escaped line break (`\n`,
+     * `\r`, `\t`), an optional (escaped) quote or `[`, up to two dashes
+     * (`--key`), the key (URL-encoded allowed), and the quote or `]`.
+     */
+    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*["\']|\])?';
+
+    /** A key and its separator on the same line: `=>`, `=` or `:`. */
+    private const PAIR = '/'.self::PAIR_KEY.'[ \t]*(=>|[=:])[ \t]*/';
+
     /** Whitespace with line breaks, real or escaped (`\n`, `\r` and `\t` as a letter after backslashes). Possessive, so linear. */
     private const GAP = '(?:[ \t\r\n]++|\\\\++[nrt])*+';
 
     /**
-     * A key and its separator: after a non-key character or a JSON-escaped
-     * line break (`\n`, `\r`, `\t`), an optional (escaped) quote or `[`,
-     * up to two dashes (`--key`), the key (URL-encoded allowed), the quote
-     * or `]`, and `=>`, `=` or `:`. A line break (GAP) may stand between a
-     * closing quote and `=>` or `:`, but only when a quote, a bracket or a
-     * number follows the separator, so a quoted word at the end of a line
-     * never joins a next line of plain text (`: see the log`, `=====`).
+     * PAIR, where a line break (GAP) may also stand between a closing quote
+     * and `=>` or `:`, but only when a quote, a bracket or a number follows
+     * the separator: a quoted word at the end of a line never joins a next
+     * line of plain text (`: see the log`, `=====`).
      */
-    private const PAIR = '/(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*["\']|\])?(?|[ \t]*+(=>|[=:])|(?<=["\'])'.self::GAP.'(=>|:)(?='.self::GAP.'(?:\\\\*+["\']|[\[{0-9-])))[ \t]*+/';
+    private const JOINED_PAIR = '/'.self::PAIR_KEY.'(?|[ \t]*+(=>|[=:])|(?<=["\'])'.self::GAP.'(=>|:)(?='.self::GAP.'(?:\\\\*+["\']|[\[{0-9-])))[ \t]*+/';
 
-    /**
-     * A key and its separator at the offset, on the line after a quoted
-     * key: group 2 is the key as PAIR reads it (the last word of a quoted
-     * key with spaces). A key that opens with a quote or `[` also closes, so
-     * a string that only starts like a pair (`"token: x y"`) is none, and
-     * `Token::__set_state(…)` is none either.
-     */
-    private const NEXT_KEY = '/(?|(\\\\*+["\'])[^"\'\\\\\r\n]{0,128}?(?<![A-Za-z0-9_.\-%])-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})\1|(\[)([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})\]|()-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127}))[ \t]*+(?:=>|=|:(?!:))/A';
+    /** A line break after a closing quote, or after a closing quote and a separator: without one, no pair is joined over a line. */
+    private const JOINED = '/["\'][ \t]*+(?:(?:=>|[=:])[ \t]*+)?(?:[\r\n]|\\\\++[nrt])/';
 
     /**
      * A pair inside a percent-encoded value (`%3Fpassword%3Dsecret%26…`):
@@ -692,9 +694,12 @@ class Redactor
     }
 
     /**
-     * The values of the pairs whose key matches the key rules (PAIR). It
-     * reads one match at a time from an offset, so it keeps no list of
-     * matches.
+     * The values of the pairs whose key matches the key rules: the union of
+     * two scans (pairRanges()). The first reads each pair on its line; the
+     * second also joins a quoted key to a value after a line break. A text after a break can
+     * be a value or the next key (`"password":`, then `"api_key": "x"`), and
+     * no rule tells them apart in every format. The union hides both
+     * readings, so the second scan never shows what the first one hides.
      *
      * - A quoted value ends at the next quote with exactly as many
      *   backslashes before it as its opening quote had; without one, the
@@ -707,27 +712,69 @@ class Redactor
      *   it ends at VALUE_END, and an authorization scheme (SCHEMES) also
      *   covers the next token (`authorization=Basic dXNl…`).
      * - After a key with a closing quote, the value may stand after line
-     *   breaks, real or escaped (nextLineValue()); it is then read as if it
-     *   stood on the key's line. A key without one (a header line, YAML,
-     *   `.env`, print_r) keeps its line: an empty `password:` never takes
-     *   the next line's key.
+     *   breaks, real or escaped (GAP), and is read as if it stood on the
+     *   key's line. A key without one (a header line, YAML, `.env`, print_r)
+     *   keeps its line: an empty `password:` never takes the next line's key.
      */
     private function pairs(string $text): string
     {
-        $length = strlen($text);
+        $onLine = $this->pairRanges($text, false);
+        $joined = $this->pairRanges($text, true);
         $redacted = '';
         $cursor = 0;
-        $offset = 0;
 
-        while ($offset < $length) {
-            $found = preg_match(self::PAIR, $text, $match, PREG_OFFSET_CAPTURE, $offset);
+        while ($onLine->valid() || $joined->valid()) {
+            // Each scan gives its ranges in order; the one that starts first is next.
+            $scan = ! $onLine->valid() || ($joined->valid() && $joined->current()[0] < $onLine->current()[0]) ? $joined : $onLine;
+            [$from, $to] = $scan->current();
+            $scan->next();
 
-            if ($found === false) {
-                throw new RuntimeException('The pair pattern failed.');
+            if ($to <= $cursor) {
+                continue;
             }
 
-            if ($found === 0) {
-                break;
+            // A range that starts inside the last one only makes it longer.
+            if ($cursor === 0 || $from > $cursor) {
+                $redacted .= substr($text, $cursor, $from - $cursor).self::REDACTED;
+            }
+
+            $cursor = $to;
+        }
+
+        return $cursor === 0 ? $text : $redacted.substr($text, $cursor);
+    }
+
+    /**
+     * The ranges (start, end) to redact of one scan, in order. It reads one
+     * match at a time from an offset, so it keeps no list of matches.
+     *
+     * - $joined false: each pair on its line (PAIR). The next match starts
+     *   after the range.
+     * - $joined true (JOINED_PAIR): the same, and the value after a line
+     *   break after a quoted key. Its next match starts after the separator,
+     *   not after the range, because the text after the break can itself be
+     *   a key with a value of its own. A joined value that starts inside an
+     *   earlier one is skipped, so no text is read once per key: linear.
+     *
+     * An escaped line break after a quoted key is text for the first scan,
+     * so it would redact it as a word; that scan then leaves the break out.
+     *
+     * @return Generator<int, array{int, int}>
+     */
+    private function pairRanges(string $text, bool $joined): Generator
+    {
+        $length = strlen($text);
+        $offset = 0;
+        $covered = 0;
+
+        if ($joined && self::matches(self::JOINED, $text, $match, 0) === 0) {
+            return;
+        }
+
+        // Once a joined value runs to the end of the text, nothing is left to find.
+        while ($offset < $length && $covered < $length) {
+            if (self::matches($joined ? self::JOINED_PAIR : self::PAIR, $text, $match, $offset) === 0) {
+                return;
             }
 
             $start = $match[0][1];
@@ -740,58 +787,75 @@ class Redactor
 
             $opening = $match[1][1] >= 0 ? $match[1][0] : '';
             $form = $opening === '[' ? 'bracket' : ($opening === '' ? 'plain' : 'quoted');
-            $next = in_array(substr($match[3][0], -1), ['"', "'"], true) ? $this->nextLineValue($text, $end) : $end;
+            $separator = $match[4][0];
+            $next = $end;
 
-            if ($next === null && $form === 'quoted') {
-                continue;
+            if ($form !== 'bracket' && in_array(substr($match[3][0], -1), ['"', "'"], true)) {
+                self::matches('/'.self::GAP.'/A', $text, $gap, $end);
+                $next += strlen($gap[0][0]);
+                $keyEnd = $match[3][1] + strlen($match[3][0]);
+
+                if ($joined && ($next > $end || $keyEnd + strspn($text, " \t", $keyEnd) < $match[4][1])) {
+                    [$from, $to] = $next < $covered ? [0, 0] : self::valueRange($text, $next, $length, $separator, $form);
+
+                    if ($to > $from) {
+                        $covered = $to;
+
+                        yield [$from, $to];
+                    }
+
+                    continue;
+                }
             }
 
-            [$from, $to] = self::valueRange($text, $form === 'quoted' ? $next : $end, $length, $match[4][0], $form);
-
-            if ($to <= $from && $next !== null && $next > $end) {
-                // Only the last word of a key with a space (`"user password":`) matched, so its form is plain: a
-                // header line's range comes first, because it also covers deeper lines.
-                [$from, $to] = self::valueRange($text, $next, $length, $match[4][0], $form);
-            }
+            [$from, $to] = self::valueRange($text, $end, $length, $separator, $form);
 
             if ($to <= $from) {
                 continue;
             }
 
-            $redacted .= substr($text, $cursor, $from - $cursor).self::REDACTED;
-            $cursor = $to;
             $offset = max($offset, $to);
-        }
 
-        return $cursor === 0 ? $text : $redacted.substr($text, $cursor);
+            if ($next > $end && $from === $end && ! self::lineScoped($separator, $form)) {
+                // Only the escaped break, and the backslashes before a quote after it, are left out: the second scan
+                // redacts the value behind them.
+                $from = $next;
+
+                if ($to <= $from + strspn($text, '\\', $from)) {
+                    continue;
+                }
+            }
+
+            yield [$from, $to];
+        }
     }
 
     /**
-     * The offset of the value of a quoted key whose separator ends at $end:
-     * after the line breaks that follow (GAP). Null when the text after
-     * them is itself a key that matches the key rules (NEXT_KEY:
-     * `"password":`, then `"api_key": "x"`): read as a value, it would hide
-     * that key from the pair scan and leave its own value in clear text.
-     * Each call reads the gap and at most one key: linear.
+     * preg_match() with offsets, from an offset; an error throws.
+     *
+     * @param  array<array-key, array{string, int}>|null  $match
+     * @param-out array<array-key, array{string, int}>  $match
      */
-    private function nextLineValue(string $text, int $end): ?int
+    private static function matches(string $pattern, string $text, ?array &$match, int $offset): int
     {
-        if (preg_match('/'.self::GAP.'/A', $text, $gap, 0, $end) !== 1) {
-            throw new RuntimeException('The gap pattern failed.');
-        }
-
-        if ($gap[0] === '') {
-            return $end;
-        }
-
-        $next = $end + strlen($gap[0]);
-        $found = preg_match(self::NEXT_KEY, $text, $match, 0, $next);
+        $found = preg_match($pattern, $text, $match, PREG_OFFSET_CAPTURE, $offset);
 
         if ($found === false) {
-            throw new RuntimeException('The next key pattern failed.');
+            throw new RuntimeException('The pair pattern failed.');
         }
 
-        return $found === 1 && $this->keyMatches($match[2]) ? null : $next;
+        return $found;
+    }
+
+    /**
+     * Whether an unquoted value runs to the end of its line: a header line
+     * (`key: value`) and print_r's `[key] => value`.
+     *
+     * @param  'plain'|'quoted'|'bracket'  $form  how the key was written
+     */
+    private static function lineScoped(string $separator, string $form): bool
+    {
+        return ($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket');
     }
 
     /**
@@ -855,8 +919,7 @@ class Redactor
             return [$at, $block];
         }
 
-        // A header line (`key: value`) and print_r's `[key] => value` run to the end of the line.
-        $lineScoped = ($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket');
+        $lineScoped = self::lineScoped($separator, $form);
 
         if ($run === 0 && ($quote === '[' || $quote === '{')) {
             $end = self::bracketEnd($text, $at, $length);

@@ -445,8 +445,8 @@ final class RedactorTest extends TestCase
      *
      * Rejects: a value range that starts at the line break (the value stays in clear text); one that
      * skips only real line breaks, only `\n` and not `\r\n`, or only after the separator; and one that
-     * takes the next line's key for the value when that key names a secret itself (its own value would
-     * then stay in clear text).
+     * reads the text after the break only as a value, or only as the next key, so that a secret which the
+     * other reading hides stays in clear text.
      * Still passes: a rule that skips other whitespace too (a form feed, a no-break space).
      *
      * @return array<string, array{string, string}>
@@ -474,13 +474,23 @@ final class RedactorTest extends TestCase
             'escaped number' => ['{\"cvv\":\n4821,\"n\":1}', '{\"cvv\":\n[redacted],\"n\":1}'],
             'escaped twice' => ['{\\\\\"password\\\\\":\\\\n  \\\\\"canary\\\\\",\\\\\"n\\\\\":1}', '{\\\\\"password\\\\\":\\\\n  \\\\\"[redacted]\\\\\",\\\\\"n\\\\\":1}'],
             'escaped line breaks with bare quotes' => ['{"password":\n"canary", \'token\' =>\n\'canary\'}', '{"password":\n"[redacted]", \'token\' =>\n\'[redacted]\'}'],
-            // The next line is a pair whose own key names a secret.
-            'quoted secret key on the next line' => ["\"password\":\n\"api_key\": \"canary\"", "\"password\":\n\"api_key\": \"[redacted]\""],
-            'secret key with a space on the next line' => ["\"password\":\n\"user token\": \"canary\"", "\"password\":\n\"user token\": \"[redacted]\""],
-            'print_r secret key on the next line' => ["'password' =>\n[token] => canary one", "'password' =>\n[token] => [redacted]"],
+            'escaped line break after a key with a space' => ['[\'user password\' =>\n\'canary\', \'n\' => 1]', '[\'user password\' =>\n\'[redacted]\', \'n\' => 1]'],
+            'escaped var_export array' => ['\'password\' => \n  array (\n    0 => \'canary\',\n  ),\n  \'n\' => 1', '\'password\' => \n  [redacted],\n  \'n\' => 1'],
+            'escaped var_export array after a key with a space' => ['\'user password\' => \n  array (\n    0 => \'canary\',\n  ),\n  \'n\' => 1', '\'user password\' => \n  [redacted],\n  \'n\' => 1'],
             'static call on the next line' => ["'password' =>\nToken::__set_state(array(\n 'v' => 'canary',\n)),\n'n' => 1", "'password' =>\n[redacted],\n'n' => 1"],
-            'plain secret key on the next line' => ["\"password\":\napi_key: canary one", "\"password\":\napi_key: [redacted]"],
-            'escaped plain secret key on the next line' => ['\"password\":\napi_key: canary one', '\"password\":\napi_key: [redacted]'],
+            'value that looks like a pair of another key' => ["\"token\":\nY2FuYXJ5==\nnext", "\"token\":\n[redacted]\nnext"],
+            // The text on the next line is a key with a value of its own: both are hidden.
+            'quoted secret key on the next line' => ["\"password\":\n\"api_key\": \"canary\"", "\"password\":\n\"[redacted]\": \"[redacted]\""],
+            'secret key with a space on the next line' => ["\"password\":\n\"user token\": \"canary\"", "\"password\":\n\"[redacted]\": \"[redacted]\""],
+            'secret key with the other quote on the next line' => ["\"password\":\n\"user's token\": \"canary\"", "\"password\":\n\"[redacted]\": \"[redacted]\""],
+            'secret key before a crossed separator on the next line' => ["\"password\":\n\"api_key\"\n: \"canary\"", "\"password\":\n\"[redacted]\"\n: \"[redacted]\""],
+            'print_r secret key on the next line' => ["'password' =>\n[token] => canary one", "'password' =>\n[redacted] => [redacted]"],
+            'plain secret key on the next line' => ["\"password\":\napi_key: canary one", "\"password\":\n[redacted] [redacted]"],
+            'escaped plain secret key on the next line' => ['\"password\":\napi_key: canary one', '\"password\":\n[redacted] [redacted]'],
+            'variable on the next line' => ["\"password\":\n\$token = canary", "\"password\":\n[redacted] = [redacted]"],
+            'pair in parentheses on the next line' => ["\"password\":\n(token: canary one)", "\"password\":\n[redacted] [redacted]"],
+            'secret key after another key on the next line' => ["\"password\":\nurl:token: canary one", "\"password\":\n[redacted] [redacted]"],
+            'secret key after a crossed separator' => ["\"password\"\n: \"api_key\": \"canary\"", "\"password\"\n: \"[redacted]\": \"[redacted]\""],
             'string that starts like a secret pair' => ["{\"password\":\n\"token: canary one\"}", "{\"password\":\n\"[redacted]\"}"],
         ];
     }
@@ -513,6 +523,7 @@ final class RedactorTest extends TestCase
             "Missing \"password\"\n=====\nuser: bob",
             "Missing \"password\"\n: see the log",
             "Missing \"password\"\n\nuser: bob",
+            "Missing password\n: \"user\"",
         ] as $text) {
             self::assertSame($text, $this->redactor()->text($text));
         }
