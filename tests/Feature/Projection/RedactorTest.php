@@ -491,6 +491,10 @@ final class RedactorTest extends TestCase
             'pair in parentheses on the next line' => ["\"password\":\n(token: canary one)", "\"password\":\n[redacted] [redacted]"],
             'secret key after another key on the next line' => ["\"password\":\nurl:token: canary one", "\"password\":\n[redacted] [redacted]"],
             'secret key after a crossed separator' => ["\"password\"\n: \"api_key\": \"canary\"", "\"password\"\n: \"[redacted]\": \"[redacted]\""],
+            'two crossed separators' => ["\"password\"\n: \"api_key\"\n: \"canary\"", "\"password\"\n: \"[redacted]\"\n: \"[redacted]\""],
+            'a crossed separator, then a value on the next line' => ["\"password\"\n: \"api_key\":\n\"canary\"", "\"password\"\n: \"[redacted]\":\n\"[redacted]\""],
+            'a secret key on the same line, then a value on the next line' => ["\"password\": \"api_key\":\n\"canary\"", "\"password\": \"[redacted]\":\n\"[redacted]\""],
+            'escaped, two crossed separators' => ['\"password\"\n: \"api_key\"\n: \"canary\"', '\"password\"\n: \"[redacted]\"\n: \"[redacted]\"'],
             'string that holds a header line' => ["{\"password\":\n\"my token: canary\", \"canary two\"}\nnext", "{\"password\":\n\"[redacted]\nnext"],
             'string that starts like a secret pair' => ["{\"password\":\n\"token: canary one\"}", "{\"password\":\n\"[redacted]\"}"],
         ];

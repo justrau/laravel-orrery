@@ -750,11 +750,11 @@ class Redactor
      *
      * - $joined false: each pair on its line (PAIR). The next match starts
      *   after the range.
-     * - $joined true (JOINED_PAIR): the same, and the value after a line
-     *   break after a quoted key. Its next match starts after the separator,
-     *   not after the range, because the text after the break can itself be
-     *   a key with a value of its own. A joined value that starts inside an
-     *   earlier one is skipped, so no text is read once per key: linear.
+     * - $joined true: each pair, also over line breaks (JOINED_PAIR). It
+     *   never skips ahead: the next match starts after the separator, so a
+     *   value that is itself a key counts as both, and its own value is
+     *   redacted too. A value that starts inside an earlier one is hidden
+     *   already and is not read again, so the ranges do not overlap: linear.
      *
      * An escaped line break after a quoted key is text for the first scan,
      * so it would redact it as a word; that scan then leaves the break out.
@@ -794,7 +794,7 @@ class Redactor
                 $next += strlen($gap[0][0]);
             }
 
-            if ($joined && $next > $end) {
+            if ($joined) {
                 [$from, $to] = $next < $covered ? [0, 0] : self::valueRange($text, $next, $length, $separator, $form);
 
                 if ($to > $from) {
@@ -803,6 +803,7 @@ class Redactor
                     yield [$from, $to];
                 }
 
+                // Never skip ahead: the value can itself be a key, and its own value stands after it.
                 continue;
             }
 
