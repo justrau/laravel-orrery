@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Fixed
+
+- **Values on the line after their quoted key.** JSON allows a line break between a key and its value. The dashboard showed the value of a secret key in clear text when it stood on the next line (`"password":`, then `"…"` on the line below). It now hides a string, a number, a word, a list or an object there, also after `=>`, after a Windows line break, and when the text is JSON-escaped, so that the line break is the two characters `\n`. A line break before the `:` or `=>` is allowed too, when a quote, a bracket or a number follows. Lines are joined only after a key with a closing quote: after an empty `password:` or `PASSWORD=`, the next line's key still shows. After an empty quoted key such as `"password":` in YAML, the first word of the next line is now hidden, also when it is the next key; that key's own value is hidden as before when the key names a secret. In a text where a quote ends a line, a hidden value that is itself a secret key now also hides its own value: `password=api_key: one two` becomes `password=[redacted] [redacted]`. As before, the dashboard applies the rule when it shows a row, and stored columns keep their old text.
+
 ## [0.5.5] - 2026-12-11
 
 ### Fixed
