@@ -440,6 +440,85 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * A quoted key whose value stands after a line break, real or escaped
+     * (`\n` as two characters): JSON allows any whitespace around the colon.
+     *
+     * Rejects: a value range that starts at the line break (the value stays in clear text); one that
+     * skips only real line breaks, only `\n` and not `\r\n`, or only after the separator; and one that
+     * takes the next line's key for the value when that key names a secret itself (its own value would
+     * then stay in clear text).
+     * Still passes: a rule that skips other whitespace too (a form feed, a no-break space).
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function valuesOnTheNextLine(): array
+    {
+        return [
+            'string' => ["{\"password\":\n\"canary one\", \"n\": 1}", "{\"password\":\n\"[redacted]\", \"n\": 1}"],
+            'string after a space and an indentation' => ["{\"api_key\" :\n    \"canary one\"}", "{\"api_key\" :\n    \"[redacted]\"}"],
+            'string after blank lines and a tab' => ["{\"api_key\": \n \n\t\"canary\"}", "{\"api_key\": \n \n\t\"[redacted]\"}"],
+            'CRLF' => ["{\"password\":\r\n  \"canary\",\r\n  \"n\": 1}", "{\"password\":\r\n  \"[redacted]\",\r\n  \"n\": 1}"],
+            'number' => ["{\"cvv\":\n  4821,\n  \"n\": 1}", "{\"cvv\":\n  [redacted],\n  \"n\": 1}"],
+            'word' => ["\"password\":\n  canary\nnext", "\"password\":\n  [redacted]\nnext"],
+            'list' => ["{\"token\":\n[\n \"canary\",\n \"b]\"\n], \"n\": 1}", "{\"token\":\n[redacted], \"n\": 1}"],
+            'object' => ["{\"password\":\n  {\n    \"old\": \"canary\", \"new\": {\"a\": \"b\"}\n  },\n \"n\": 1}", "{\"password\":\n  [redacted],\n \"n\": 1}"],
+            'key in a nested object' => ["{\"db\":\n{\"user\":\n\"bob\",\n\"password\":\n\"canary\"}, \"n\": 1}", "{\"db\":\n{\"user\":\n\"bob\",\n\"password\":\n\"[redacted]\"}, \"n\": 1}"],
+            'PHP pair' => ["['password' =>\n    'canary', 'n' => 1]", "['password' =>\n    '[redacted]', 'n' => 1]"],
+            'key with a space' => ["{\"user password\":\n\"canary\", \"n\": 1}", "{\"user password\":\n\"[redacted]\", \"n\": 1}"],
+            'key with a space before deeper lines' => ["\"user password\":\n  - canary\n  - canary-b\nnext: 1", "\"user password\":\n  [redacted]\nnext: 1"],
+            'line break before the separator' => ["{\"password\"\n  : \"canary\", \"n\": 1}", "{\"password\"\n  : \"[redacted]\", \"n\": 1}"],
+            'line breaks around the separator' => ["{\"password\"\r\n:\r\n\"canary\"}", "{\"password\"\r\n:\r\n\"[redacted]\"}"],
+            'escaped string' => ['{\"password\":\n  \"canary one\",\n  \"n\": 1}', '{\"password\":\n  \"[redacted]\",\n  \"n\": 1}'],
+            'escaped CRLF' => ['{\"password\":\r\n\"canary\",\"n\":1}', '{\"password\":\r\n\"[redacted]\",\"n\":1}'],
+            'escaped line break before the separator' => ['{\"password\"\n: \"canary\",\"n\":1}', '{\"password\"\n: \"[redacted]\",\"n\":1}'],
+            'escaped number' => ['{\"cvv\":\n4821,\"n\":1}', '{\"cvv\":\n[redacted],\"n\":1}'],
+            'escaped twice' => ['{\\\\\"password\\\\\":\\\\n  \\\\\"canary\\\\\",\\\\\"n\\\\\":1}', '{\\\\\"password\\\\\":\\\\n  \\\\\"[redacted]\\\\\",\\\\\"n\\\\\":1}'],
+            'escaped line breaks with bare quotes' => ['{"password":\n"canary", \'token\' =>\n\'canary\'}', '{"password":\n"[redacted]", \'token\' =>\n\'[redacted]\'}'],
+            // The next line is a pair whose own key names a secret.
+            'quoted secret key on the next line' => ["\"password\":\n\"api_key\": \"canary\"", "\"password\":\n\"api_key\": \"[redacted]\""],
+            'secret key with a space on the next line' => ["\"password\":\n\"user token\": \"canary\"", "\"password\":\n\"user token\": \"[redacted]\""],
+            'print_r secret key on the next line' => ["'password' =>\n[token] => canary one", "'password' =>\n[token] => [redacted]"],
+            'static call on the next line' => ["'password' =>\nToken::__set_state(array(\n 'v' => 'canary',\n)),\n'n' => 1", "'password' =>\n[redacted],\n'n' => 1"],
+            'plain secret key on the next line' => ["\"password\":\napi_key: canary one", "\"password\":\napi_key: [redacted]"],
+            'escaped plain secret key on the next line' => ['\"password\":\napi_key: canary one', '\"password\":\napi_key: [redacted]'],
+            'string that starts like a secret pair' => ["{\"password\":\n\"token: canary one\"}", "{\"password\":\n\"[redacted]\"}"],
+        ];
+    }
+
+    #[DataProvider('valuesOnTheNextLine')]
+    public function test_a_value_on_the_line_after_its_quoted_key_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
+     * Rejects: a line break skipped after an unquoted key (an empty `password:` or `PASSWORD=` would take
+     * the next line's key for its value), after a key that only opens a quoted text, or after a key that
+     * names no secret; and a line break before the separator that joins a quoted word to a next line that
+     * only starts with `:` or `=`.
+     * Still passes: a rule that redacts a word after a quoted key and a line break (the YAML key
+     * `"password":` with no value, then `next: 1`), which is the stated choice: a quoted key fails closed.
+     */
+    public function test_a_line_break_joins_only_a_quoted_secret_key_and_its_value(): void
+    {
+        foreach ([
+            "{\"name\":\n\"Bob\",\n\"tokens_count\"\n:\n3}",
+            '{\"name\":\n\"Bob\",\"tokens_count\":\n3}',
+            "password:\nuser: bob",
+            "password:\n\"user\": \"bob\"",
+            "password:\r\nuser: bob",
+            "PASSWORD=\nUSER=bob",
+            "[password] =>\n[user] => bob",
+            "\"password:\nuser: bob\"",
+            "Missing \"password\"\n=====\nuser: bob",
+            "Missing \"password\"\n: see the log",
+            "Missing \"password\"\n\nuser: bob",
+        ] as $text) {
+            self::assertSame($text, $this->redactor()->text($text));
+        }
+    }
+
+    /**
      * The limit that docs/security.md states: the URL rule cannot tell a password
      * with an unencoded `/` or space from a port and a path
      * (`host:8080/path?mail=a@b`) or from the text after a URL, so it leaves
@@ -538,6 +617,13 @@ final class RedactorTest extends TestCase
             'deep string openers' => str_repeat('s:1:\\\\"', 9_000),
             'escaped quotes after a deep string opener' => 's:1:\\\\\\"'.str_repeat('\\\\\\"', 16_000),
             'escaped-once string openers with long lengths' => str_repeat('s:9999999:\\"x"', 4_400),
+            'quoted keys before line breaks' => str_repeat('"token":'.str_repeat("\n", 120), 512),
+            'quoted keys before escaped line breaks' => str_repeat('\\"token\\":'.str_repeat('\\n', 120), 260),
+            'a quoted key before one run of line breaks' => '"token"'.str_repeat("\n", 32_000).':'.str_repeat("\n", 32_000),
+            'quoted keys on each line' => str_repeat("\"token\":\n", 7_000),
+            'quoted words before line breaks' => str_repeat('"token"'.str_repeat("\n", 120), 512),
+            'quoted keys before open brackets' => str_repeat("\"token\":\n[", 6_500),
+            'quoted keys before backslashes' => str_repeat("\"token\":\n".str_repeat('\\', 120), 500),
         ];
 
         foreach ($rows as $name => $row) {

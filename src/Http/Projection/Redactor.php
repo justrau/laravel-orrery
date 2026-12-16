@@ -57,7 +57,8 @@ use Throwable;
  *   pairs whose key matches the key rules (whenever a key entry exists):
  *   `key=value` (also `--key=value` and a URL query parameter),
  *   `key: value`, `"key": "value"` and its JSON-escaped form, PHP's
- *   `'key' => 'value'` and print_r's `[key] => value` (pairs()); then each
+ *   `'key' => 'value'` and print_r's `[key] => value` (pairs()), also
+ *   with line breaks between a quoted key and its value; then each
  *   configured pattern, a complete PCRE with delimiters and flags, whose
  *   whole match becomes REDACTED. Every built-in pattern runs in linear
  *   time: each run of labels is bounded and anchored, and the unbounded
@@ -107,13 +108,28 @@ class Redactor
     /** Webhook URLs of known hosts; group 1 keeps the host and the fixed path, the rest is redacted. JSON-escaped slashes are allowed. */
     private const WEBHOOK = '~((?:https?:\\\\?/\\\\?/)?(?:hooks\.slack\.com\\\\?/(?:services|workflows|triggers)|(?:(?<![a-z0-9-])[a-z0-9-]{1,63}\.)?discord(?:app)?\.com\\\\?/api\\\\?/webhooks|outlook\.office\.com\\\\?/webhook|(?<![a-z0-9-])[a-z0-9-]{1,63}\.webhook\.office\.com))\\\\?/[^\s"\'<>]*+~i';
 
+    /** Whitespace with line breaks, real or escaped (`\n`, `\r` and `\t` as a letter after backslashes). Possessive, so linear. */
+    private const GAP = '(?:[ \t\r\n]++|\\\\++[nrt])*+';
+
     /**
      * A key and its separator: after a non-key character or a JSON-escaped
      * line break (`\n`, `\r`, `\t`), an optional (escaped) quote or `[`,
      * up to two dashes (`--key`), the key (URL-encoded allowed), the quote
-     * or `]`, and `=>`, `=` or `:`.
+     * or `]`, and `=>`, `=` or `:`. A line break (GAP) may stand between a
+     * closing quote and `=>` or `:`, but only when a quote, a bracket or a
+     * number follows the separator, so a quoted word at the end of a line
+     * never joins a next line of plain text (`: see the log`, `=====`).
      */
-    private const PAIR = '/(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*["\']|\])?[ \t]*(=>|[=:])[ \t]*/';
+    private const PAIR = '/(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*["\']|\])?(?|[ \t]*+(=>|[=:])|(?<=["\'])'.self::GAP.'(=>|:)(?='.self::GAP.'(?:\\\\*+["\']|[\[{0-9-])))[ \t]*+/';
+
+    /**
+     * A key and its separator at the offset, on the line after a quoted
+     * key: group 2 is the key as PAIR reads it (the last word of a quoted
+     * key with spaces). A key that opens with a quote or `[` also closes, so
+     * a string that only starts like a pair (`"token: x y"`) is none, and
+     * `Token::__set_state(…)` is none either.
+     */
+    private const NEXT_KEY = '/(?|(\\\\*+["\'])[^"\'\\\\\r\n]{0,128}?(?<![A-Za-z0-9_.\-%])-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})\1|(\[)([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})\]|()-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127}))[ \t]*+(?:=>|=|:(?!:))/A';
 
     /**
      * A pair inside a percent-encoded value (`%3Fpassword%3Dsecret%26…`):
@@ -690,6 +706,11 @@ class Redactor
      *   after `[key] =>` (print_r), runs to the end of the line; otherwise
      *   it ends at VALUE_END, and an authorization scheme (SCHEMES) also
      *   covers the next token (`authorization=Basic dXNl…`).
+     * - After a key with a closing quote, the value may stand after line
+     *   breaks, real or escaped (nextLineValue()); it is then read as if it
+     *   stood on the key's line. A key without one (a header line, YAML,
+     *   `.env`, print_r) keeps its line: an empty `password:` never takes
+     *   the next line's key.
      */
     private function pairs(string $text): string
     {
@@ -719,7 +740,19 @@ class Redactor
 
             $opening = $match[1][1] >= 0 ? $match[1][0] : '';
             $form = $opening === '[' ? 'bracket' : ($opening === '' ? 'plain' : 'quoted');
-            [$from, $to] = self::valueRange($text, $end, $length, $match[4][0], $form);
+            $next = in_array(substr($match[3][0], -1), ['"', "'"], true) ? $this->nextLineValue($text, $end) : $end;
+
+            if ($next === null && $form === 'quoted') {
+                continue;
+            }
+
+            [$from, $to] = self::valueRange($text, $form === 'quoted' ? $next : $end, $length, $match[4][0], $form);
+
+            if ($to <= $from && $next !== null && $next > $end) {
+                // Only the last word of a key with a space (`"user password":`) matched, so its form is plain: a
+                // header line's range comes first, because it also covers deeper lines.
+                [$from, $to] = self::valueRange($text, $next, $length, $match[4][0], $form);
+            }
 
             if ($to <= $from) {
                 continue;
@@ -731,6 +764,34 @@ class Redactor
         }
 
         return $cursor === 0 ? $text : $redacted.substr($text, $cursor);
+    }
+
+    /**
+     * The offset of the value of a quoted key whose separator ends at $end:
+     * after the line breaks that follow (GAP). Null when the text after
+     * them is itself a key that matches the key rules (NEXT_KEY:
+     * `"password":`, then `"api_key": "x"`): read as a value, it would hide
+     * that key from the pair scan and leave its own value in clear text.
+     * Each call reads the gap and at most one key: linear.
+     */
+    private function nextLineValue(string $text, int $end): ?int
+    {
+        if (preg_match('/'.self::GAP.'/A', $text, $gap, 0, $end) !== 1) {
+            throw new RuntimeException('The gap pattern failed.');
+        }
+
+        if ($gap[0] === '') {
+            return $end;
+        }
+
+        $next = $end + strlen($gap[0]);
+        $found = preg_match(self::NEXT_KEY, $text, $match, 0, $next);
+
+        if ($found === false) {
+            throw new RuntimeException('The next key pattern failed.');
+        }
+
+        return $found === 1 && $this->keyMatches($match[2]) ? null : $next;
     }
 
     /**
