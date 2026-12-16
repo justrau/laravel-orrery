@@ -10,6 +10,12 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
 
+## [0.5.6] - 2026-12-16
+
+### Fixed
+
+- **Values on the line after their quoted key.** JSON allows a line break between a key and its value. The dashboard showed the value of a secret key in clear text when it stood on the next line (`"password":`, then `"…"` on the line below). It now hides a string, a number, a word, a list or an object there, also after `=>`, after a Windows line break, and when the text is JSON-escaped, so that the line break is the two characters `\n`. A line break before the `:` or `=>` is allowed too, when a quote, a bracket or a number follows. Lines are joined only after a key with a closing quote: after an empty `password:` or `PASSWORD=`, the next line's key still shows. After an empty quoted key such as `"password":` in YAML, the first word of the next line is now hidden, also when it is the next key; that key's own value is hidden as before when the key names a secret. In a text where a quote ends a line, a hidden value that is itself a secret key now also hides its own value: `password=api_key: one two` becomes `password=[redacted] [redacted]`. As before, the dashboard applies the rule when it shows a row, and stored columns keep their old text.
+
 ## [0.5.5] - 2026-12-11
 
 ### Fixed
@@ -206,7 +212,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.6...HEAD
+[0.5.6]: https://github.com/justrau/laravel-orrery/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/justrau/laravel-orrery/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/justrau/laravel-orrery/compare/v0.5.2...v0.5.3
