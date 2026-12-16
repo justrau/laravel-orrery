@@ -757,9 +757,10 @@ class Redactor
      *   redacted too. A value that starts inside an earlier one is not read,
      *   so the ranges do not overlap: linear. When it ends later than the
      *   earlier one, its end shows, as it does without this scan. Right at
-     *   the end of an earlier one, only a quoted value after an unquoted one
-     *   is read (`api_key:"x"` as a value): any other text there is the
-     *   closing quote of the earlier value, or the text after it.
+     *   the end of an earlier one, only a quote after an unquoted value is
+     *   read as the start of a value (`api_key:"x"` as a value). It can also
+     *   close a string around both (`"password=token="`): then the rest of
+     *   the text is hidden, never less.
      *
      * An escaped line break after a quoted key is text for the first scan,
      * so it would redact it as a word; that scan then leaves the break out.
@@ -802,8 +803,7 @@ class Redactor
 
             if ($joined) {
                 // At the end of a hidden word only a quote starts a value; at the end of a hidden string it closes that string.
-                $read = $next > $covered || ($next === $covered && ! $inQuotes
-                    && in_array($text[$next + strspn($text, '\\', $next)] ?? '', ['"', "'"], true));
+                $read = $next > $covered || ($next === $covered && ! $inQuotes && in_array($text[$next] ?? '', ['"', "'"], true));
                 [$from, $to] = $read ? self::valueRange($text, $next, $length, $separator, $form) : [0, 0];
 
                 if ($to > $from) {
