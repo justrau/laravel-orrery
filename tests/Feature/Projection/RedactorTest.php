@@ -616,8 +616,9 @@ final class RedactorTest extends TestCase
      * quote or line break rather than at its declared length; a block that ends at the first `}` rather
      * than at the `}` line of its own indentation; a string that does not fit its length that is not hidden
      * to the end of the text; and the escaped form (`[\"password\"]=>\n`) left out. Also: text on the line of
-     * `["key"]=>` read as a word, or an unknown value on the next line left visible, or only its first line
-     * hidden when it opens a print_r block, a list or a var_export array; `":protected]` read as a
+     * `["key"]=>` read as a word, a typed value on that line that hides only itself and not the rest of
+     * the line, or an unknown value on the next line left visible, or only its first line hidden when it
+     * opens a print_r block, a list or a var_export array; `":protected]` read as a
      * var_dump() key before `:`; a typed value after print_r's `[key] =>` that hides only the type rather
      * than the rest of the line; a block that ends at a `}` line inside one of its keys, or that is not
      * hidden to the end of the text when its lines are not var_dump() lines; and a lazy object, or a class
@@ -664,6 +665,8 @@ final class RedactorTest extends TestCase
                 'array(2) {\n  [\"token\"]=>\n  array(1) {\n    [0]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}',
                 'array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}',
             ],
+            'string and more text on the line of the key' => ["[\"password\"]=> string(3) \"abc\" canary one\nnext", "[\"password\"]=> [redacted]\nnext"],
+            'integer and more text on the line of the key' => ["[\"password\"]=> int(4) canary one\nnext", "[\"password\"]=> [redacted]\nnext"],
             'text on the line of the key' => ["[\"token\"]=> canary one\nnext\nmore", "[\"token\"]=> [redacted]\nmore"],
             'key that holds the closing line of its block' => [
                 "array(2) {\n  [\"password\"]=>\n  array(1) {\n    [\"a\n  }\n  b\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",

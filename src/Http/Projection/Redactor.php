@@ -956,9 +956,10 @@ class Redactor
     /**
      * The value at $at (writtenValue()); after `=>`, also a var_dump()
      * value (varDumpValue()). After var_dump()'s `["key"]=>`, the var_dump()
-     * value alone, or the wider of unknownDumpValue() and the line-scoped
-     * value when none follows; after any other
-     * key, the range from the start of the one to the end of the other, so
+     * value alone when it stands after a line break, or the wider of
+     * unknownDumpValue() and the line-scoped value when none follows; after
+     * any other key, and after `["key"]=>` with the var_dump() value on its
+     * line, the range from the start of the one to the end of the other, so
      * it hides both readings.
      *
      * @param  'plain'|'quoted'|'bracket'|'dump'  $form  how the key was written
@@ -968,13 +969,15 @@ class Redactor
     {
         $dumped = $separator === '=>' ? self::varDumpValue($text, $at, $length) : null;
 
-        if ($form === 'dump' && $separator === '=>' && $dumped !== null) {
+        // var_dump() writes the value on the next line; one on the key's line joins the line-scoped reading below.
+        if ($form === 'dump' && $separator === '=>' && $dumped !== null
+            && preg_match('/[\r\n]|\\\\[nr]/', substr($text, $at, $dumped[0] - $at)) === 1) {
             return $dumped;
         }
 
         $range = self::writtenValue($text, $at, $length, $separator, $form);
 
-        if ($form === 'dump' && $separator === '=>') {
+        if ($form === 'dump' && $separator === '=>' && $dumped === null) {
             // No var_dump() value: the wider of the fail-closed reading and the line-scoped one, which also
             // reads a print_r block, a list or a var_export array on the next line.
             $dumped = self::unknownDumpValue($text, $at, $length);
