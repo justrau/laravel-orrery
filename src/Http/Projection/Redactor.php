@@ -141,10 +141,12 @@ class Redactor
 
     /**
      * A pair inside a percent-encoded value (`%3Fpassword%3Dsecret%26…`):
-     * after `%3F`, `%26` or a non-key character, the key, `%3D`, and the
+     * after `%3F`, `%26`, a JSON-escaped line break (`\n`, `\r`, `\t`) or a
+     * character that is neither a key character nor a backslash (as
+     * PAIR_KEY), the key, `%3D`, and the
      * value up to `%26` or a VALUE_END character. Possessive, so linear.
      */
-    private const ENCODED_PAIR = '/(?:(?<![A-Za-z0-9_.\-%])|(?<=%3[Ff]|%26))([A-Za-z_][A-Za-z0-9_.\-]{0,127})%3[Dd]((?:[^\s&,;"\'<>)}\]%]++|%(?!26))*+)/';
+    private const ENCODED_PAIR = '/(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=%3[Ff]|%26)|(?<=\\\\[nrt]))([A-Za-z_][A-Za-z0-9_.\-]{0,127})%3[Dd]((?:[^\s&,;"\'<>)}\]%]++|%(?!26))*+)/';
 
     /**
      * The start of a print_r block at the offset: `Array`, `<Class> Object`
