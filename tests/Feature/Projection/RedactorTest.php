@@ -617,6 +617,8 @@ final class RedactorTest extends TestCase
         return [
             'configured pattern after a dump key' => ["Invalid key [\"private_key\"]=>\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANcanary\n-----END PRIVATE KEY-----", 'MIIEvQIBADANcanary', [$pem]],
             'encoded pair after a dump key' => ['["password"]=>\n'."\n".'token%3Dabc\npassword%3Ds3cret', 's3cret', []],
+            'encoded pair after an escaped ampersand' => ['\\u0026password%3Ds3cret', 's3cret', []],
+            'encoded pair after a path' => ['C:\\Users\\a\\password%3Ds3cret', 's3cret', []],
             'encoded pair inside an unknown value' => ['\'password\' =>\n  weird(1) secret%3Dabc\nmore-of-the-secret', 'more-of-the-secret', []],
         ];
     }
@@ -1347,6 +1349,50 @@ final class RedactorTest extends TestCase
 
         self::assertNotSame(Redactor::FAILED, $redacted);
         self::assertLessThan($bound * 1_048_576, memory_get_peak_usage() - $before);
+    }
+
+    /**
+     * The floor against 0.5.6's own outputs: tests/Fixtures/redactor-0.5.6/outputs.json holds 600 invented
+     * texts (plain and escaped once or twice) and what 0.5.6's text() printed for them, with the defaults and
+     * with a private key pattern, generated once from 0401832. The floor pipeline must print each one byte for
+     * byte.
+     *
+     * Rejects: a floor pipeline with this release's encoded pair pattern or pair scan, or any other step that
+     * prints otherwise than 0.5.6.
+     * Still passes: a floor that differs from 0.5.6 only on texts that the fixture does not hold.
+     */
+    public function test_the_floor_prints_what_0_5_6_printed(): void
+    {
+        /** @var array{cases: list<array{patterns: list<string>, text: string, redacted: string}>} $fixture */
+        $fixture = json_decode((string) file_get_contents(dirname(__DIR__, 2).'/Fixtures/redactor-0.5.6/outputs.json'), true, 512, JSON_THROW_ON_ERROR);
+        $redactor = $this->redactor();
+        $valid = new ReflectionMethod($redactor, 'valid');
+        $shared = new ReflectionMethod($redactor, 'shared');
+        $pipeline = new ReflectionMethod($redactor, 'pipeline');
+
+        foreach ($fixture['cases'] as $index => $case) {
+            $this->app['config']->set('orrery.redact.patterns', $case['patterns']);
+            $rules = $valid->invoke($redactor);
+
+            /** @var RedactedText $floor */
+            $floor = $pipeline->invoke($redactor, $shared->invoke($redactor, $case['text'], $rules, false), $rules, true);
+
+            self::assertSame($case['redacted'], $floor->text(), "case {$index}");
+        }
+    }
+
+    /**
+     * Rejects: the line after a key and `=>` read without a bound when the check looks for a `{` at its end: in
+     * a text whose line breaks are escaped, each key reads the rest of the text (1.7 s for this row).
+     * Still passes: a bound other than 4,096 bytes.
+     */
+    public function test_a_typed_next_line_is_read_in_bounded_time(): void
+    {
+        $row = str_repeat("'token' =>\\n", 21_845);
+        $started = hrtime(true);
+        $this->redactor()->text($row);
+
+        self::assertLessThan(1.0, (hrtime(true) - $started) / 1e9);
     }
 
     /**
