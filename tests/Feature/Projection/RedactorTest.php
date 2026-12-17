@@ -837,6 +837,46 @@ final class RedactorTest extends TestCase
         self::assertSame($expected, $this->redactor()->text($text));
     }
 
+    /**
+     * Xdebug's var_dump(): keys `'key' =>`, `[0] =>` and `public $name =>` (also `protected`, `private`), objects
+     * opened by `class <Name>#<id> (<n>) {`, the value on the next line.
+     *
+     * Rejects: a `class` header not read as a block, so the object's lines show; and an unknown typed value or
+     * block after such a key left visible, rather than its line hidden, or the rest of the text when it
+     * opens a block.
+     * Still passes: a rule that hides more after an Xdebug key whose next line is not a typed value.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function xdebugDumps(): array
+    {
+        return [
+            'object under a property, cut' => [
+                "public \$token =>\n  class Tok#2 (1) {\n    public \$value =>\n    string(10) \"canary two\"",
+                "public \$token =>\n  [redacted]",
+            ],
+            'object under a quoted key' => [
+                "array(2) {\n  'token' =>\n  class Tok#2 (1) {\n    public \$value =>\n    string(10) \"canary two\"\n  }\n  'n' =>\n  int(1)\n}",
+                "array(2) {\n  'token' =>\n  [redacted]\n  'n' =>\n  int(1)\n}",
+            ],
+            'unknown block under a quoted key' => [
+                "array(2) {\n  'token' =>\n  weird(1) {\n    canary\n  }\n  'n' =>\n  int(1)\n}",
+                "array(2) {\n  'token' =>\n  [redacted]",
+            ],
+            'unknown typed value under a property' => [
+                "class A#1 (2) {\n  public \$token =>\n  weird value(canary)\n  public \$n =>\n  int(1)\n}",
+                "class A#1 (2) {\n  public \$token =>\n  [redacted]\n  public \$n =>\n  int(1)\n}",
+            ],
+            'quoted value on the line of the key, unchanged' => ["['token' => 'canary',\n  'n' => weird(1)]", "['token' => '[redacted]',\n  'n' => weird(1)]"],
+        ];
+    }
+
+    #[DataProvider('xdebugDumps')]
+    public function test_an_xdebug_var_dump_value_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
     #[DataProvider('varDumps')]
     public function test_a_var_dump_value_is_redacted(string $text, string $expected): void
     {

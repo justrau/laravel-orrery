@@ -168,10 +168,11 @@ class Redactor
     /**
      * The start of a var_dump() value at the offset: a string `string(<n>) "` (group 1 its byte length,
      * group 2 the backslashes before the quote), an array that opens a block (`array(<n>) {`) or the start
-     * of an object (`object(`, also `lazy ghost` and `lazy proxy`; group 3 holds either), or a value on one
-     * line (`int(…)`, `float(…)`, `bool(…)`, `enum(…)`, `NULL`, a resource, a recursion).
+     * of an object (`object(`, also `lazy ghost` and `lazy proxy`, and Xdebug's `class `; group 3 holds
+     * any of them), or a value on one line (`int(…)`, `float(…)`, `bool(…)`, `enum(…)`, `NULL`, a resource,
+     * a recursion).
      */
-    private const VAR_DUMP = '/(*NO_START_OPT)\G(?:string\((\d{1,10})\) (\\\\*+)"|(array\(\d{1,10}\) \{|(?:lazy (?:ghost|proxy) )?object\()|(?:int|float|bool|enum|uninitialized)\([^()\r\n]{0,255}+\)|NULL|\*RECURSION\*|resource\(\d{1,10}\) of type \([^()\r\n]{0,64}+\))/';
+    private const VAR_DUMP = '/(*NO_START_OPT)\G(?:string\((\d{1,10})\) (\\\\*+)"|(array\(\d{1,10}\) \{|(?:lazy (?:ghost|proxy) )?object\(|class (?=[^\s#]))|(?:int|float|bool|enum|uninitialized)\([^()\r\n]{0,255}+\)|NULL|\*RECURSION\*|resource\(\d{1,10}\) of type \([^()\r\n]{0,64}+\))/';
 
     /** A key line of a var_dump() block after its indentation: `[…]=>`, Xdebug's `'…' =>`, `[0] =>` or `protected $name =>`. */
     private const DUMP_KEY_LINE = '/\A(?:\[.*\]|\'.*\'|(?:public|protected|private) \S.*) ?=>\z/s';
@@ -998,8 +999,9 @@ class Redactor
 
         $range = self::writtenValue($text, $at, $length, $separator, $form);
 
-        if ($form === 'dump' && $separator === '=>' && $dumped === null) {
-            // No var_dump() value: the wider of the fail-closed reading and the line-scoped one, which also
+        if ($dumped === null && $separator === '=>' && ($form === 'dump' || self::typedNextLine($text, $at))) {
+            // No var_dump() value after a var_dump() key, or after another key whose next line holds a typed value
+            // or opens a block (Xdebug's `'key' =>` and `public $name =>`): the wider of the fail-closed reading and the line-scoped one, which also
             // reads a print_r block, a list or a var_export array on the next line.
             $dumped = self::unknownDumpValue($text, $at, $length);
         }
@@ -1187,12 +1189,31 @@ class Redactor
             return [$start, $after];
         }
 
-        // The line break before the type, and the indentation of its line.
-        if (preg_match('/(\r?\n|\\\\++n)([ \t]*+)\z/', $gap[0][0], $line) !== 1) {
+        // The line break before the type, and the indentation of its line; read backwards, because the scan
+        // over line breaks reads the value after them.
+        $line = $start;
+
+        while ($line > 0 && ($text[$line - 1] === ' ' || $text[$line - 1] === "\t")) {
+            $line--;
+        }
+
+        $indent = substr($text, $line, $start - $line);
+
+        if ($line > 0 && $text[$line - 1] === "\n") {
+            $break = $line > 1 && $text[$line - 2] === "\r" ? "\r\n" : "\n";
+        } elseif ($line > 1 && $text[$line - 1] === 'n' && $text[$line - 2] === '\\') {
+            $run = 1;
+
+            while ($line - 2 - $run >= 0 && $text[$line - 2 - $run] === '\\') {
+                $run++;
+            }
+
+            $break = str_repeat('\\', $run).'n';
+        } else {
             return [$start, $length];
         }
 
-        return [$start, self::dumpBlockEnd($text, $after, $line[1], $line[2], $length)];
+        return [$start, self::dumpBlockEnd($text, $after, $break, $indent, $length)];
     }
 
     /**
@@ -1224,7 +1245,10 @@ class Redactor
             return ['block', $after, 0, ''];
         }
 
-        if (preg_match('/\A[^\r\n]{1,4096}?\)#\d{1,10} \(\d{1,10}\) \{/', substr($text, $after, 4200), $tail) !== 1) {
+        // object(<class>)#<id> (<n>) {, or Xdebug's class <class>#<id> (<n>) {.
+        $close = str_starts_with($token[3], 'class ') ? '' : '\)';
+
+        if (preg_match('/\A[^\r\n]{1,4096}?'.$close.'#\d{1,10} \(\d{1,10}\) \{/', substr($text, $after, 4200), $tail) !== 1) {
             return null;
         }
 
@@ -1294,6 +1318,24 @@ class Redactor
         }
 
         return $position;
+    }
+
+    /**
+     * Whether the rest of the line at $at is blank and the next line, after
+     * line breaks (real or escaped) and its indentation, starts like a typed
+     * value (`weird(`, `lazy thing(`, `class `) or ends with `{`: the shape
+     * of a var_dump() value that dumpToken() cannot read. One scan of that
+     * line.
+     */
+    private static function typedNextLine(string $text, int $at): bool
+    {
+        self::matches('/'.self::GAP.'/A', $text, $gap, $at);
+
+        if (preg_match('/[\r\n]|\\\\[nr]/', $gap[0][0]) !== 1) {
+            return false;
+        }
+
+        return preg_match('/(*NO_START_OPT)\G(?:[a-z][a-z ]{0,31}\(|class \S|[^\r\n\\\\]*+\{[ \t]*+(?:\r?\n|\\\\++n|\z))/', $text, $line, 0, $at + strlen($gap[0][0])) === 1;
     }
 
     /**
