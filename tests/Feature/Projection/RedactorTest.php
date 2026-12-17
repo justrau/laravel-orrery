@@ -659,6 +659,46 @@ final class RedactorTest extends TestCase
         ];
     }
 
+    /**
+     * A multi-line string in a Symfony dump (`dump()`, `dd()`): `"""`, a line break, the lines of the string,
+     * and `"""` on a line of its own.
+     *
+     * Rejects: a value read as the empty string `""` before the third quote, so the lines stay in clear
+     * text; a value that ends at a `"""` inside a line; a value without a closing line that is not hidden to
+     * the end of the text; and the escaped form or an object property (`#password: """`) left out.
+     * Still passes: a value that ends early at a line of the string that holds only `"""`.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function symfonyMultiLineStrings(): array
+    {
+        return [
+            'array' => [
+                "array:2 [\n  \"password\" => \"\"\"\n    canary one\n    canary two\n    \"\"\"\n  \"n\" => 1\n]",
+                "array:2 [\n  \"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]",
+            ],
+            'object property' => [
+                "App\\Mailer {#12\n  #password: \"\"\"\n    canary\n    two\n    \"\"\"\n  +n: 1\n}",
+                "App\\Mailer {#12\n  #password: \"\"\"[redacted]\"\"\"\n  +n: 1\n}",
+            ],
+            'triple quote inside a line' => [
+                "array:2 [\n  \"token\" => \"\"\"\n    say \"\"\" and canary\n    two\n    \"\"\"\n  \"n\" => 1\n]",
+                "array:2 [\n  \"token\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]",
+            ],
+            'escaped' => [
+                'array:2 [\n  \"password\" => \"\"\"\n    canary\n    two\n    \"\"\"\n  \"n\" => 1\n]',
+                'array:2 [\n  \"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]',
+            ],
+            'without a closing line' => ["array:1 [\n  \"password\" => \"\"\"\n    canary\n    two", "array:1 [\n  \"password\" => \"\"\"[redacted]"],
+        ];
+    }
+
+    #[DataProvider('symfonyMultiLineStrings')]
+    public function test_a_multi_line_string_of_a_symfony_dump_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
     #[DataProvider('varDumps')]
     public function test_a_var_dump_value_is_redacted(string $text, string $expected): void
     {

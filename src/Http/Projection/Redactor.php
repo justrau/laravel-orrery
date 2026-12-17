@@ -981,6 +981,14 @@ class Redactor
         $run = strspn($text, '\\', $at);
         $quote = $text[$at + $run] ?? '';
 
+        if ($quote === '"') {
+            $lines = self::multiLineString($text, $at, $run, $length);
+
+            if ($lines !== null) {
+                return $lines;
+            }
+        }
+
         if ($quote === '"' || $quote === "'") {
             $open = $at + $run + 1;
             $search = $open;
@@ -1061,6 +1069,48 @@ class Redactor
         }
 
         return [$at, $to];
+    }
+
+    /**
+     * A multi-line string of a Symfony dump at $at: `"""` (each quote after
+     * $run backslashes, as the value's first quote), a line break, real or
+     * escaped, the lines of the string, and the same `"""` on a line of its
+     * own (after a line break and spaces). The range runs from after the
+     * opening `"""` to the closing one, the line break before it included.
+     * Without a closing line, to the end of the text. Null when the value
+     * does not start so. Each `"""` is read once, and each run of spaces
+     * before it: linear.
+     *
+     * @return array{0: int, 1: int}|null
+     */
+    private static function multiLineString(string $text, int $at, int $run, int $length): ?array
+    {
+        $triple = str_repeat(str_repeat('\\', $run).'"', 3);
+        $from = $at + strlen($triple);
+
+        if (substr($text, $at, strlen($triple)) !== $triple || preg_match('/(*NO_START_OPT)\G(?:\r?\n|\\\\++n)/', $text, $break, 0, $from) !== 1) {
+            return null;
+        }
+
+        $search = $from + strlen($break[0]);
+
+        while (($position = strpos($text, $triple, $search)) !== false) {
+            $line = $position;
+
+            while ($line > $search && ($text[$line - 1] === ' ' || $text[$line - 1] === "\t")) {
+                $line--;
+            }
+
+            $before = $text[$line - 1] ?? '';
+
+            if ($before === "\n" || ($before === 'n' && ($text[$line - 2] ?? '') === '\\')) {
+                return [$from, $position];
+            }
+
+            $search = $position + 1;
+        }
+
+        return [$from, $length];
     }
 
     /**
