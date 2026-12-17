@@ -859,7 +859,8 @@ final class RedactorTest extends TestCase
      *
      * Rejects: a value read as the empty string `""` before the third quote, so the lines stay in clear
      * text; a value that ends at a `"""` inside a line; a value without a closing line that is not hidden to
-     * the end of the text; and the escaped form or an object property (`#password: """`) left out.
+     * the end of the text; and the escaped form, an object property (`#password: """`) or a binary string
+     * (`b"…"`, `b"""`) left out.
      * Still passes: a value that ends early at a line of the string that holds only `"""`.
      *
      * @return array<string, array{string, string}>
@@ -884,6 +885,12 @@ final class RedactorTest extends TestCase
                 'array:2 [\n  \"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]',
             ],
             'without a closing line' => ["array:1 [\n  \"password\" => \"\"\"\n    canary\n    two", "array:1 [\n  \"password\" => \"\"\"[redacted]"],
+            'binary string' => ["array:2 [\n  \"token\" => b\"canary\"\n  \"n\" => 1\n]", "array:2 [\n  \"token\" => [redacted]\"[redacted]\"\n  \"n\" => 1\n]"],
+            'binary multi-line string' => [
+                "array:2 [\n  \"password\" => b\"\"\"\n    canary\n    two\n    \"\"\"\n  \"n\" => 1\n]",
+                // 0.5.6 hid the `b` as a word; the floor keeps that.
+                "array:2 [\n  \"password\" => [redacted]\"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]",
+            ],
         ];
     }
 

@@ -969,6 +969,7 @@ class Redactor
      */
     private static function valueKind(string $text, int $at, string $separator, string $form): string
     {
+        $at += self::binaryPrefix($text, $at);
         $run = strspn($text, '\\', $at);
         $first = $text[$at + $run] ?? '';
 
@@ -1031,6 +1032,15 @@ class Redactor
         }
 
         return $spans;
+    }
+
+    /**
+     * 1 when the value at $at is a binary string of a Symfony dump (`b"…"`,
+     * `b"""`, also escaped): its `b` stands before the opening quote. Else 0.
+     */
+    private static function binaryPrefix(string $text, int $at): int
+    {
+        return ($text[$at] ?? '') === 'b' && ($text[$at + 1 + strspn($text, '\\', $at + 1)] ?? '') === '"' ? 1 : 0;
     }
 
     /**
@@ -1098,6 +1108,7 @@ class Redactor
      */
     private static function writtenValue(string $text, int $at, int $length, string $separator, string $form): array
     {
+        $at += self::binaryPrefix($text, $at);
         $run = strspn($text, '\\', $at);
         $quote = $text[$at + $run] ?? '';
 
