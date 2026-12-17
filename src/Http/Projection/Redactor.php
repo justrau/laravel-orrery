@@ -158,8 +158,12 @@ class Redactor
      */
     private const SERIALIZED = '/(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:[OCs]:\d{1,10}:(\\\\*+)"|a:\d{1,10}:\{)/';
 
-    /** A serialized token with a byte length and a quoted value at the offset: group 1 its type, group 2 the length, group 3 the backslashes before the quote. */
-    private const SERIALIZED_STRING = '/\G([sOCE]):(\d{1,10}):(\\\\*+)"/';
+    /**
+     * A serialized token with a byte length and a quoted value at the offset: group 1 its type, group 2 the length, group 3
+     * the backslashes before the quote. Without PCRE's start optimizations: with them, each call searched the rest of the
+     * text for the `"`, which made a fragment with a token at each byte cost quadratic time.
+     */
+    private const SERIALIZED_STRING = '/(*NO_START_OPT)\G([sOCE]):(\d{1,10}):(\\\\*+)"/';
 
     /**
      * The start of a var_dump() value at the offset: a string `string(<n>) "` (group 1 its byte length,

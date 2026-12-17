@@ -929,6 +929,24 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * A serialized fragment that never closes, with a token start at every byte. The row is as large as a
+     * stored trace (512 KiB): at 64 KiB the quadratic cost stays under the bound.
+     *
+     * Rejects: a token pattern that lets PCRE search the rest of the text for the `"` it needs at each
+     * token (1.9 to 2.5 s for this row).
+     * Still passes: a step that is a few times slower but linear.
+     */
+    public function test_serialized_fragments_cost_linear_time(): void
+    {
+        $redactor = $this->redactor();
+        $row = 'a:1:{'.str_repeat('s', 524_288);
+        $started = hrtime(true);
+
+        self::assertSame(Redactor::REDACTED, $redactor->text($row));
+        self::assertLessThan(0.5, (hrtime(true) - $started) / 1e9);
+    }
+
+    /**
      * Rejects: two redactor steps that are quadratic on hostile keys: many keys that redact alike
      * (`token=1`, `token=2`, …) each counted their suffix up from 2, and a long run of capitals in a key
      * backtracked at every position of the camel-case split. Both finish well within the bound, and the
