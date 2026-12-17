@@ -554,6 +554,32 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * A secret key as the unquoted value of another key, on one line, before its own quoted value: the
+     * hidden word of the first key ends at the quote, and its backslash is part of that word.
+     *
+     * Rejects: a scan that skips over the hidden word, or that reads no value that starts inside it, so the
+     * quoted value of the second key stays in clear text; also with an escaped quote and inside a JSON string.
+     * Still passes: a rule that also hides the backslash and the quotes around the second value.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function secretKeysAsValues(): array
+    {
+        return [
+            'escaped quote' => ['password=api_key:\"canary one\"', 'password=[redacted]"[redacted]\"'],
+            'inside a JSON string' => ['{"msg":"password=api_key:\"canary one\""}', '{"msg":"password=[redacted]"[redacted]\""}'],
+            'quote' => ['password=api_key:"canary one"', 'password=[redacted]"[redacted]"'],
+            'equals sign, escaped twice' => ['password=api_key=\\\\\"canary one\\\\\"', 'password=[redacted]"[redacted]\\\\\"'],
+        ];
+    }
+
+    #[DataProvider('secretKeysAsValues')]
+    public function test_the_quoted_value_of_a_secret_key_that_is_a_value_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
      * Rejects: a pair pattern that reads a PCRE error as "no match", so the value stays in clear text.
      * Still passes: a pattern that fails at another limit.
      */
