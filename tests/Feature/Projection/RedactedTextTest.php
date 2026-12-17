@@ -73,7 +73,7 @@ final class RedactedTextTest extends TestCase
     /** @param  array{int, int}  ...$spans */
     private static function spans(array ...$spans): string
     {
-        return RedactedText::packed(array_map(static fn (array $span): int => RedactedText::range($span[0], $span[1]), $spans));
+        return RedactedText::packed(array_values(array_map(static fn (array $span): int => RedactedText::range($span[0], $span[1]), $spans)));
     }
 
     /**
