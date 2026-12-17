@@ -507,10 +507,10 @@ class Redactor
      */
     private function hiddenBytes(string $text, array $rules): array
     {
-        if ($rules['patterns'] === [] && ($rules['entries'] === [] || stripos($text, '%3d') === false)) {
+        if ($rules['patterns'] === [] && stripos($text, '%3d') === false) {
             // No later step can read the text the pairs print (their markers hold no `%3d`): the pair ranges are the
-            // hidden bytes, with no map.
-            return $rules['entries'] === [] ? [] : RedactedText::union($this->floorRanges($text), $this->hiddenRanges($text));
+            // hidden bytes, with no map. apply() never calls this without key entries and without patterns.
+            return RedactedText::union($this->floorRanges($text), $this->hiddenRanges($text));
         }
 
         $floor = RedactedText::merged($this->pipeline($text, $rules, true)->hidden());
@@ -852,7 +852,7 @@ class Redactor
      */
     private function hiddenRanges(string $text): array
     {
-        return self::packed([$this->pairRanges($text, false), $this->pairRanges($text, true)]);
+        return self::mergedRanges([$this->pairRanges($text, false), $this->pairRanges($text, true)]);
     }
 
     /**
@@ -865,7 +865,7 @@ class Redactor
     {
         $floor = new PairScanFloor($this->keyMatches(...));
 
-        return self::packed([$floor->ranges($text, false), $floor->ranges($text, true)]);
+        return self::mergedRanges([$floor->ranges($text, false), $floor->ranges($text, true)]);
     }
 
     /**
@@ -875,7 +875,7 @@ class Redactor
      * @param  list<Generator<int, array{int, int}>>  $scans
      * @return list<int>
      */
-    private static function packed(array $scans): array
+    private static function mergedRanges(array $scans): array
     {
         $ranges = [];
 

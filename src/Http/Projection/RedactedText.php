@@ -11,8 +11,9 @@ namespace Justrau\Orrery\Http\Projection;
  * ranges stays small: 16 bytes each. The map from the current text to the
  * source holds only the markers, each a current range and the source range
  * it stands for, packed in a string (16 bytes each, as a list of ints would
- * take 32 and more while it grows). Between two markers, the text is a copy of the source,
- * shifted by the source end minus the current end of the marker before it
+ * take 32 and more while it grows). Between two markers, the text is a copy
+ * of the source, shifted by the source end minus the current end of the
+ * marker before it
  * (no shift before the first). A step replaces spans of the current text
  * with REDACTED (replace()); a span that starts or ends inside a marker
  * covers that marker's whole source range. Each replace() reads the markers
