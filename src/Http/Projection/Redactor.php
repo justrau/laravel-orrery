@@ -58,16 +58,20 @@ use Throwable;
  *   pairs whose key matches the key rules (whenever a key entry exists):
  *   `key=value` (also `--key=value` and a URL query parameter),
  *   `key: value`, `"key": "value"` and its JSON-escaped form, PHP's
- *   `'key' => 'value'` and print_r's `[key] => value` (pairs()), also
- *   with line breaks between a quoted key and its value; var_dump()
+ *   `'key' => 'value'` and print_r's `[key] => value` (hiddenRanges()),
+ *   also with line breaks between a quoted key and its value; var_dump()
  *   output (`["key"]=>` and Xdebug's `'key' =>` and `public $key =>`,
- *   the typed value on the next line); Symfony dumps (multi-line `"""`
- *   strings, `array:<n> [` and `<class> {#<id>` blocks). The pair step
- *   never hides less than 0.5.6 (PairScanFloor); then each
- *   configured pattern, a complete PCRE with delimiters and flags, whose
- *   whole match becomes REDACTED. Every built-in pattern runs in linear
- *   time: each run of labels is bounded and anchored, and the unbounded
- *   runs are possessive.
+ *   the typed value on the next line); Symfony dumps (`b"…"` and
+ *   multi-line `"""` strings, `array:<n> [` and `<class> {#<id>` blocks);
+ *   then each configured pattern, a complete PCRE with delimiters and
+ *   flags, whose whole match becomes REDACTED. Every built-in pattern runs
+ *   in linear time: each run of labels is bounded and anchored, and the
+ *   unbounded runs are possessive.
+ * - **The 0.5.6 floor.** After the steps that 0.5.6 and this release
+ *   share, text() runs 0.5.6's pairs, encoded pairs and the configured
+ *   patterns (PairScanFloor) and this release's as two pipelines, and
+ *   hides the union of their bytes (hiddenBytes()): no text is hidden less
+ *   than in 0.5.6.
  * - **Failing closed.** A preg_* error or any Throwable on a value replaces
  *   that value with FAILED, and is reported through Watcher::report() with
  *   the step and the exception class only. An invalid configured rule
