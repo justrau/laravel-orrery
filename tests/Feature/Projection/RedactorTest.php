@@ -704,7 +704,8 @@ final class RedactorTest extends TestCase
      * var_dump() key before `:`; a typed value after print_r's `[key] =>` that hides only the type rather
      * than the rest of the line; a block that ends at a `}` line inside one of its keys, or that is not
      * hidden to the end of the text when its lines are not var_dump() lines; and a lazy object, or a class
-     * name with parentheses or longer than 255 characters, not read as a block.
+     * name with parentheses or longer than 255 characters, not read as a block, or as the class of a private
+     * property's key.
      * Still passes: a block that ends early where a key holds a line break and whole var_dump() lines: such
      * a key cannot be told apart from the lines around it.
      *
@@ -766,6 +767,10 @@ final class RedactorTest extends TestCase
             'class name with parentheses' => [
                 "array(2) {\n  [\"password\"]=>\n  object(class@anonymous(x)/in/a.php:3$0)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
                 "array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'private property of a class with a long name' => [
+                'object(App\\'.str_repeat('A', 300).")#1 (2) {\n  [\"secret\":\"App\\".str_repeat('A', 300)."\":private]=>\n  string(6) \"canary\"\n  [\"n\"]=>\n  int(1)\n}",
+                'object(App\\'.str_repeat('A', 300).")#1 (2) {\n  [\"secret\":\"[redacted]\":private]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
             ],
             'long class name' => [
                 "array(2) {\n  [\"password\"]=>\n  object(App\\".str_repeat('A', 300).')#2 (1) {'."\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",

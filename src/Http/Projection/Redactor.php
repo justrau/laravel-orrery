@@ -116,7 +116,7 @@ class Redactor
      * `]` or var_dump()'s `"]` (also `":protected]` and
      * `":"<class>":private]`) before `=>`.
      */
-    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\[\\\\*+"|\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*+"(?::protected|:\\\\*+"[^"\r\n]{1,255}+":private)?\](?=[ \t]*+=>)|\\\\*["\']|\])?';
+    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\[\\\\*+"|\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*+"(?::protected|:\\\\*+"[^"\r\n]{1,4096}+":private)?\](?=[ \t]*+=>)|\\\\*["\']|\])?';
 
     /** A key and its separator on the same line: `=>`, `=` or `:`. */
     private const PAIR = '/'.self::PAIR_KEY.'[ \t]*(=>|[=:])[ \t]*/';
