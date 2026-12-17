@@ -1264,6 +1264,14 @@ final class RedactorTest extends TestCase
             'quoted keys before open brackets' => str_repeat("\"token\":\n[", 6_500),
             'nested lists after quoted keys' => str_repeat("\"token\":\n[", 5_500).str_repeat(']', 5_500).' end',
             'quoted keys before backslashes' => str_repeat("\"token\":\n".str_repeat('\\', 120), 500),
+            'Symfony array headers' => str_repeat("\"token\" => array:2 [\n", 2_900),
+            'Symfony object headers' => str_repeat("\"token\" => Tok {#7\n", 3_400),
+            'Symfony multi-line string openers' => str_repeat("\"password\" => \"\"\"\n", 3_400),
+            'typed next lines' => str_repeat("'token' =>\n  weird(x)\n", 2_700),
+            'var_dump keys' => str_repeat("  [\"password\"]=>\n  string(6) \"canary\"\n", 1_700),
+            'var_dump keys without values' => str_repeat("[\"password\"]=>\n", 4_300),
+            'var_dump blocks that never close' => str_repeat("  [\"password\"]=>\n  array(1) {\n", 2_000),
+            'encoded pairs after escaped line breaks' => str_repeat('\\npassword%3Dx', 4_600),
         ];
 
         foreach ($rows as $name => $row) {
