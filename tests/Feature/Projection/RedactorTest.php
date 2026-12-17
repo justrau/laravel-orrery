@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Justrau\Orrery\Tests\Feature\Projection;
 
+use Justrau\Orrery\Http\Projection\PairScanFloor;
 use Justrau\Orrery\Http\Projection\ParsedEntry;
 use Justrau\Orrery\Http\Projection\ParsedNode;
 use Justrau\Orrery\Http\Projection\RedactionConfigInvalid;
 use Justrau\Orrery\Http\Projection\Redactor;
 use Justrau\Orrery\Tests\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
+use ReflectionMethod;
 use stdClass;
 
 /**
@@ -20,6 +24,14 @@ use stdClass;
  */
 final class RedactorTest extends TestCase
 {
+    /** The tokens of the floor's fuzz: pieces of the text shapes that the pair scans read, and secrets after them. */
+    private const FUZZ_TOKENS = [
+        '"api_key": [', '"api_key": {', 'password: ', 'password=', 'token: x, ', 'token=', 'Authorization: Basic dXNlcjpw',
+        'p4ss]w0rd', ']s3cret', '}YXNz', '["password"]=>', '["token":protected]=>', "'token' =>", 'public $token =>',
+        '"""', '"password" => """', 'string(6) "canary"', 'int(4)', 'array(1) {', 'class Tok#2 (1) {', 'array:2 [',
+        'Tok {#7', '}', ']', '[', '{', ')', "\n", "\n  ", '\\n', '\\"', '"', "'", ', ', ' more', "Array\n(", '  [0] => x',
+    ];
+
     /**
      * Rejects: exact-key matching (misses db_password, apiToken), substring
      * matching (redacts classname, tokens_count), or matching without the
@@ -549,6 +561,76 @@ final class RedactorTest extends TestCase
         ];
     }
 
+    /**
+     * Texts where the scans of this release alone show a secret that 0.5.6 hid: a list, an object, a
+     * var_dump() value or a Symfony string read inside a hidden value blocks the line or word reading of a
+     * later secret key. The floor (PairScanFloor) hides them again.
+     *
+     * Rejects: a redactor without the floor, without the floor's scan over line breaks (the last two rows
+     * before the Symfony one), or one that drops the floor's ranges when it merges.
+     * Still passes: a redactor that hides more of these texts.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function valuesThat056Hid(): array
+    {
+        return [
+            'line value inside a list' => ["token: x, \"api_key\": [\npassword: p4ss]w0rd", 'w0rd'],
+            'scheme inside an object' => ["token: x, \"api_key\": {\nAuthorization: Basic dXNlcjpw}YXNz", 'YXNz'],
+            'word inside a list' => ["token: x, \"api_key\": [\npassword=]s3cret more", 's3cret'],
+            'list inside a line value' => ['password: "api_key": [a, token: x]s3cret', 's3cret'],
+            'object after a dump key' => ["[\"password\"]=>\"api_key\": {token: x, \n)\n{]s3cret more", 's3cret'],
+            'over a line break, after a dump key' => ["[\"password\"]=>p4ss]w0rdpassword: )]Array\n()'token' =>Authorization: Basic dXNlcjpwarray(1) {password=array(1) {\"\"\"\\n]s3cret", 's3cret'],
+            'quoted key before a line break' => ["'}[\"password\"]=>'token' =>\n  {password=[\"password\"]=>int(4)Array\n(p4ss]w0rdtoken: x, ", 'w0rd'],
+            'after a Symfony string' => ["public \$token =>string(6) \"canary\"\"\"\"password=\"api_key\": {\n  password: }]s3cret[\"password\"]=>'token' =>})\"", 's3cret'],
+        ];
+    }
+
+    #[DataProvider('valuesThat056Hid')]
+    public function test_a_value_that_0_5_6_hid_stays_hidden(string $text, string $secret): void
+    {
+        self::assertStringNotContainsString($secret, $this->redactor()->text($text));
+    }
+
+    /**
+     * The floor, on 60,000 seeded texts of 4 to 18 tokens (FUZZ_TOKENS): every byte that 0.5.6's pair scan
+     * (PairScanFloor, a copy of 0401832's) hides is hidden by the pair step (hiddenRanges()). The local run of
+     * 120,000 texts of the same generator found 786 texts where the scans of this release alone hid less.
+     *
+     * Rejects: a pair step without the floor's ranges, or a merge that drops or cuts a range.
+     * Still passes: a floor that is not 0.5.6's scan (PairScanFloor's header names the copy).
+     */
+    public function test_no_byte_that_0_5_6_hid_is_shown(): void
+    {
+        $redactor = $this->redactor();
+        $floor = new PairScanFloor(fn (string $key): bool => $redactor->matchesKey($key));
+        $hidden = new ReflectionMethod($redactor, 'hiddenRanges');
+        $random = new Randomizer(new Mt19937(2026));
+
+        for ($round = 0; $round < 60_000; $round++) {
+            $text = '';
+
+            for ($count = $random->getInt(4, 18); $count > 0; $count--) {
+                $text .= self::FUZZ_TOKENS[$random->getInt(0, count(self::FUZZ_TOKENS) - 1)];
+            }
+
+            $mask = str_repeat('.', strlen($text));
+
+            /** @var list<array{int, int}> $ranges */
+            $ranges = $hidden->invoke($redactor, $text);
+
+            foreach ($ranges as [$from, $to]) {
+                $mask = substr_replace($mask, str_repeat('#', $to - $from), $from, $to - $from);
+            }
+
+            foreach ([false, true] as $joined) {
+                foreach ($floor->ranges($text, $joined) as [$from, $to]) {
+                    self::assertSame($to - $from, strspn($mask, '#', $from, $to - $from), json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE) ?: '');
+                }
+            }
+        }
+    }
+
     #[DataProvider('valuesThatEndAfterAHiddenOne')]
     public function test_a_value_that_starts_inside_a_hidden_one_and_ends_later_is_redacted(string $text, string $expected): void
     {
@@ -646,11 +728,12 @@ final class RedactorTest extends TestCase
             ],
             'protected property' => [
                 "object(App\\Mailer)#1 (1) {\n  [\"token\":protected]=>\n  string(6) \"canary\"\n}",
-                "object(App\\Mailer)#1 (1) {\n  [\"token\":protected]=>\n  [redacted]\n}",
+                // 0.5.6 read `:` as the separator and `protected` as the value; the floor keeps that reading.
+                "object(App\\Mailer)#1 (1) {\n  [\"token\":[redacted]]=>\n  [redacted]\n}",
             ],
             'private property' => [
                 "object(App\\Mailer)#1 (1) {\n  [\"secret\":\"App\\Mailer\":private]=>\n  string(6) \"canary\"\n}",
-                "object(App\\Mailer)#1 (1) {\n  [\"secret\":\"App\\Mailer\":private]=>\n  [redacted]\n}",
+                "object(App\\Mailer)#1 (1) {\n  [\"secret\":\"[redacted]\":private]=>\n  [redacted]\n}",
             ],
             'object' => [
                 "array(1) {\n  [\"password\"]=>\n  object(App\\Secret)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n}",

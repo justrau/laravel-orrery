@@ -736,30 +736,51 @@ class Redactor
      */
     private function pairs(string $text): string
     {
-        $onLine = $this->pairRanges($text, false);
-        $joined = $this->pairRanges($text, true);
         $redacted = '';
         $cursor = 0;
 
-        while ($onLine->valid() || $joined->valid()) {
-            // Each scan gives its ranges in order; the one that starts first is next.
-            $scan = ! $onLine->valid() || ($joined->valid() && $joined->current()[0] < $onLine->current()[0]) ? $joined : $onLine;
-            [$from, $to] = $scan->current();
-            $scan->next();
-
-            if ($to <= $cursor) {
-                continue;
-            }
-
-            // A range that starts inside the last one only makes it longer.
-            if ($cursor === 0 || $from > $cursor) {
-                $redacted .= substr($text, $cursor, $from - $cursor).self::REDACTED;
-            }
-
+        foreach ($this->hiddenRanges($text) as [$from, $to]) {
+            $redacted .= substr($text, $cursor, $from - $cursor).self::REDACTED;
             $cursor = $to;
         }
 
-        return $cursor === 0 ? $text : $redacted.substr($text, $cursor);
+        return $redacted === '' ? $text : $redacted.substr($text, $cursor);
+    }
+
+    /**
+     * The ranges that pairs() hides, sorted and merged: the union of the
+     * ranges of its two scans (pairRanges()) and of 0.5.6's two scans
+     * (PairScanFloor), so no text is hidden less than in 0.5.6. Ranges that
+     * touch or overlap become one. Each scan is linear, and the sort is
+     * O(r log r) in the number of ranges.
+     *
+     * @return list<array{int, int}>
+     */
+    private function hiddenRanges(string $text): array
+    {
+        $floor = new PairScanFloor($this->keyMatches(...));
+        $ranges = [];
+
+        foreach ([$this->pairRanges($text, false), $this->pairRanges($text, true), $floor->ranges($text, false), $floor->ranges($text, true)] as $scan) {
+            foreach ($scan as $range) {
+                $ranges[] = $range;
+            }
+        }
+
+        usort($ranges, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+        $merged = [];
+
+        foreach ($ranges as [$from, $to]) {
+            $last = count($merged) - 1;
+
+            if ($last >= 0 && $from <= $merged[$last][1]) {
+                $merged[$last][1] = max($merged[$last][1], $to);
+            } elseif ($to > $from) {
+                $merged[] = [$from, $to];
+            }
+        }
+
+        return $merged;
     }
 
     /**
