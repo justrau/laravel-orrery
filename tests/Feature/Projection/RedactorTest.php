@@ -605,6 +605,66 @@ final class RedactorTest extends TestCase
         ];
     }
 
+    /**
+     * var_dump() output: the key is `["key"]=>` (`["key":protected]=>`, `["key":"Class":private]=>`), and
+     * the value stands on the next line with its type (`string(6) "…"`, `int(4821)`, `array(1) {`).
+     *
+     * Rejects: a key rule that does not read `["key"]=>`, or not its visibility; a value read as a word on
+     * the key's line (empty) or the next line (`string(10)` only); a string value that ends at its first
+     * quote or line break rather than at its declared length; a block that ends at the first `}` rather
+     * than at the `}` line of its own indentation; a string that does not fit its length that is not hidden
+     * to the end of the text; and the escaped form (`[\"password\"]=>\n`) left out.
+     * Still passes: a block that ends early at a `}` line of its indentation inside one of its strings.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function varDumps(): array
+    {
+        return [
+            'string' => [
+                "array(2) {\n  [\"user\"]=>\n  string(3) \"bob\"\n  [\"password\"]=>\n  string(10) \"canary one\"\n}",
+                "array(2) {\n  [\"user\"]=>\n  string(3) \"bob\"\n  [\"password\"]=>\n  [redacted]\n}",
+            ],
+            'string with a quote and a line break' => [
+                "array(2) {\n  [\"api_key\"]=>\n  string(12) \"ab\"\n}canary\"\"\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"api_key\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'integer' => ["array(1) {\n  [\"cvv\"]=>\n  int(4821)\n}", "array(1) {\n  [\"cvv\"]=>\n  [redacted]\n}"],
+            'nested array' => [
+                "array(2) {\n  [\"token\"]=>\n  array(1) {\n    [0]=>\n    string(5) \"}\n  }\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'protected property' => [
+                "object(App\\Mailer)#1 (1) {\n  [\"token\":protected]=>\n  string(6) \"canary\"\n}",
+                "object(App\\Mailer)#1 (1) {\n  [\"token\":protected]=>\n  [redacted]\n}",
+            ],
+            'private property' => [
+                "object(App\\Mailer)#1 (1) {\n  [\"secret\":\"App\\Mailer\":private]=>\n  string(6) \"canary\"\n}",
+                "object(App\\Mailer)#1 (1) {\n  [\"secret\":\"App\\Mailer\":private]=>\n  [redacted]\n}",
+            ],
+            'object' => [
+                "array(1) {\n  [\"password\"]=>\n  object(App\\Secret)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n}",
+                "array(1) {\n  [\"password\"]=>\n  [redacted]\n}",
+            ],
+            'Xdebug key' => ["array(1) {\n  'password' =>\n  string(6) \"canary\"\n}", "array(1) {\n  'password' =>\n  [redacted]\n}"],
+            'escaped' => [
+                'array(2) {\n  [\"password\"]=>\n  string(10) \"canary one\"\n  [\"n\"]=>\n  int(1)\n}',
+                'array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}',
+            ],
+            'escaped block' => [
+                'array(2) {\n  [\"token\"]=>\n  array(1) {\n    [0]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}',
+                'array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}',
+            ],
+            'string cut before its length' => ["array(1) {\n  [\"password\"]=>\n  string(50) \"canary\n}\nnext", "array(1) {\n  [\"password\"]=>\n  [redacted]"],
+        ];
+    }
+
+    #[DataProvider('varDumps')]
+    public function test_a_var_dump_value_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
     #[DataProvider('escapedLists')]
     public function test_an_escaped_list_with_an_apostrophe_in_a_string_is_redacted_to_its_end(string $text, string $expected): void
     {

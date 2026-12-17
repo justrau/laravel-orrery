@@ -111,10 +111,12 @@ class Redactor
 
     /**
      * A key: after a non-key character or a JSON-escaped line break (`\n`,
-     * `\r`, `\t`), an optional (escaped) quote or `[`, up to two dashes
-     * (`--key`), the key (URL-encoded allowed), and the quote or `]`.
+     * `\r`, `\t`), an optional (escaped) quote, `[` or var_dump()'s `["`, up
+     * to two dashes (`--key`), the key (URL-encoded allowed), and the quote,
+     * `]` or var_dump()'s `"]` (also `":protected]` and
+     * `":"<class>":private]`) before `=>`.
      */
-    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*["\']|\])?';
+    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\[\\\\*+"|\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*+"(?::protected|:\\\\*+"[^"\r\n]{1,255}+":private)?\](?=[ \t]*+=>)|\\\\*["\']|\])?';
 
     /** A key and its separator on the same line: `=>`, `=` or `:`. */
     private const PAIR = '/'.self::PAIR_KEY.'[ \t]*(=>|[=:])[ \t]*/';
@@ -145,7 +147,7 @@ class Redactor
      * or `<Enum> Enum` (`Enum:string`), trailing spaces, a line break, the
      * indentation of the `(` line (group 1), and `(`.
      */
-    private const PRINT_R_BLOCK = '/\G[ \t]*+(?:Array|[A-Za-z_\\\\][A-Za-z0-9_\\\\]*+ (?:Object|Enum(?::[a-z]++)?))[ \t]*+\r?\n([ \t]*+)\(/';
+    private const PRINT_R_BLOCK = '/(*NO_START_OPT)\G[ \t]*+(?:Array|[A-Za-z_\\\\][A-Za-z0-9_\\\\]*+ (?:Object|Enum(?::[a-z]++)?))[ \t]*+\r?\n([ \t]*+)\(/';
 
     /**
      * The start of serialized PHP in free text (an exception message that
@@ -159,6 +161,14 @@ class Redactor
     /** A serialized token with a byte length and a quoted value at the offset: group 1 its type, group 2 the length, group 3 the backslashes before the quote. */
     private const SERIALIZED_STRING = '/\G([sOCE]):(\d{1,10}):(\\\\*+)"/';
 
+    /**
+     * The start of a var_dump() value at the offset: a string `string(<n>) "` (group 1 its byte length,
+     * group 2 the backslashes before the quote), an array or object that opens a block (`array(<n>) {`,
+     * `object(<class>)#<id> (<n>) {`), or a value on one line (`int(…)`, `float(…)`, `bool(…)`,
+     * `enum(…)`, `NULL`, a resource, a recursion).
+     */
+    private const VAR_DUMP = '/(*NO_START_OPT)\G(?:string\((\d{1,10})\) (\\\\*+)"|(?:array\(\d{1,10}\)|object\([^()\r\n]{1,255}+\)#\d{1,10} \(\d{1,10}\)) \{|(?:int|float|bool|enum|uninitialized)\([^()\r\n]{0,255}+\)|NULL|\*RECURSION\*|resource\(\d{1,10}\) of type \([^()\r\n]{0,64}+\))/';
+
     /** The rest of a YAML key's line that opens a block scalar: `|` or `>`, an indicator, and an optional comment. */
     private const YAML_BLOCK = '/\A[|>][0-9+-]{0,2}[ \t]*(?:#.*)?\z/';
 
@@ -168,7 +178,7 @@ class Redactor
     /** The characters that end an unquoted value after `=` or after a quoted key. */
     private const VALUE_END = " \t\r\n&,;\"'<>)}]";
 
-    /** The characters of VALUE_END that do not end a value at its first byte (valueRange()). */
+    /** The characters of VALUE_END that do not end a value at its first byte (writtenValue()). */
     private const LEADING_END = '&,;<>)}]';
 
     private const MEMO = 4096;
@@ -808,7 +818,10 @@ class Redactor
                 $opening = '';
             }
 
-            $form = $opening === '[' ? 'bracket' : ($opening === '' ? 'plain' : 'quoted');
+            // var_dump()'s `["key"]=>` (`"]`, `":protected]`): its value stands on the next line.
+            $form = strlen($match[3][0]) > 1 && str_ends_with($match[3][0], ']')
+                ? 'dump'
+                : ($opening === '[' ? 'bracket' : ($opening === '' ? 'plain' : 'quoted'));
             $separator = $match[4][0];
             $next = $end;
 
@@ -857,9 +870,9 @@ class Redactor
     /**
      * The kind of the value at $at (pairRanges()): `exact` for a quoted
      * string, or a list or an object that is not line-scoped, `line` for a
-     * line-scoped value (valueRange()), else `word`.
+     * line-scoped value (lineScoped()), else `word`.
      *
-     * @param  'plain'|'quoted'|'bracket'  $form
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form
      * @return 'line'|'word'|'exact'
      */
     private static function valueKind(string $text, int $at, string $separator, string $form): string
@@ -871,7 +884,7 @@ class Redactor
             return 'exact';
         }
 
-        if (($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket')) {
+        if (self::lineScoped($separator, $form)) {
             return 'line';
         }
 
@@ -921,10 +934,49 @@ class Redactor
     }
 
     /**
-     * @param  'plain'|'quoted'|'bracket'  $form  how the key was written
+     * Whether a value runs to the end of its line: after a header line's
+     * `key:`, print_r's `[key] =>`, and var_dump()'s `["key"]=>` (whose
+     * value stands on the next line; text on the key's line is not
+     * var_dump() output, so the rest of that line is hidden).
+     *
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form
+     */
+    private static function lineScoped(string $separator, string $form): bool
+    {
+        return ($separator === ':' && $form === 'plain') || ($separator === '=>' && ($form === 'bracket' || $form === 'dump'));
+    }
+
+    /**
+     * The value at $at (writtenValue()); after `=>`, also a var_dump()
+     * value (varDumpValue()). After var_dump()'s `["key"]=>`, the var_dump()
+     * value alone; after any other key, the range from the start of the one
+     * to the end of the other, so it hides both readings.
+     *
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form  how the key was written
      * @return array{0: int, 1: int}
      */
     private static function valueRange(string $text, int $at, int $length, string $separator, string $form): array
+    {
+        $dumped = $separator === '=>' ? self::varDumpValue($text, $at, $length) : null;
+
+        if ($dumped !== null && $form === 'dump') {
+            return $dumped;
+        }
+
+        $range = self::writtenValue($text, $at, $length, $separator, $form);
+
+        if ($dumped === null) {
+            return $range;
+        }
+
+        return $range[1] > $range[0] ? [min($range[0], $dumped[0]), max($range[1], $dumped[1])] : $dumped;
+    }
+
+    /**
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form  how the key was written
+     * @return array{0: int, 1: int}
+     */
+    private static function writtenValue(string $text, int $at, int $length, string $separator, string $form): array
     {
         $run = strspn($text, '\\', $at);
         $quote = $text[$at + $run] ?? '';
@@ -958,7 +1010,7 @@ class Redactor
         }
 
         // A header line (`key: value`) and print_r's `[key] => value` run to the end of the line.
-        $lineScoped = ($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket');
+        $lineScoped = self::lineScoped($separator, $form);
 
         if ($run === 0 && ($quote === '[' || $quote === '{')) {
             $end = self::bracketEnd($text, $at, $length);
@@ -1012,6 +1064,112 @@ class Redactor
     }
 
     /**
+     * A var_dump() value after `=>` (VAR_DUMP), on the key's line or after
+     * line breaks, real or escaped: from its type to its end. Null when no
+     * such value starts there.
+     *
+     * - A string ends after the quote at its declared byte length, raw or
+     *   JSON-escaped once (dumpedStringEnd()), so a quote or a line break
+     *   inside it never ends it. One that does not fit is hidden to the end
+     *   of the text.
+     * - An array or an object ends after the `}` line with the indentation
+     *   of its type's line, followed by a line break, a backslash, a quote or
+     *   the end of the text. The strings inside it are skipped by their
+     *   length. Without such a line, or on the key's line, it is hidden to
+     *   the end of the text.
+     * - Any other value ends with its token (`int(4821)`).
+     *
+     * Each search goes forward once: linear.
+     *
+     * @return array{0: int, 1: int}|null
+     */
+    private static function varDumpValue(string $text, int $at, int $length): ?array
+    {
+        self::matches('/'.self::GAP.'/A', $text, $gap, $at);
+        $start = $at + strlen($gap[0][0]);
+
+        if (preg_match(self::VAR_DUMP, $text, $token, 0, $start) !== 1) {
+            return null;
+        }
+
+        $after = $start + strlen($token[0]);
+
+        if (($token[1] ?? '') !== '') {
+            return [$start, self::dumpedStringEnd($text, $after, (int) $token[1], $token[2], $length) ?? $length];
+        }
+
+        if (! str_ends_with($token[0], '{')) {
+            return [$start, $after];
+        }
+
+        // The line break before the type and its indentation, then `}`: the line that closes the block.
+        if (preg_match('/(?:\r?\n|\\\\++n)[ \t]*+\z/', $gap[0][0], $line) !== 1) {
+            return [$start, $length];
+        }
+
+        $closing = $line[0].'}';
+        $search = $after;
+        $close = -1;
+        $string = -1;
+
+        while (true) {
+            if ($close < $search) {
+                $close = strpos($text, $closing, $search);
+            }
+
+            if ($string !== false && $string < $search) {
+                $string = strpos($text, 'string(', $search);
+            }
+
+            if ($close === false) {
+                return [$start, $length];
+            }
+
+            if ($string === false || $close < $string) {
+                $end = $close + strlen($closing);
+
+                if (in_array($text[$end] ?? '', ['', "\r", "\n", '\\', '"'], true)) {
+                    return [$start, $end];
+                }
+
+                $search = $close + 1;
+
+                continue;
+            }
+
+            if (preg_match('/(*NO_START_OPT)\Gstring\((\d{1,10})\) (\\\\*+)"/', $text, $inner, 0, $string) !== 1) {
+                $search = $string + 1;
+
+                continue;
+            }
+
+            $end = self::dumpedStringEnd($text, $string + strlen($inner[0]), (int) $inner[1], $inner[2], $length);
+
+            if ($end === null) {
+                return [$start, $length];
+            }
+
+            $search = $end;
+        }
+    }
+
+    /**
+     * The offset after the closing quote of a var_dump() string whose content
+     * starts at $from: $bytes bytes, raw or JSON-escaped once (skipString()),
+     * then $level and the quote. Null when it does not end so.
+     */
+    private static function dumpedStringEnd(string $text, int $from, int $bytes, string $level, int $length): ?int
+    {
+        $after = self::skipString($text, $from, $bytes, strlen($level), $length);
+
+        if ($after === null || $after === self::BARE_QUOTE || substr($text, $after, strlen($level) + 1) !== $level.'"') {
+            return null;
+        }
+
+        return $after + strlen($level) + 1;
+    }
+
+    /**
      * A line-scoped value (`key: value`, print_r's `[key] => value`): to the
      * end of its line. When the rest of the line is empty or only print_r's
      * `Array`, and the next non-blank text is `array (`, `(`, `[` or `{`,
@@ -1034,7 +1192,7 @@ class Redactor
 
         if ($word === $lineEnd || $printR) {
             $next = $lineEnd + strspn($text, " \t\r\n", $lineEnd);
-            // A print_r block on the next line; one on the key's line is found by valueRange().
+            // A print_r block on the next line; one on the key's line is found by writtenValue().
             $block = $printR ? null : self::printRBlockEnd($text, $next, $length);
 
             if ($block !== null) {
