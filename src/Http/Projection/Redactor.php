@@ -118,9 +118,9 @@ class Redactor
      * `\r`, `\t`), an optional (escaped) quote, `[` or var_dump()'s `["`, up
      * to two dashes (`--key`), the key (URL-encoded allowed), and the quote,
      * `]` or var_dump()'s `"]` (also `":protected]` and
-     * `":"<class>":private]`) before `=>`.
+     * `":"<class>":private]`).
      */
-    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\[\\\\*+"|\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*+"(?::protected|:\\\\*+"[^"\r\n]{1,4096}+":private)?\](?=[ \t]*+=>)|\\\\*["\']|\])?';
+    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\[\\\\*+"|\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*+"(?::protected|:\\\\*+"[^"\r\n]{1,4096}+":private)?\]|\\\\*["\']|\])?';
 
     /** A key and its separator on the same line: `=>`, `=` or `:`. */
     private const PAIR = '/'.self::PAIR_KEY.'[ \t]*(=>|[=:])[ \t]*/';
@@ -838,8 +838,7 @@ class Redactor
         $length = strlen($text);
         $offset = 0;
         $covered = ['line' => 0, 'word' => 0, 'exact' => 0];
-        // The end of the last hidden value, and of the last hidden quoted value: the quote there closes that value.
-        $lastEnd = 0;
+        // The end of the last hidden quoted value: the quote there closes that value.
         $quotedEnd = -1;
 
         if ($joined && self::matches(self::JOINED, $text, $match, 0) === 0) {
@@ -860,12 +859,6 @@ class Redactor
             }
 
             $opening = $match[1][1] >= 0 ? $match[1][0] : '';
-
-            if (! $joined && $start < $lastEnd && $lastEnd <= $match[2][1]) {
-                // The opening (`\'` of `\'api_key:`) starts inside the last hidden value, so it can be text of that
-                // value: the key is read as written without it, as the scan read it when it skipped ahead.
-                $opening = '';
-            }
 
             // var_dump()'s `["key"]=>` (`"]`, `":protected]`): its value stands on the next line.
             $form = strlen($match[3][0]) > 1 && str_ends_with($match[3][0], ']')
@@ -896,7 +889,6 @@ class Redactor
             }
 
             $covered[$kind] = max($covered[$kind], $to);
-            $lastEnd = $to;
 
             if ($kind === 'exact' && $from > $at) {
                 $quotedEnd = $to;

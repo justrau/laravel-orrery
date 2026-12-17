@@ -544,7 +544,8 @@ final class RedactorTest extends TestCase
      * Rejects: a scan that skips over a hidden value, or that reads no value which starts inside one, so the
      * rest of the list or string after the line break stays in clear text; with and without a quote before
      * a line break elsewhere in the text; and a key whose opening quote starts inside a hidden word read as
-     * quoted (`\"token:` after `password==`), so only the first word of its line is hidden.
+     * quoted (`\"token:` after `password==`), so only the first word of its line is hidden (0.5.6's reading,
+     * which the floor keeps).
      * Still passes: a rule that reads a value inside a hidden word or line only when it starts with a quote
      * or a bracket (a word or a line value inside a hidden one ends at the same line break).
      *
@@ -670,7 +671,8 @@ final class RedactorTest extends TestCase
      *
      * Rejects: a list that ends at a bracket inside such a string (only the raw reading), so the rest of the
      * list stays in clear text; and a list read only as escaped once, which ends a raw PHP list at a bracket
-     * inside a string with an escaped apostrophe (`'it\'s] x'`).
+     * inside a string with an escaped apostrophe (`'it\'s] x'`), also one that only this release reads (inside
+     * a hidden line, over a line break).
      * Still passes: a rule that hides more of a raw PHP list with a string that ends in a backslash
      * (`['a\\', 'b']`): the two readings cannot be told apart, so the text to the end is hidden.
      *
@@ -685,6 +687,7 @@ final class RedactorTest extends TestCase
                 "{\"line\":\"'token' => [redacted], 'n' => 1\"}",
             ],
             'in braces' => ["{'token' => ['it\\\\'s] canary'], 'n' => 1}", "{'token' => [redacted], 'n' => 1}"],
+            'raw list over a line break, inside a hidden line' => ["token: x, 'api_key' => ['it\\'s] x',\n'canary'] next", 'token: [redacted] next'],
             'raw list with an escaped apostrophe' => ["'token' => ['it\\'s] x', 'canary'], 'n' => 1", "'token' => [redacted], 'n' => 1"],
         ];
     }
