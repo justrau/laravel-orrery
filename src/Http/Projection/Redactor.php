@@ -1150,12 +1150,19 @@ class Redactor
     {
         $triple = str_repeat(str_repeat('\\', $run).'"', 3);
         $from = $at + strlen($triple);
-        // A line break: a real one, or in an escaped string the escaped one of its level (`\n` after `\"`).
-        $escaped = $run > 0 ? str_repeat('\\', $run).'n' : null;
 
-        if (substr($text, $at, strlen($triple)) !== $triple || preg_match('/(*NO_START_OPT)\G\r?\n/', $text, $break, 0, $from) !== 1
-            && ($escaped === null || substr($text, $from, strlen($escaped)) !== $escaped || ! self::isLineBreak($text, $from, $escaped))) {
+        if (substr($text, $at, strlen($triple)) !== $triple) {
             return null;
+        }
+
+        // A line break: a real one, or in an escaped string the escaped one of its level. A quote escaped L times has
+        // 2^L - 1 backslashes and a line break 2^(L-1): `\n` after `\"`, `\\n` after `\\\"`.
+        $escaped = $run > 0 && (($run + 1) & $run) === 0 ? str_repeat('\\', intdiv($run + 1, 2)).'n' : null;
+
+        if (preg_match('/(*NO_START_OPT)\G\r?\n/', $text, $break, 0, $from) !== 1
+            && ($escaped === null || substr($text, $from, strlen($escaped)) !== $escaped || ! self::isLineBreak($text, $from, $escaped))) {
+            // An escaped `"""` whose line break cannot be read fails closed; a raw `""` is the empty string.
+            return $run > 0 ? [$from, $length] : null;
         }
 
         $search = $from + strlen($break[0] ?? (string) $escaped);
@@ -1429,19 +1436,22 @@ class Redactor
      * After var_dump()'s `["key"]=>` when no var_dump() value follows: the
      * value cannot be read, so it fails closed. The rest of the key's line
      * when it holds text, and the next non-blank line; the rest of the text
-     * when that line opens a block (it ends with `{`) or there is none. Line
-     * breaks are real or escaped.
+     * when that line opens a block (it ends with `{`) or there is none. The
+     * first line break after the key decides which kind counts: a real one,
+     * or one escaped once (an odd run of backslashes and `n`); a text with
+     * neither, as one escaped twice or more, is hidden to its end.
      *
      * @return array{0: int, 1: int}
      */
     private static function unknownDumpValue(string $text, int $at, int $length): array
     {
-        if (self::matches('/\r?\n|\\\\++n/', $text, $break, $at) === 0) {
+        if (self::matches('/\r?\n|(?<!\\\\)(?:\\\\\\\\)*+\\\\n/', $text, $break, $at) === 0) {
             return [$at, $length];
         }
 
-        $keyLineEnd = $break[0][1];
-        self::matches('/'.self::GAP.'/A', $text, $gap, $keyLineEnd);
+        $real = str_contains($break[0][0], "\n");
+        $keyLineEnd = $real ? $break[0][1] : $break[0][1] + strlen($break[0][0]) - 2;
+        self::matches($real ? '/[ \t\r\n]*+/A' : '/(?:[ \t]++|\\\\n)*+/A', $text, $gap, $keyLineEnd);
         $next = $keyLineEnd + strlen($gap[0][0]);
         $from = trim(substr($text, $at, $keyLineEnd - $at)) === '' ? $next : $at;
 
@@ -1449,18 +1459,22 @@ class Redactor
             return [$from, $length];
         }
 
-        $lineEnd = self::matches('/\r?\n|\\\\++n/', $text, $break, $next) === 1 ? $break[0][1] : $length;
+        if ($real) {
+            $lineEnd = $next + strcspn($text, "\r\n", $next);
+        } else {
+            $lineEnd = self::matches('/(?<!\\\\)(?:\\\\\\\\)*+\\\\n/', $text, $break, $next) === 1 ? $break[0][1] + strlen($break[0][0]) - 2 : $length;
+        }
 
         return [$from, str_ends_with(rtrim(substr($text, $next, $lineEnd - $next)), '{') ? $length : $lineEnd];
     }
 
     /**
      * Whether $break (a real line break, or an escaped one: backslashes and
-     * `n`) at $position is a line break. A real one always is. An escaped
-     * one is when the whole run of backslashes before its `n` has the length
-     * of a line break of its level, modulo the next level: `\n` after an
-     * even run of other backslashes (`\\\n` is a backslash, then a line
-     * break), never `\\n` (an escaped backslash, then `n`).
+     * `n`) at $position is a line break. A real one always is. Escaping
+     * doubles each backslash, so a line break escaped L times has k = 2^(L-1)
+     * backslashes, and the whole run R of backslashes before its `n` is one
+     * when R % 2k is k: once escaped `\n` and `\\\n` (a backslash, then a
+     * line break), never `\\n` (an escaped backslash, then `n`).
      */
     private static function isLineBreak(string $text, int $position, string $break): bool
     {
@@ -1475,7 +1489,7 @@ class Redactor
             $run++;
         }
 
-        return ($run + 1) % ($level + 1) === 0;
+        return $run % (2 * $level) === $level;
     }
 
     /**

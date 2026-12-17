@@ -929,6 +929,48 @@ final class RedactorTest extends TestCase
         ];
     }
 
+    /**
+     * Dumps escaped twice (a JSON string inside a JSON string), where a quote is `\\\"` and a line break `\\n`;
+     * and lines that only look like a line break at a level (`\\\\n` is an escaped backslash and `n` once
+     * escaped; five backslashes and `n` fit no level).
+     *
+     * Rejects: the line break of a multi-line string taken from its quote's backslashes (`\\\n` rather than
+     * `\\n`), or an escaped `"""` whose line break cannot be read that falls back to a narrower reading; a
+     * line break test with the wrong modulus, which takes five backslashes and `n` for a line break escaped
+     * twice; and the fail-closed reading of an unknown value that ends at a literal backslash and `n` in a
+     * text with real line breaks.
+     * Where a row names text after the value, it must stay visible: the value ends where it should.
+     * Still passes: a rule that hides the rest of the text in the other rows.
+     *
+     * @return array<string, array{string, string, string}>
+     */
+    public static function doublyEscapedDumps(): array
+    {
+        $twice = static fn (string $raw): string => substr((string) json_encode(substr((string) json_encode($raw, JSON_UNESCAPED_SLASHES), 1, -1), JSON_UNESCAPED_SLASHES), 1, -1);
+
+        return [
+            'Symfony multi-line string' => [$twice("\"password\" => \"\"\"\n    canary\n    two\n    \"\"\"\n  \"n\" => 1"), 'canary', $twice('  "n" => 1')],
+            'Symfony multi-line string, a line break that fits no level' => [$twice('"password" => """').'\\n'.$twice("    canary two\n    \"\"\"\n  \"n\" => 1"), 'canary', ''],
+            'Symfony block' => [$twice("array:2 [\n  \"api_key\" => array:1 [\n    0 => \"canary\"\n  ]\n  \"n\" => 1\n]"), 'canary', $twice('  "n" => 1')],
+            'Symfony block, five backslashes and n before a closer' => [
+                $twice("array:2 [\n  \"api_key\" => array:1 [\n    0 => \"\"\"\n      a").'\\\\\\\\\\n  ]'.$twice("\n      canary\n      \"\"\"\n  ]\n  \"n\" => 1\n]"),
+                'canary',
+                '',
+            ],
+            'var_dump string' => [$twice("array(2) {\n  [\"password\"]=>\n  string(6) \"canary\"\n  [\"n\"]=>\n  int(1)\n}"), 'canary', ''],
+            'unknown value with a literal backslash and n' => ["array(2) {\n  [\"token\"]=>\n  weird(a\\nb canary)\n  [\"n\"]=>\n  int(1)\n}", 'canary', "\n  [\"n\"]=>"],
+        ];
+    }
+
+    #[DataProvider('doublyEscapedDumps')]
+    public function test_a_dump_escaped_twice_is_redacted(string $text, string $secret, string $kept): void
+    {
+        $redacted = $this->redactor()->text($text);
+
+        self::assertStringNotContainsString($secret, $redacted);
+        self::assertStringContainsString($kept === '' ? Redactor::REDACTED : $kept, $redacted);
+    }
+
     #[DataProvider('falseLineBreaks')]
     public function test_a_false_line_break_never_ends_a_block_early(string $text, string $expected): void
     {
