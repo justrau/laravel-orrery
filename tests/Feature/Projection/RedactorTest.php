@@ -621,9 +621,6 @@ final class RedactorTest extends TestCase
     }
 
     /**
-     * @param  list<string>  $patterns
-     */
-    /**
      * Rejects: an encoded pair whose key follows an escaped line break (`\npassword%3D`) not read, because the
      * `n` before the key reads as part of a word; 0.5.6 showed its value too.
      * Still passes: a rule that also reads a key after other escapes (`\u`).
@@ -633,6 +630,9 @@ final class RedactorTest extends TestCase
         self::assertSame('{"m":"line\\npassword%3D[redacted]"}', $this->redactor()->text('{"m":"line\\npassword%3Ds3cret"}'));
     }
 
+    /**
+     * @param  list<string>  $patterns
+     */
     #[DataProvider('valuesThat056HidAfterThePairs')]
     public function test_a_value_that_0_5_6_hid_after_the_pairs_stays_hidden(string $text, string $secret, array $patterns): void
     {
