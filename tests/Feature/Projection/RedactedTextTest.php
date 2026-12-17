@@ -17,7 +17,8 @@ final class RedactedTextTest extends TestCase
      * start is lost); a span that ends inside a marker and hides only up to that marker's start; a text after a
      * marker mapped without its shift; a marker cut by a span that loses its source range; a prefix that is not
      * printed, or not mapped to its own source bytes.
-     * Still passes: a text that merges two markers that touch into one hidden range in hidden().
+     * Also: a hidden range that starts inside the last one, or at its end, not merged into it.
+     * Still passes: a text that merges more of its hidden ranges.
      */
     public function test_spans_map_back_to_the_source(): void
     {
@@ -26,15 +27,16 @@ final class RedactedTextTest extends TestCase
         self::assertSame('ab[redacted]fghij', $text->text());
         self::assertSame([[2, 5]], self::bounds($text->hidden()));
 
-        // From inside the marker to `g`: the whole marker, and `fg`.
+        // From inside the marker to `g`: the whole marker, and `fg`; it starts inside the last hidden range, so it
+        // makes that one longer.
         $text->replace(self::spans([5, 14]));
         self::assertSame('ab[re[redacted]hij', $text->text());
-        self::assertSame([[2, 5], [2, 7]], self::bounds($text->hidden()));
+        self::assertSame([[2, 7]], self::bounds($text->hidden()));
 
         // After two markers: `i` is source byte 8.
         $text->replace(self::spans([16, 17]));
         self::assertSame('ab[re[redacted]h[redacted]j', $text->text());
-        self::assertSame([[2, 5], [2, 7], [8, 9]], self::bounds($text->hidden()));
+        self::assertSame([[2, 7], [8, 9]], self::bounds($text->hidden()));
 
         $other = new RedactedText('abcdefghij');
         $other->replace(self::spans([2, 5]));
@@ -45,7 +47,7 @@ final class RedactedTextTest extends TestCase
         // Into the rest of the cut marker (`edacted]`, now at 10 to 18): it still stands for source 2 to 5.
         $other->replace(self::spans([12, 20]));
         self::assertSame('[redacted]ed[redacted]hij', $other->text());
-        self::assertSame([[2, 5], [0, 5], [2, 7]], self::bounds($other->hidden()));
+        self::assertSame([[2, 5], [0, 7]], self::bounds($other->hidden()));
 
         $encoded = new RedactedText('a%3dsecret b');
         $encoded->replace(self::spans([1, 10]), '%3D');
