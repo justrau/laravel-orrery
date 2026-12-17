@@ -970,6 +970,10 @@ final class RedactorTest extends TestCase
                 "\"password\" => \"\"\"\n    C:\\n  \"\"\" canary\n    \"\"\"\n  \"n\" => 1",
                 "\"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1",
             ],
+            'literal backslash and n on the line of a dump key' => [
+                "[\"password\"]=> C:\\new\\note\n  weird(canary)\n  [\"n\"]=>\n  int(1)",
+                "[\"password\"]=> [redacted]\n  [\"n\"]=>\n  int(1)",
+            ],
             'key line longer than the look back' => [
                 'x'.str_repeat(' ', 5000)."\"api_key\" => array:1 [\n".str_repeat(' ', 4083)."]\n  canary\n]\nnext",
                 'x'.str_repeat(' ', 5000)."\"api_key\" => [redacted]\nnext",

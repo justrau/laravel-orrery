@@ -887,6 +887,8 @@ class Redactor
         $length = strlen($text);
         $offset = 0;
         $covered = ['line' => 0, 'word' => 0, 'exact' => 0];
+        // Whether the text has a real line break: then only real ones end a line of an unknown value (unknownDumpValue()).
+        $raw = strcspn($text, "\r\n") < $length;
         // The end of the last hidden quoted value: the quote there closes that value.
         $quotedEnd = -1;
 
@@ -931,7 +933,7 @@ class Redactor
                 continue;
             }
 
-            [$from, $to] = self::valueRange($text, $at, $length, $separator, $form);
+            [$from, $to] = self::valueRange($text, $at, $length, $separator, $form, $raw);
 
             if ($to <= $from) {
                 continue;
@@ -1056,7 +1058,7 @@ class Redactor
      * @param  'plain'|'quoted'|'bracket'|'dump'  $form  how the key was written
      * @return array{0: int, 1: int}
      */
-    private static function valueRange(string $text, int $at, int $length, string $separator, string $form): array
+    private static function valueRange(string $text, int $at, int $length, string $separator, string $form, bool $raw): array
     {
         $block = self::symfonyBlock($text, $at, $length);
 
@@ -1080,7 +1082,7 @@ class Redactor
             // No var_dump() value after a var_dump() key, or after another key whose next line holds a typed value
             // or opens a block (Xdebug's `'key' =>` and `public $name =>`): the wider of the fail-closed reading and the line-scoped one, which also
             // reads a print_r block, a list or a var_export array on the next line.
-            $dumped = self::unknownDumpValue($text, $at, $length);
+            $dumped = self::unknownDumpValue($text, $at, $length, $raw);
         }
 
         if ($dumped === null) {
@@ -1494,22 +1496,26 @@ class Redactor
      * After var_dump()'s `["key"]=>` when no var_dump() value follows: the
      * value cannot be read, so it fails closed. The rest of the key's line
      * when it holds text, and the next non-blank line; the rest of the text
-     * when that line opens a block (it ends with `{`) or there is none. The
-     * first line break after the key decides which kind counts: a real one,
-     * or one escaped once (an odd run of backslashes and `n`); a text with
-     * neither, as one escaped twice or more, is hidden to its end.
+     * when that line opens a block (it ends with `{`) or there is none. In a
+     * text with a real line break ($raw) only a real one ends a line, so a
+     * literal `\n` never does; in a text without one, a line break escaped
+     * once (an odd run of backslashes and `n`); a text escaped twice or more
+     * has none, so it is hidden to its end. A text with real line breaks
+     * that also holds escaped lines is read by its real line breaks, which
+     * hides more.
      *
      * @return array{0: int, 1: int}
      */
-    private static function unknownDumpValue(string $text, int $at, int $length): array
+    private static function unknownDumpValue(string $text, int $at, int $length, bool $raw): array
     {
-        if (self::matches('/\r?\n|(?<!\\\\)(?:\\\\\\\\)*+\\\\n/', $text, $break, $at) === 0) {
+        $break = $raw ? '/\r?\n/' : '/(?<!\\\\)(?:\\\\\\\\)*+\\\\n/';
+
+        if (self::matches($break, $text, $match, $at) === 0) {
             return [$at, $length];
         }
 
-        $real = str_contains($break[0][0], "\n");
-        $keyLineEnd = $real ? $break[0][1] : $break[0][1] + strlen($break[0][0]) - 2;
-        self::matches($real ? '/[ \t\r\n]*+/A' : '/(?:[ \t]++|\\\\n)*+/A', $text, $gap, $keyLineEnd);
+        $keyLineEnd = $raw ? $match[0][1] : $match[0][1] + strlen($match[0][0]) - 2;
+        self::matches($raw ? '/[ \t\r\n]*+/A' : '/(?:[ \t]++|\\\\n)*+/A', $text, $gap, $keyLineEnd);
         $next = $keyLineEnd + strlen($gap[0][0]);
         $from = trim(substr($text, $at, $keyLineEnd - $at)) === '' ? $next : $at;
 
@@ -1517,10 +1523,10 @@ class Redactor
             return [$from, $length];
         }
 
-        if ($real) {
+        if ($raw) {
             $lineEnd = $next + strcspn($text, "\r\n", $next);
         } else {
-            $lineEnd = self::matches('/(?<!\\\\)(?:\\\\\\\\)*+\\\\n/', $text, $break, $next) === 1 ? $break[0][1] + strlen($break[0][0]) - 2 : $length;
+            $lineEnd = self::matches($break, $text, $match, $next) === 1 ? $match[0][1] + strlen($match[0][0]) - 2 : $length;
         }
 
         return [$from, str_ends_with(rtrim(substr($text, $next, $lineEnd - $next)), '{') ? $length : $lineEnd];
