@@ -7,10 +7,11 @@ use Generator;
 use RuntimeException;
 
 /**
- * The pair scan of 0.5.6 (0401832), kept as the floor of Redactor::pairs():
- * that method hides the union of these ranges and those of its own scans,
- * so no text is ever hidden less than in 0.5.6, also where 0.5.6 hid more
- * than it needed. The code is a copy of 0.5.6's Redactor::pairRanges() and
+ * The pair scan and the encoded pair pattern of 0.5.6 (0401832), kept as
+ * the floor of Redactor::text(): it hides the union of what 0.5.6's steps
+ * and this release's steps hide (Redactor::hiddenBytes()), so no text is
+ * ever hidden less than in 0.5.6, also where 0.5.6 hid more than it
+ * needed. The code is a copy of 0.5.6's Redactor::pairRanges() and
  * the methods it calls, with three changes only: ranges() is public and
  * takes the key rules as a closure, REDACTED is Redactor's, and the print_r
  * block pattern turns off PCRE's start optimizations (it matches the same
@@ -18,6 +19,9 @@ use RuntimeException;
  */
 final class PairScanFloor
 {
+    /** 0.5.6's pattern of a pair inside a percent-encoded value (Redactor::encodedSpans()). */
+    public const ENCODED_PAIR = '/(?:(?<![A-Za-z0-9_.\-%])|(?<=%3[Ff]|%26))([A-Za-z_][A-Za-z0-9_.\-]{0,127})%3[Dd]((?:[^\s&,;"\'<>)}\]%]++|%(?!26))*+)/';
+
     /**
      * A key: after a non-key character or a JSON-escaped line break (`\n`,
      * `\r`, `\t`), an optional (escaped) quote or `[`, up to two dashes

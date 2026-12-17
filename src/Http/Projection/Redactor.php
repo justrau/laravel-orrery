@@ -448,6 +448,24 @@ class Redactor
      */
     private function apply(string $text, array $rules, bool $trace = false): string
     {
+        $text = $this->shared($text, $rules, $trace);
+
+        if ($rules['entries'] === [] && $rules['patterns'] === []) {
+            return $text;
+        }
+
+        return RedactedText::render($text, $this->hiddenBytes($text, $rules));
+    }
+
+    /**
+     * The steps that 0.5.6 and this release share, whose code is the same:
+     * stored frame arguments, serialized PHP, SQL tails, driver values and,
+     * with the defaults, the bearer, URL password and webhook patterns.
+     *
+     * @param  array{defaults: bool, entries: list<list<string>>, patterns: list<string>, errors: list<string>}  $rules
+     */
+    private function shared(string $text, array $rules, bool $trace): string
+    {
         if ($trace) {
             // A trace stored before 0.5.1 can hold frame arguments. Remove them before any transform reads
             // the text: an argument cut at its length limit can open a serialized fragment that never
@@ -465,15 +483,65 @@ class Redactor
             $text = self::replace(self::WEBHOOK, '$1/'.self::REDACTED, $text);
         }
 
+        return $text;
+    }
+
+    /**
+     * The bytes of $text (after shared()) that the rest of the steps hide:
+     * the union of what 0.5.6's steps hide and what this release's steps
+     * hide, each run as its own pipeline (pipeline()), sorted and merged. So
+     * no text is ever hidden less than in 0.5.6, also where a range that only
+     * this release hides would cut off the start of a later encoded pair or
+     * configured pattern.
+     *
+     * @param  array{defaults: bool, entries: list<list<string>>, patterns: list<string>, errors: list<string>}  $rules
+     * @return list<array{int, int}>
+     */
+    private function hiddenBytes(string $text, array $rules): array
+    {
+        return RedactedText::merged([...$this->pipeline($text, $rules, true), ...$this->pipeline($text, $rules, false)]);
+    }
+
+    /**
+     * The steps after shared(), in their order: the pairs, the encoded pairs
+     * and each configured pattern, each on the text the step before printed.
+     * With $floor, 0.5.6's code (PairScanFloor's scan and encoded pair
+     * pattern), else this release's (pairRanges(), ENCODED_PAIR). The bytes
+     * of $text that its markers stand for (RedactedText).
+     *
+     * @param  array{defaults: bool, entries: list<list<string>>, patterns: list<string>, errors: list<string>}  $rules
+     * @return list<array{int, int}>
+     */
+    private function pipeline(string $text, array $rules, bool $floor): array
+    {
+        $redacted = new RedactedText($text);
+
         if ($rules['entries'] !== []) {
-            $text = $this->encodedPairs($this->pairs($text));
+            $redacted->replace($floor ? $this->floorRanges($text) : $this->hiddenRanges($text));
+            $redacted->replace($this->encodedSpans($redacted->text(), $floor ? PairScanFloor::ENCODED_PAIR : self::ENCODED_PAIR));
         }
 
         foreach ($rules['patterns'] as $pattern) {
-            $text = self::replace($pattern, self::REDACTED, $text);
+            $redacted->replace(self::patternSpans($pattern, $redacted->text()));
         }
 
-        return $text;
+        return $redacted->hidden();
+    }
+
+    /**
+     * The spans of the matches of $pattern, as preg_replace() replaces them.
+     *
+     * @return list<array{int, int}>
+     */
+    private static function patternSpans(string $pattern, string $text): array
+    {
+        $found = preg_match_all($pattern, $text, $matches, PREG_OFFSET_CAPTURE);
+
+        if ($found === false || preg_last_error() !== PREG_NO_ERROR) {
+            throw new RuntimeException('A redaction pattern failed.');
+        }
+
+        return array_map(static fn (array $match): array => [$match[1], $match[1] + strlen($match[0])], $matches[0]);
     }
 
     /**
@@ -723,9 +791,8 @@ class Redactor
     }
 
     /**
-     * The values of the pairs whose key matches the key rules: the union of
-     * two scans (pairRanges()) and of 0.5.6's two scans (PairScanFloor,
-     * hiddenRanges()), so no text is hidden less than in 0.5.6. The first
+     * The values of the pairs whose key matches the key rules, sorted and
+     * merged: the union of two scans (pairRanges()). The first
      * scan reads each pair on its line; the second also joins a quoted key
      * to a value after a line break. A text after a break can
      * be a value or the next key (`"password":`, then `"api_key": "x"`), and
@@ -754,54 +821,36 @@ class Redactor
      *   be read fails closed (unknownDumpValue()). A Symfony `"""` string
      *   (multiLineString()) or block (symfonyBlock()) is read to its closing
      *   line.
-     */
-    private function pairs(string $text): string
-    {
-        $redacted = '';
-        $cursor = 0;
-
-        foreach ($this->hiddenRanges($text) as [$from, $to]) {
-            $redacted .= substr($text, $cursor, $from - $cursor).self::REDACTED;
-            $cursor = $to;
-        }
-
-        return $redacted === '' ? $text : $redacted.substr($text, $cursor);
-    }
-
-    /**
-     * The ranges that pairs() hides, sorted and merged: the union of the
-     * ranges of its two scans (pairRanges()) and of 0.5.6's two scans
-     * (PairScanFloor), so no text is hidden less than in 0.5.6. Ranges that
-     * touch or overlap become one. Each scan is linear, and the sort is
-     * O(r log r) in the number of ranges.
+     *
+     * Ranges that touch or overlap become one. Each scan is linear, and the
+     * sort is O(r log r) in the number of ranges.
      *
      * @return list<array{int, int}>
      */
     private function hiddenRanges(string $text): array
     {
-        $floor = new PairScanFloor($this->keyMatches(...));
         $ranges = [];
 
-        foreach ([$this->pairRanges($text, false), $this->pairRanges($text, true), $floor->ranges($text, false), $floor->ranges($text, true)] as $scan) {
+        foreach ([$this->pairRanges($text, false), $this->pairRanges($text, true)] as $scan) {
             foreach ($scan as $range) {
                 $ranges[] = $range;
             }
         }
 
-        usort($ranges, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
-        $merged = [];
+        return RedactedText::merged($ranges);
+    }
 
-        foreach ($ranges as [$from, $to]) {
-            $last = count($merged) - 1;
+    /**
+     * The ranges that 0.5.6's pair step hid (PairScanFloor's two scans),
+     * sorted and merged as its pairs() merged them.
+     *
+     * @return list<array{int, int}>
+     */
+    private function floorRanges(string $text): array
+    {
+        $floor = new PairScanFloor($this->keyMatches(...));
 
-            if ($last >= 0 && $from <= $merged[$last][1]) {
-                $merged[$last][1] = max($merged[$last][1], $to);
-            } elseif ($to > $from) {
-                $merged[] = [$from, $to];
-            }
-        }
-
-        return $merged;
+        return RedactedText::merged([...iterator_to_array($floor->ranges($text, false), false), ...iterator_to_array($floor->ranges($text, true), false)]);
     }
 
     /**
@@ -951,27 +1000,35 @@ class Redactor
     }
 
     /**
-     * The values of the pairs inside percent-encoded values (ENCODED_PAIR)
-     * whose key matches the key rules: `redirect=%2Flogin%3Fpassword%3Ds`
-     * keeps `password%3D` and redacts the encoded value.
+     * The values of the pairs inside percent-encoded values ($pattern:
+     * ENCODED_PAIR, or 0.5.6's) whose key matches the key rules:
+     * `redirect=%2Flogin%3Fpassword%3Ds` keeps `password%3D` and redacts the
+     * encoded value. Each span starts at the `%3D`, which it prints in
+     * capitals, as 0.5.6 did.
+     *
+     * @return list<array{int, int, string}>
      */
-    private function encodedPairs(string $text): string
+    private function encodedSpans(string $text, string $pattern): array
     {
         if (stripos($text, '%3d') === false) {
-            return $text;
+            return [];
         }
 
-        $redacted = preg_replace_callback(
-            self::ENCODED_PAIR,
-            fn (array $match): string => $match[2] !== '' && $this->keyMatches($match[1]) ? $match[1].'%3D'.self::REDACTED : $match[0],
-            $text,
-        );
+        $found = preg_match_all($pattern, $text, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
 
-        if ($redacted === null || preg_last_error() !== PREG_NO_ERROR) {
+        if ($found === false || preg_last_error() !== PREG_NO_ERROR) {
             throw new RuntimeException('The encoded pair pattern failed.');
         }
 
-        return $redacted;
+        $spans = [];
+
+        foreach ($matches as $match) {
+            if ($match[2][0] !== '' && $this->keyMatches($match[1][0])) {
+                $spans[] = [$match[1][1] + strlen($match[1][0]), $match[2][1] + strlen($match[2][0]), '%3D'];
+            }
+        }
+
+        return $spans;
     }
 
     /**

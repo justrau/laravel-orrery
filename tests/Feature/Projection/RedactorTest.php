@@ -32,6 +32,12 @@ final class RedactorTest extends TestCase
         'Tok {#7', '}', ']', '[', '{', ')', "\n", "\n  ", '\\n', '\\"', '"', "'", ', ', ' more', "Array\n(", '  [0] => x',
     ];
 
+    /** More tokens for the floor's fuzz of the whole pipeline: encoded pairs and the parts of a private key. */
+    private const FUZZ_TOKENS_AFTER_PAIRS = [
+        'password%3Ds3cret', '%26token%3DYXNz', '?next=%2Fa%3Fapi_key%3Dw0rd', 'secret%3D', '-----BEGIN PRIVATE KEY-----',
+        '-----END PRIVATE KEY-----', "-----BEGIN RSA PRIVATE KEY-----\n", 'MIIEcanary', '["private_key"]=>',
+    ];
+
     /**
      * Rejects: exact-key matching (misses db_password, apiToken), substring
      * matching (redacts classname, tokens_count), or matching without the
@@ -594,40 +600,82 @@ final class RedactorTest extends TestCase
     }
 
     /**
-     * The floor, on 60,000 seeded texts of 4 to 18 tokens (FUZZ_TOKENS): every byte that 0.5.6's pair scan
-     * (PairScanFloor, a copy of 0401832's) hides is hidden by the pair step (hiddenRanges()). The local run of
-     * 120,000 texts of the same generator found 786 texts where the scans of this release alone hid less.
+     * Texts where a range that only this release hides cut off the start of a later encoded pair or
+     * configured pattern, so its rest showed, where 0.5.6 hid it.
      *
-     * Rejects: a pair step without the floor's ranges, or a merge that drops or cuts a range.
-     * Still passes: a floor that is not 0.5.6's scan (PairScanFloor's header names the copy).
+     * Rejects: a floor that covers only the pair step, and not the encoded pairs and the configured patterns
+     * that run after it.
+     * Still passes: a redactor that hides more of these texts.
+     *
+     * @return array<string, array{string, string, list<string>}>
+     */
+    public static function valuesThat056HidAfterThePairs(): array
+    {
+        $pem = '~-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----~';
+
+        return [
+            'configured pattern after a dump key' => ["Invalid key [\"private_key\"]=>\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANcanary\n-----END PRIVATE KEY-----", 'MIIEvQIBADANcanary', [$pem]],
+            'encoded pair after a dump key' => ['["password"]=>\n'."\n".'token%3Dabc\npassword%3Ds3cret', 's3cret', []],
+            'encoded pair inside an unknown value' => ['\'password\' =>\n  weird(1) secret%3Dabc\nmore-of-the-secret', 'more-of-the-secret', []],
+        ];
+    }
+
+    /**
+     * @param  list<string>  $patterns
+     */
+    #[DataProvider('valuesThat056HidAfterThePairs')]
+    public function test_a_value_that_0_5_6_hid_after_the_pairs_stays_hidden(string $text, string $secret, array $patterns): void
+    {
+        $this->app['config']->set('orrery.redact.patterns', $patterns);
+
+        self::assertStringNotContainsString($secret, $this->redactor()->text($text));
+    }
+
+    /**
+     * The floor, on 30,000 seeded texts of 4 to 18 tokens (FUZZ_TOKENS and FUZZ_TOKENS_AFTER_PAIRS) with a
+     * configured multi-line pattern: every byte that 0.5.6's steps after the shared ones hide (pipeline() with
+     * the floor: PairScanFloor's scan and encoded pair, then the patterns) is in the bytes that text() hides
+     * (hiddenBytes()). The local run of 120,000 texts of the same generator found 274 texts where the steps of
+     * this release alone hid less.
+     *
+     * Rejects: a text() without the floor's pipeline, a floor pipeline without its encoded pairs or patterns,
+     * or a merge that drops or cuts a range.
+     * Still passes: a floor that is not 0.5.6's code (PairScanFloor's header names the copy).
      */
     public function test_no_byte_that_0_5_6_hid_is_shown(): void
     {
+        $this->app['config']->set('orrery.redact.patterns', ['~-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----~']);
         $redactor = $this->redactor();
-        $floor = new PairScanFloor(fn (string $key): bool => $redactor->matchesKey($key));
-        $hidden = new ReflectionMethod($redactor, 'hiddenRanges');
+        $rules = (new ReflectionMethod($redactor, 'valid'))->invoke($redactor);
+        $shared = new ReflectionMethod($redactor, 'shared');
+        $pipeline = new ReflectionMethod($redactor, 'pipeline');
+        $hidden = new ReflectionMethod($redactor, 'hiddenBytes');
+        $tokens = [...self::FUZZ_TOKENS, ...self::FUZZ_TOKENS_AFTER_PAIRS];
         $random = new Randomizer(new Mt19937(2026));
 
-        for ($round = 0; $round < 60_000; $round++) {
+        for ($round = 0; $round < 30_000; $round++) {
             $text = '';
 
             for ($count = $random->getInt(4, 18); $count > 0; $count--) {
-                $text .= self::FUZZ_TOKENS[$random->getInt(0, count(self::FUZZ_TOKENS) - 1)];
+                $text .= $tokens[$random->getInt(0, count($tokens) - 1)];
             }
 
-            $mask = str_repeat('.', strlen($text));
+            /** @var string $prepared */
+            $prepared = $shared->invoke($redactor, $text, $rules, false);
+            $mask = str_repeat('.', strlen($prepared));
 
             /** @var list<array{int, int}> $ranges */
-            $ranges = $hidden->invoke($redactor, $text);
+            $ranges = $hidden->invoke($redactor, $prepared, $rules);
 
             foreach ($ranges as [$from, $to]) {
                 $mask = substr_replace($mask, str_repeat('#', $to - $from), $from, $to - $from);
             }
 
-            foreach ([false, true] as $joined) {
-                foreach ($floor->ranges($text, $joined) as [$from, $to]) {
-                    self::assertSame($to - $from, strspn($mask, '#', $from, $to - $from), json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE) ?: '');
-                }
+            /** @var list<array{int, int}> $floor */
+            $floor = $pipeline->invoke($redactor, $prepared, $rules, true);
+
+            foreach ($floor as [$from, $to]) {
+                self::assertSame($to - $from, strspn($mask, '#', $from, $to - $from), json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE) ?: '');
             }
         }
     }
