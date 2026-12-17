@@ -19,6 +19,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
   As before, the dashboard applies the rules when it shows a row, and stored columns keep their old text.
 - **Masking time on hostile text.** Two masking patterns made PCRE search the rest of the text at each call, which cost quadratic time: about 2 seconds for a 512 KiB trace that holds a serialized fragment that never closes, and up to half a second for many empty values, such as 512 KiB of `password:` lines. Both now run in linear time.
+- **Memory of the redaction.** The dashboard now runs the 0.5.6 rules beside the new ones on each text. On a dense text of secret pairs this takes about 2 to 4 times the memory of 0.5.6 (11 MB for 1 MiB of `token=x `). A configured pattern that matches nearly every byte of a large text is costly: about 100 MB of memory and several seconds per MiB of text. Write a pattern so that it matches only the secret.
 
 ## [0.5.6] - 2026-12-16
 

@@ -1307,19 +1307,21 @@ final class RedactorTest extends TestCase
 
     /**
      * The rows of the memory test: a dense text of secret pairs, with the defaults, with a broad configured
-     * pattern, with a pattern that matches an empty string, as a stored trace, and with encoded pairs; and the
-     * bound in MiB. 0.5.6 peaked at 4.3, 4.3, 23, 2.1 and 4 MiB; this release at about 11, 17, 51, 6 and 10.
+     * pattern, with a pattern that matches an empty string, as a stored trace, with encoded pairs, and with a
+     * pattern that matches nearly every byte; the bound in MiB, and the size. 0.5.6 peaked at 4.3, 4.3, 23, 2.1
+     * and 4 MiB on the first five; this release at about 11, 17, 51, 6, 10 and 17.
      *
-     * @return array<string, array{string, list<string>, bool, int}>
+     * @return array<string, array{string, list<string>, bool, int, int}>
      */
     public static function denseTexts(): array
     {
         return [
-            '1 MiB of secret pairs' => ['token=x ', [], false, 24],
-            '1 MiB with a broad pattern' => ['token=x 12 ', ['/\d+/'], false, 32],
-            '512 KiB with a pattern that matches empty' => ['token=1 ', ['/\d*/'], false, 80],
-            '512 KiB trace' => ['token=x ', [], true, 16],
-            '1 MiB with encoded pairs' => ['token=x password%3Dy ', [], false, 24],
+            '1 MiB of secret pairs' => ['token=x ', [], false, 24, 1_048_576],
+            '1 MiB with a broad pattern' => ['token=x 12 ', ['/\d+/'], false, 32, 1_048_576],
+            '512 KiB with a pattern that matches empty' => ['token=1 ', ['/\d*/'], false, 80, 524_288],
+            '512 KiB trace' => ['token=x ', [], true, 16, 524_288],
+            '1 MiB with encoded pairs' => ['token=x password%3Dy ', [], false, 24, 1_048_576],
+            '512 KiB with a pattern that matches nearly every byte' => ['abcdefgh ', ['/\w/'], false, 24, 524_288],
         ];
     }
 
@@ -1328,20 +1330,19 @@ final class RedactorTest extends TestCase
      * default memory limit (128M): a fatal error there is not a Throwable, so the request would answer a raw
      * 500.
      *
-     * Rejects: hidden ranges and map segments held as PHP arrays of arrays (150 to 860 MB on these rows), and
+     * Rejects: hidden ranges and map segments held as PHP arrays of arrays (150 to 860 MB on these rows),
      * pattern spans collected from a full preg_match_all() result or as a list of ints (80 MB for the empty
-     * matches).
+     * matches), and one hidden range per match where the matches touch (29 MB for the last row).
      * Still passes: a step that uses a few times the memory of 0.5.6.
      *
      * @param  list<string>  $patterns
      */
     #[DataProvider('denseTexts')]
-    public function test_a_dense_text_stays_within_a_small_memory_bound(string $unit, array $patterns, bool $trace, int $bound): void
+    public function test_a_dense_text_stays_within_a_small_memory_bound(string $unit, array $patterns, bool $trace, int $bound, int $size): void
     {
         $this->app['config']->set('orrery.redact.patterns', $patterns);
         $redactor = $this->redactor();
         $redactor->text('warm up');
-        $size = $trace || $patterns === ['/\d*/'] ? 524_288 : 1_048_576;
         $text = substr(str_repeat($unit, intdiv($size, strlen($unit)) + 1), 0, $size);
         memory_reset_peak_usage();
         $before = memory_get_peak_usage();

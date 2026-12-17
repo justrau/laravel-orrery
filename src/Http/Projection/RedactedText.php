@@ -232,7 +232,7 @@ final class RedactedText
             $text .= Redactor::REDACTED;
 
             if ($sourceEnd > $sourceStart) {
-                $this->hidden[] = self::range($sourceStart, $sourceEnd);
+                $this->hide($sourceStart, $sourceEnd);
             }
 
             $cursor = $to;
@@ -242,6 +242,28 @@ final class RedactedText
         $this->text = $text;
         $this->markers = $markers;
         $this->count = $count;
+    }
+
+    /**
+     * Add a hidden source range; one that starts inside the last one, or
+     * right at its end, makes that one longer, so a pattern that matches
+     * nearly every byte keeps one range, not one per match.
+     */
+    private function hide(int $from, int $to): void
+    {
+        $last = array_pop($this->hidden);
+
+        if ($last !== null && $from >= $last >> 32 && $from <= ($last & 0xFFFFFFFF)) {
+            $this->hidden[] = self::range($last >> 32, max($last & 0xFFFFFFFF, $to));
+
+            return;
+        }
+
+        if ($last !== null) {
+            $this->hidden[] = $last;
+        }
+
+        $this->hidden[] = self::range($from, $to);
     }
 
     /**
