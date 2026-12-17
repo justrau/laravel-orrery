@@ -6,6 +6,11 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Fixed
+
+- **More shapes of a secret value in job data and exceptions.** The dashboard showed a secret value in clear text in five more shapes of text, and now hides it. A value that starts inside an already hidden one and goes on over the next lines, such as `token: x, "api_key": [` with the list on the lines below, is hidden to its end. A secret key that is itself the value of another key on one line, as in `password=api_key:\"…\"`, now also hides its quoted value. A PHP list inside a JSON string, where an apostrophe in a string is `\\'`, no longer ends at a `]` inside that string; a raw list with a string that ends in a backslash (`['a\\', 'b']`) now reads the same way, so the rest of its text is hidden. `var_dump()` output is read: after `["password"]=>` (also `["password":protected]=>`, `["password":"Class":private]=>` and Xdebug's `'password' =>`), the value on the next line is hidden from its type to its end, a string by its declared length and an array or object line by line; a block whose lines are not `var_dump()` lines, and a value of an unknown type, are hidden to the end of the text, or at least to the end of the next line. A multi-line string of a Symfony dump (`"password" => """`) is hidden to its closing `"""` line, or to the end of the text without one. As before, the dashboard applies the rules when it shows a row, and stored columns keep their old text.
+- **Masking time on hostile text.** Two masking patterns made PCRE search the rest of the text at each call, which cost quadratic time: about 2 seconds for a 512 KiB trace that holds a serialized fragment that never closes, and up to half a second for many empty values, such as 512 KiB of `password:` lines. Both now run in linear time.
+
 ## [0.5.6] - 2026-12-16
 
 ### Fixed
