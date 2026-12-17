@@ -749,18 +749,25 @@ class Redactor
      * The ranges (start, end) to redact of one scan, in order. It reads one
      * match at a time from an offset, so it keeps no list of matches.
      *
-     * - $joined false: each pair on its line (PAIR). The next match starts
-     *   after the range.
-     * - $joined true: each pair, also over line breaks (JOINED_PAIR). It
-     *   never skips ahead: the next match starts after the separator, so a
-     *   value that is itself a key counts as both, and its own value is
-     *   redacted too. A value that starts inside an earlier one is not read,
-     *   so the ranges do not overlap: linear. When it ends later than the
-     *   earlier one, its end shows, as it does without this scan. Right at
-     *   the end of an earlier one, only a quote after an unquoted value is
-     *   read as the start of a value (`api_key:"x"` as a value). It can also
-     *   close a string around both (`"password=token="`): then the rest of
-     *   the text is hidden, never less.
+     * - $joined false: each pair on its line (PAIR), its value at the
+     *   separator.
+     * - $joined true: each pair, also over line breaks (JOINED_PAIR), its
+     *   value after the line breaks.
+     *
+     * Neither scan skips ahead: the next match starts after the separator,
+     * so a value that is itself a key counts as both, and its own value is
+     * redacted too. Each value has a kind (valueKind()): `line` (it runs to
+     * the end of its line), `word` (it ends at VALUE_END on its line) or
+     * `exact` (a quoted string or a bracket, which can go on over the next
+     * lines). A value is read only when it starts after the hidden values
+     * of its own kind and of the exact kind; a word or a line value inside a
+     * hidden one ends where that one ends, but an exact value inside a hidden
+     * word or line can end later (`token: x, "api_key": [` and the list on
+     * the next lines). So the values of one kind do not overlap: linear.
+     * Right at the end of a hidden value, only a quote after an unquoted
+     * value is read as the start of a value (`api_key:"x"` as a value). It
+     * can also close a string around both (`"password=token="`): then the
+     * rest of the text is hidden, never less.
      *
      * An escaped line break after a quoted key is text for the first scan,
      * so it would redact it as a word; that scan then leaves the break out.
@@ -771,8 +778,10 @@ class Redactor
     {
         $length = strlen($text);
         $offset = 0;
-        $covered = 0;
-        $inQuotes = false;
+        $covered = ['line' => 0, 'word' => 0, 'exact' => 0];
+        // The end of the last hidden value, and of the last hidden quoted value: the quote there closes that value.
+        $lastEnd = 0;
+        $quotedEnd = -1;
 
         if ($joined && self::matches(self::JOINED, $text, $match, 0) === 0) {
             return;
@@ -792,6 +801,13 @@ class Redactor
             }
 
             $opening = $match[1][1] >= 0 ? $match[1][0] : '';
+
+            if (! $joined && $start < $lastEnd && $lastEnd <= $match[2][1]) {
+                // The opening (`\'` of `\'api_key:`) starts inside the last hidden value, so it can be text of that
+                // value: the key is read as written without it, as the scan read it when it skipped ahead.
+                $opening = '';
+            }
+
             $form = $opening === '[' ? 'bracket' : ($opening === '' ? 'plain' : 'quoted');
             $separator = $match[4][0];
             $next = $end;
@@ -801,31 +817,30 @@ class Redactor
                 $next += strlen($gap[0][0]);
             }
 
-            if ($joined) {
-                // At the end of a hidden word only a quote starts a value; at the end of a hidden string it closes that string.
-                $read = $next > $covered || ($next === $covered && ! $inQuotes && in_array($text[$next] ?? '', ['"', "'"], true));
-                [$from, $to] = $read ? self::valueRange($text, $next, $length, $separator, $form) : [0, 0];
+            $at = $joined ? $next : $end;
+            $kind = self::valueKind($text, $at, $separator, $form);
+            $limit = max($covered[$kind], $covered['exact']);
+            // At the end of a hidden word only a quote starts a value; at the end of a hidden string it closes that string.
+            $read = $at > $limit || ($at === $limit && $at !== $quotedEnd && in_array($text[$at] ?? '', ['"', "'"], true));
 
-                if ($to > $from) {
-                    $covered = $to;
-                    $inQuotes = $from > $next;
-
-                    yield [$from, $to];
-                }
-
-                // Never skip ahead: the value can itself be a key, and its own value stands after it.
+            if (! $read) {
                 continue;
             }
 
-            [$from, $to] = self::valueRange($text, $end, $length, $separator, $form);
+            [$from, $to] = self::valueRange($text, $at, $length, $separator, $form);
 
             if ($to <= $from) {
                 continue;
             }
 
-            $offset = max($offset, $to);
+            $covered[$kind] = max($covered[$kind], $to);
+            $lastEnd = $to;
 
-            if ($next > $end && $from === $end) {
+            if ($kind === 'exact' && $from > $at) {
+                $quotedEnd = $to;
+            }
+
+            if (! $joined && $next > $end && $from === $end) {
                 // Only the escaped break, and the backslashes before a quote after it, are left out: the second scan
                 // redacts the value behind them.
                 $from = $next;
@@ -837,6 +852,30 @@ class Redactor
 
             yield [$from, $to];
         }
+    }
+
+    /**
+     * The kind of the value at $at (pairRanges()): `exact` for a quoted
+     * string, or a list or an object that is not line-scoped, `line` for a
+     * line-scoped value (valueRange()), else `word`.
+     *
+     * @param  'plain'|'quoted'|'bracket'  $form
+     * @return 'line'|'word'|'exact'
+     */
+    private static function valueKind(string $text, int $at, string $separator, string $form): string
+    {
+        $run = strspn($text, '\\', $at);
+        $first = $text[$at + $run] ?? '';
+
+        if ($first === '"' || $first === "'") {
+            return 'exact';
+        }
+
+        if (($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket')) {
+            return 'line';
+        }
+
+        return $run === 0 && ($first === '[' || $first === '{') ? 'exact' : 'word';
     }
 
     /**

@@ -526,6 +526,34 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * A pair inside a hidden value whose own value ends after it: the hidden value runs to the end of its
+     * line (`key: value`), and the pair's list or string goes on over the next lines.
+     *
+     * Rejects: a scan that skips over a hidden value, or that reads no value which starts inside one, so the
+     * rest of the list or string after the line break stays in clear text; with and without a quote before
+     * a line break elsewhere in the text.
+     * Still passes: a rule that reads a value inside a hidden word or line only when it starts with a quote
+     * or a bracket (a word or a line value inside a hidden one ends at the same line break).
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function valuesThatEndAfterAHiddenOne(): array
+    {
+        return [
+            'list after a key with a space' => ["{\"user token\": null, \"api_key\": [\n\"canary one\"]}", '{"user token": [redacted]}'],
+            'list, a quote before a line break' => ["{\"user token\": null, \"api_key\": [\n  \"canary\"\n]}", '{"user token": [redacted]}'],
+            'object after a header line' => ["Invalid token: response {\"api_key\": {\n    \"value\": \"canary\"\n}}", 'Invalid token: [redacted]}'],
+            'string over two lines' => ["token: x, 'api_key' => 'canary\none', 'n' => 1", "token: [redacted]', 'n' => 1"],
+        ];
+    }
+
+    #[DataProvider('valuesThatEndAfterAHiddenOne')]
+    public function test_a_value_that_starts_inside_a_hidden_one_and_ends_later_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
      * Rejects: a pair pattern that reads a PCRE error as "no match", so the value stays in clear text.
      * Still passes: a pattern that fails at another limit.
      */
