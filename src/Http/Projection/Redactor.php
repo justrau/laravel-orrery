@@ -163,11 +163,14 @@ class Redactor
 
     /**
      * The start of a var_dump() value at the offset: a string `string(<n>) "` (group 1 its byte length,
-     * group 2 the backslashes before the quote), an array or object that opens a block (`array(<n>) {`,
-     * `object(<class>)#<id> (<n>) {`), or a value on one line (`int(…)`, `float(…)`, `bool(…)`,
-     * `enum(…)`, `NULL`, a resource, a recursion).
+     * group 2 the backslashes before the quote), an array that opens a block (`array(<n>) {`) or the start
+     * of an object (`object(`, also `lazy ghost` and `lazy proxy`; group 3 holds either), or a value on one
+     * line (`int(…)`, `float(…)`, `bool(…)`, `enum(…)`, `NULL`, a resource, a recursion).
      */
-    private const VAR_DUMP = '/(*NO_START_OPT)\G(?:string\((\d{1,10})\) (\\\\*+)"|(?:array\(\d{1,10}\)|object\([^()\r\n]{1,255}+\)#\d{1,10} \(\d{1,10}\)) \{|(?:int|float|bool|enum|uninitialized)\([^()\r\n]{0,255}+\)|NULL|\*RECURSION\*|resource\(\d{1,10}\) of type \([^()\r\n]{0,64}+\))/';
+    private const VAR_DUMP = '/(*NO_START_OPT)\G(?:string\((\d{1,10})\) (\\\\*+)"|(array\(\d{1,10}\) \{|(?:lazy (?:ghost|proxy) )?object\()|(?:int|float|bool|enum|uninitialized)\([^()\r\n]{0,255}+\)|NULL|\*RECURSION\*|resource\(\d{1,10}\) of type \([^()\r\n]{0,64}+\))/';
+
+    /** A key line of a var_dump() block after its indentation: `[…]=>`, Xdebug's `'…' =>`, `[0] =>` or `protected $name =>`. */
+    private const DUMP_KEY_LINE = '/\A(?:\[.*\]|\'.*\'|(?:public|protected|private) \S.*) ?=>\z/s';
 
     /** The rest of a YAML key's line that opens a block scalar: `|` or `>`, an indicator, and an optional comment. */
     private const YAML_BLOCK = '/\A[|>][0-9+-]{0,2}[ \t]*(?:#.*)?\z/';
@@ -949,8 +952,9 @@ class Redactor
     /**
      * The value at $at (writtenValue()); after `=>`, also a var_dump()
      * value (varDumpValue()). After var_dump()'s `["key"]=>`, the var_dump()
-     * value alone; after any other key, the range from the start of the one
-     * to the end of the other, so it hides both readings.
+     * value alone, or unknownDumpValue() when none follows; after any other
+     * key, the range from the start of the one to the end of the other, so
+     * it hides both readings.
      *
      * @param  'plain'|'quoted'|'bracket'|'dump'  $form  how the key was written
      * @return array{0: int, 1: int}
@@ -959,8 +963,8 @@ class Redactor
     {
         $dumped = $separator === '=>' ? self::varDumpValue($text, $at, $length) : null;
 
-        if ($dumped !== null && $form === 'dump') {
-            return $dumped;
+        if ($form === 'dump' && $separator === '=>') {
+            return $dumped ?? self::unknownDumpValue($text, $at, $length);
         }
 
         $range = self::writtenValue($text, $at, $length, $separator, $form);
@@ -1114,7 +1118,7 @@ class Redactor
     }
 
     /**
-     * A var_dump() value after `=>` (VAR_DUMP), on the key's line or after
+     * A var_dump() value after `=>` (dumpToken()), on the key's line or after
      * line breaks, real or escaped: from its type to its end. Null when no
      * such value starts there.
      *
@@ -1122,14 +1126,9 @@ class Redactor
      *   JSON-escaped once (dumpedStringEnd()), so a quote or a line break
      *   inside it never ends it. One that does not fit is hidden to the end
      *   of the text.
-     * - An array or an object ends after the `}` line with the indentation
-     *   of its type's line, followed by a line break, a backslash, a quote or
-     *   the end of the text. The strings inside it are skipped by their
-     *   length. Without such a line, or on the key's line, it is hidden to
-     *   the end of the text.
+     * - An array or an object is read line by line (dumpBlockEnd()). On the
+     *   key's line it is hidden to the end of the text.
      * - Any other value ends with its token (`int(4821)`).
-     *
-     * Each search goes forward once: linear.
      *
      * @return array{0: int, 1: int}|null
      */
@@ -1137,70 +1136,158 @@ class Redactor
     {
         self::matches('/'.self::GAP.'/A', $text, $gap, $at);
         $start = $at + strlen($gap[0][0]);
+        $token = self::dumpToken($text, $start);
 
-        if (preg_match(self::VAR_DUMP, $text, $token, 0, $start) !== 1) {
+        if ($token === null) {
             return null;
         }
 
-        $after = $start + strlen($token[0]);
+        [$kind, $after, $bytes, $level] = $token;
 
-        if (($token[1] ?? '') !== '') {
-            return [$start, self::dumpedStringEnd($text, $after, (int) $token[1], $token[2], $length) ?? $length];
+        if ($kind === 'string') {
+            return [$start, self::dumpedStringEnd($text, $after, $bytes, $level, $length) ?? $length];
         }
 
-        if (! str_ends_with($token[0], '{')) {
+        if ($kind === 'scalar') {
             return [$start, $after];
         }
 
-        // The line break before the type and its indentation, then `}`: the line that closes the block.
-        if (preg_match('/(?:\r?\n|\\\\++n)[ \t]*+\z/', $gap[0][0], $line) !== 1) {
+        // The line break before the type, and the indentation of its line.
+        if (preg_match('/(\r?\n|\\\\++n)([ \t]*+)\z/', $gap[0][0], $line) !== 1) {
             return [$start, $length];
         }
 
-        $closing = $line[0].'}';
-        $search = $after;
-        $close = -1;
-        $string = -1;
+        return [$start, self::dumpBlockEnd($text, $after, $line[1], $line[2], $length)];
+    }
 
-        while (true) {
-            if ($close < $search) {
-                $close = strpos($text, $closing, $search);
-            }
-
-            if ($string !== false && $string < $search) {
-                $string = strpos($text, 'string(', $search);
-            }
-
-            if ($close === false) {
-                return [$start, $length];
-            }
-
-            if ($string === false || $close < $string) {
-                $end = $close + strlen($closing);
-
-                if (in_array($text[$end] ?? '', ['', "\r", "\n", '\\', '"'], true)) {
-                    return [$start, $end];
-                }
-
-                $search = $close + 1;
-
-                continue;
-            }
-
-            if (preg_match('/(*NO_START_OPT)\Gstring\((\d{1,10})\) (\\\\*+)"/', $text, $inner, 0, $string) !== 1) {
-                $search = $string + 1;
-
-                continue;
-            }
-
-            $end = self::dumpedStringEnd($text, $string + strlen($inner[0]), (int) $inner[1], $inner[2], $length);
-
-            if ($end === null) {
-                return [$start, $length];
-            }
-
-            $search = $end;
+    /**
+     * The var_dump() value that starts at $at (VAR_DUMP): its kind, the
+     * offset after its token, and for a string its byte length and the
+     * backslashes before its quote. An object's class is read up to the
+     * first `)#<id> (<n>) {` on its line, within 4,096 bytes, so a class
+     * name may hold parentheses. Null when no value starts there.
+     *
+     * @return array{0: 'string'|'block'|'scalar', 1: int, 2: int, 3: string}|null
+     */
+    private static function dumpToken(string $text, int $at): ?array
+    {
+        if (preg_match(self::VAR_DUMP, $text, $token, 0, $at) !== 1) {
+            return null;
         }
+
+        $after = $at + strlen($token[0]);
+
+        if (($token[1] ?? '') !== '') {
+            return ['string', $after, (int) $token[1], $token[2]];
+        }
+
+        if (($token[3] ?? '') === '') {
+            return ['scalar', $after, 0, ''];
+        }
+
+        if (str_ends_with($token[0], '{')) {
+            return ['block', $after, 0, ''];
+        }
+
+        if (preg_match('/\A[^\r\n]{1,4096}?\)#\d{1,10} \(\d{1,10}\) \{/', substr($text, $after, 4200), $tail) !== 1) {
+            return null;
+        }
+
+        return ['block', $after + strlen($tail[0]), 0, ''];
+    }
+
+    /**
+     * The end (exclusive) of the var_dump() block whose `{` ends at $at, on a
+     * line indented by $indent; its lines end with $break (a real or an
+     * escaped line break). It is read line by line: a `}` line with the
+     * indentation of an open block closes it; any other line must be a key
+     * (DUMP_KEY_LINE) two spaces deeper, followed by a value on the next line
+     * at that depth: a string skipped by its length, a block that opens, or
+     * a value on one line. Any other line, a string that does not fit, or a
+     * text that ends first hides the rest of the text: so a key or a string
+     * that holds a `}` line never ends the block early. Each line is read
+     * once: linear.
+     */
+    private static function dumpBlockEnd(string $text, int $at, string $break, string $indent, int $length): int
+    {
+        $open = [$indent];
+        $step = strlen($break);
+        $position = $at;
+
+        while ($open !== []) {
+            if (substr($text, $position, $step) !== $break) {
+                return $length;
+            }
+
+            $position += $step;
+            $outer = $open[count($open) - 1];
+
+            if (substr($text, $position, strlen($outer) + 1) === $outer.'}') {
+                $position += strlen($outer) + 1;
+                array_pop($open);
+
+                continue;
+            }
+
+            $inner = $outer.'  ';
+            $lineEnd = strpos($text, $break, $position);
+
+            if (substr($text, $position, strlen($inner)) !== $inner || $lineEnd === false
+                || preg_match(self::DUMP_KEY_LINE, substr($text, $position + strlen($inner), $lineEnd - $position - strlen($inner))) !== 1) {
+                return $length;
+            }
+
+            $position = $lineEnd + $step;
+            $token = substr($text, $position, strlen($inner)) === $inner ? self::dumpToken($text, $position + strlen($inner)) : null;
+
+            if ($token === null) {
+                return $length;
+            }
+
+            [$kind, $after, $bytes, $level] = $token;
+            $position = $after;
+
+            if ($kind === 'string') {
+                $position = self::dumpedStringEnd($text, $after, $bytes, $level, $length) ?? $length;
+
+                if ($position === $length) {
+                    return $length;
+                }
+            } elseif ($kind === 'block') {
+                $open[] = $inner;
+            }
+        }
+
+        return $position;
+    }
+
+    /**
+     * After var_dump()'s `["key"]=>` when no var_dump() value follows: the
+     * value cannot be read, so it fails closed. The rest of the key's line
+     * when it holds text, and the next non-blank line; the rest of the text
+     * when that line opens a block (it ends with `{`) or there is none. Line
+     * breaks are real or escaped.
+     *
+     * @return array{0: int, 1: int}
+     */
+    private static function unknownDumpValue(string $text, int $at, int $length): array
+    {
+        if (self::matches('/\r?\n|\\\\++n/', $text, $break, $at) === 0) {
+            return [$at, $length];
+        }
+
+        $keyLineEnd = $break[0][1];
+        self::matches('/'.self::GAP.'/A', $text, $gap, $keyLineEnd);
+        $next = $keyLineEnd + strlen($gap[0][0]);
+        $from = trim(substr($text, $at, $keyLineEnd - $at)) === '' ? $next : $at;
+
+        if ($next >= $length) {
+            return [$from, $length];
+        }
+
+        $lineEnd = self::matches('/\r?\n|\\\\++n/', $text, $break, $next) === 1 ? $break[0][1] : $length;
+
+        return [$from, str_ends_with(rtrim(substr($text, $next, $lineEnd - $next)), '{') ? $length : $lineEnd];
     }
 
     /**

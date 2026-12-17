@@ -531,7 +531,8 @@ final class RedactorTest extends TestCase
      *
      * Rejects: a scan that skips over a hidden value, or that reads no value which starts inside one, so the
      * rest of the list or string after the line break stays in clear text; with and without a quote before
-     * a line break elsewhere in the text.
+     * a line break elsewhere in the text; and a key whose opening quote starts inside a hidden word read as
+     * quoted (`\"token:` after `password==`), so only the first word of its line is hidden.
      * Still passes: a rule that reads a value inside a hidden word or line only when it starts with a quote
      * or a bracket (a word or a line value inside a hidden one ends at the same line break).
      *
@@ -544,6 +545,7 @@ final class RedactorTest extends TestCase
             'list, a quote before a line break' => ["{\"user token\": null, \"api_key\": [\n  \"canary\"\n]}", '{"user token": [redacted]}'],
             'object after a header line' => ["Invalid token: response {\"api_key\": {\n    \"value\": \"canary\"\n}}", 'Invalid token: [redacted]}'],
             'string over two lines' => ["token: x, 'api_key' => 'canary\none', 'n' => 1", "token: [redacted]', 'n' => 1"],
+            'key whose opening quote starts inside a hidden word' => ['password==\"token: canary one', 'password=[redacted]"token: [redacted]'],
         ];
     }
 
@@ -613,8 +615,14 @@ final class RedactorTest extends TestCase
      * the key's line (empty) or the next line (`string(10)` only); a string value that ends at its first
      * quote or line break rather than at its declared length; a block that ends at the first `}` rather
      * than at the `}` line of its own indentation; a string that does not fit its length that is not hidden
-     * to the end of the text; and the escaped form (`[\"password\"]=>\n`) left out.
-     * Still passes: a block that ends early at a `}` line of its indentation inside one of its strings.
+     * to the end of the text; and the escaped form (`[\"password\"]=>\n`) left out. Also: text on the line of
+     * `["key"]=>` read as a word, or an unknown value on the next line left visible; `":protected]` read as a
+     * var_dump() key before `:`; a typed value after print_r's `[key] =>` that hides only the type rather
+     * than the rest of the line; a block that ends at a `}` line inside one of its keys, or that is not
+     * hidden to the end of the text when its lines are not var_dump() lines; and a lazy object, or a class
+     * name with parentheses or longer than 255 characters, not read as a block.
+     * Still passes: a block that ends early where a key holds a line break and whole var_dump() lines: such
+     * a key cannot be told apart from the lines around it.
      *
      * @return array<string, array{string, string}>
      */
@@ -655,6 +663,37 @@ final class RedactorTest extends TestCase
                 'array(2) {\n  [\"token\"]=>\n  array(1) {\n    [0]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}',
                 'array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}',
             ],
+            'text on the line of the key' => ["[\"token\"]=> canary one\nnext\nmore", "[\"token\"]=> [redacted]\nmore"],
+            'key that holds the closing line of its block' => [
+                "array(2) {\n  [\"password\"]=>\n  array(1) {\n    [\"a\n  }\n  b\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]",
+            ],
+            'key that holds a value line and the closing line of its block' => [
+                "array(2) {\n  [\"password\"]=>\n  array(1) {\n    [\"a\n    int(1)\n  }\n  b\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]",
+            ],
+            'lazy object' => [
+                "array(2) {\n  [\"password\"]=>\n  lazy ghost object(App\\Secret)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'class name with parentheses' => [
+                "array(2) {\n  [\"password\"]=>\n  object(class@anonymous(x)/in/a.php:3$0)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'long class name' => [
+                "array(2) {\n  [\"password\"]=>\n  object(App\\".str_repeat('A', 300).')#2 (1) {'."\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'unknown value on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  weird value canary\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'unknown block on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  weird(1) {\n    canary\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]",
+            ],
+            'visibility before a colon' => ['token":protected]: canary one', 'token":[redacted]'],
+            'typed value after a print_r key' => ["[token] => int(4) canary one\nnext", "[token] => [redacted]\nnext"],
             'string cut before its length' => ["array(1) {\n  [\"password\"]=>\n  string(50) \"canary\n}\nnext", "array(1) {\n  [\"password\"]=>\n  [redacted]"],
         ];
     }
