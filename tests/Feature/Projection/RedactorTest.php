@@ -1061,6 +1061,10 @@ final class RedactorTest extends TestCase
                 "class A#1 (2) {\n  public \$token =>\n  weird value(canary)\n  public \$n =>\n  int(1)\n}",
                 "class A#1 (2) {\n  public \$token =>\n  [redacted]\n  public \$n =>\n  int(1)\n}",
             ],
+            'block of an unknown form under a property' => [
+                "public \$token =>\n  Secret Thing {\n    canary\n  }\n  public \$n =>\n  int(1)",
+                "public \$token =>\n  [redacted]",
+            ],
             'quoted value on the line of the key, unchanged' => ["['token' => 'canary',\n  'n' => weird(1)]", "['token' => '[redacted]',\n  'n' => weird(1)]"],
         ];
     }

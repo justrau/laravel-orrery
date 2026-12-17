@@ -1474,9 +1474,9 @@ class Redactor
     /**
      * Whether the rest of the line at $at is blank and the next line, after
      * line breaks (real or escaped) and its indentation, starts like a typed
-     * value (`weird(`, `lazy thing(`, `class `) or ends with `{`: the shape
-     * of a var_dump() value that dumpToken() cannot read. One scan of that
-     * line.
+     * value (`weird(`, `lazy thing(`, `class `) or ends with `{` within
+     * 4,096 bytes: the shape of a var_dump() value that dumpToken() cannot
+     * read. One bounded scan of that line.
      */
     private static function typedNextLine(string $text, int $at): bool
     {
@@ -1486,7 +1486,8 @@ class Redactor
             return false;
         }
 
-        return preg_match('/(*NO_START_OPT)\G(?:[a-z][a-z ]{0,31}\(|class \S|[^\r\n\\\\]*+\{[ \t]*+(?:\r?\n|\\\\++n|\z))/', $text, $line, 0, $at + strlen($gap[0][0])) === 1;
+        // A line that ends with `{` is read lazily, up to 4,096 bytes, so the `{` is never taken by the line before it.
+        return preg_match('/(*NO_START_OPT)\G(?:[a-z][a-z ]{0,31}\(|class \S|[^\r\n]{0,4096}?\{[ \t]*+(?:\r?\n|\\\\++n|\z))/', $text, $line, 0, $at + strlen($gap[0][0])) === 1;
     }
 
     /**
