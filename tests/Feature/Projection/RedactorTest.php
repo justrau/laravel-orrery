@@ -887,6 +887,51 @@ final class RedactorTest extends TestCase
         self::assertSame($expected, $this->redactor()->text($text));
     }
 
+    /**
+     * Escaped dumps (inside a JSON string), where a line break is `\n` and an escaped backslash before an `n`
+     * is `\\n`; and a key's line longer than the 4,096 bytes that a block looks back for its start.
+     *
+     * Rejects: an escaped backslash and `n` taken for a line break, forwards (a line of a block or of a
+     * multi-line string that then looks like the closer) or backwards (the indentation of the key's line);
+     * a literal `\n` taken for a line break in raw text; and a key's line whose start is not found taken to
+     * start 4,096 bytes back, so its indentation comes from the middle of the line.
+     * Still passes: a block that hides the rest of the text in these cases.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function falseLineBreaks(): array
+    {
+        return [
+            'escaped backslash and n in a Symfony block' => [
+                'array:2 [\n  \"api_key\" => array:1 [\n    0 => \"\"\"\n      a\\\\n  ]\n      canary\n      \"\"\"\n  ]\n  \"n\" => 1\n]',
+                'array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]',
+            ],
+            'escaped backslash and n on the key line of a Symfony block' => [
+                'array:1 [\n  \"a\\\\n    \" => 1, \"api_key\" => array:1 [\n    ]\n    canary\n  ]\n]',
+                // The match on the key's line is not a line break, so the indentation counts as 0: the block ends at the outer `]`.
+                'array:1 [\n  \"a\\\\n    \" => 1, \"api_key\" => [redacted]',
+            ],
+            'escaped backslash and n in a multi-line string' => [
+                '\"password\" => \"\"\"\n    a\\\\n    \"\"\" canary\n    \"\"\"\n  \"n\" => 1',
+                '\"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1',
+            ],
+            'literal backslash and n in a raw multi-line string' => [
+                "\"password\" => \"\"\"\n    C:\\n  \"\"\" canary\n    \"\"\"\n  \"n\" => 1",
+                "\"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1",
+            ],
+            'key line longer than the look back' => [
+                'x'.str_repeat(' ', 5000)."\"api_key\" => array:1 [\n".str_repeat(' ', 4083)."]\n  canary\n]\nnext",
+                'x'.str_repeat(' ', 5000)."\"api_key\" => [redacted]\nnext",
+            ],
+        ];
+    }
+
+    #[DataProvider('falseLineBreaks')]
+    public function test_a_false_line_break_never_ends_a_block_early(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
     #[DataProvider('symfonyMultiLineStrings')]
     public function test_a_multi_line_string_of_a_symfony_dump_is_redacted(string $text, string $expected): void
     {

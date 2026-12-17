@@ -1142,9 +1142,11 @@ class Redactor
 
     /**
      * A multi-line string of a Symfony dump at $at: `"""` (each quote after
-     * $run backslashes, as the value's first quote), a line break, real or
-     * escaped, the lines of the string, and the same `"""` on a line of its
-     * own (after a line break and spaces). The range runs from after the
+     * $run backslashes, as the value's first quote), a line break, the
+     * lines of the string, and the same `"""` on a line of its own (after a
+     * line break and spaces). A line break is a real one, or in an escaped
+     * string the escaped one of its level (isLineBreak()): an escaped
+     * backslash and `n` is not one. The range runs from after the
      * opening `"""` to the closing one, the line break before it included.
      * Without a closing line, to the end of the text. Null when the value
      * does not start so. Each `"""` is read once, and each run of spaces
@@ -1156,12 +1158,15 @@ class Redactor
     {
         $triple = str_repeat(str_repeat('\\', $run).'"', 3);
         $from = $at + strlen($triple);
+        // A line break: a real one, or in an escaped string the escaped one of its level (`\n` after `\"`).
+        $escaped = $run > 0 ? str_repeat('\\', $run).'n' : null;
 
-        if (substr($text, $at, strlen($triple)) !== $triple || preg_match('/(*NO_START_OPT)\G(?:\r?\n|\\\\++n)/', $text, $break, 0, $from) !== 1) {
+        if (substr($text, $at, strlen($triple)) !== $triple || preg_match('/(*NO_START_OPT)\G\r?\n/', $text, $break, 0, $from) !== 1
+            && ($escaped === null || substr($text, $from, strlen($escaped)) !== $escaped || ! self::isLineBreak($text, $from, $escaped))) {
             return null;
         }
 
-        $search = $from + strlen($break[0]);
+        $search = $from + strlen($break[0] ?? (string) $escaped);
 
         while (($position = strpos($text, $triple, $search)) !== false) {
             $line = $position;
@@ -1172,7 +1177,8 @@ class Redactor
 
             $before = $text[$line - 1] ?? '';
 
-            if ($before === "\n" || ($before === 'n' && ($text[$line - 2] ?? '') === '\\')) {
+            if ($before === "\n" || ($escaped !== null && $line - strlen($escaped) >= 0 && substr($text, $line - strlen($escaped), strlen($escaped)) === $escaped
+                && self::isLineBreak($text, $line - strlen($escaped), $escaped))) {
                 return [$from, $position];
             }
 
@@ -1205,14 +1211,27 @@ class Redactor
 
         $closer = $header[1] === '[' ? ']' : '}';
         $break = $header[2];
-        $from = max(0, $start - 4096);
-        $before = strrpos(substr($text, $from, $start - $from), $break);
-        $lineStart = $before === false ? $from : $from + $before + strlen($break);
-        $indent = strspn($text, " \t", $lineStart, $start - $lineStart);
         $position = $start + strlen($header[0]);
 
+        if (! self::isLineBreak($text, $position - strlen($break), $break)) {
+            return [$start, $length];
+        }
+
+        // The indentation of the key's line: after the line break before it. Without one within 4,096 bytes, or
+        // when the last match there is not a line break (`\\n`, an escaped backslash and `n`), it counts as 0.
+        $from = max(0, $start - 4096);
+        $before = strrpos(substr($text, $from, $start - $from), $break);
+        $indent = 0;
+
+        if ($before !== false && self::isLineBreak($text, $from + $before, $break)) {
+            $lineStart = $from + $before + strlen($break);
+            $indent = strspn($text, " \t", $lineStart, $start - $lineStart);
+        } elseif ($before === false && $from === 0) {
+            $indent = strspn($text, " \t", 0, $start);
+        }
+
         while (true) {
-            $lineEnd = strpos($text, $break, $position);
+            $lineEnd = self::nextLineBreak($text, $break, $position);
             $end = $lineEnd === false ? $length : $lineEnd;
             $spaces = strspn($text, " \t", $position, $end - $position);
 
@@ -1441,6 +1460,47 @@ class Redactor
         $lineEnd = self::matches('/\r?\n|\\\\++n/', $text, $break, $next) === 1 ? $break[0][1] : $length;
 
         return [$from, str_ends_with(rtrim(substr($text, $next, $lineEnd - $next)), '{') ? $length : $lineEnd];
+    }
+
+    /**
+     * Whether $break (a real line break, or an escaped one: backslashes and
+     * `n`) at $position is a line break. A real one always is. An escaped
+     * one is when the whole run of backslashes before its `n` has the length
+     * of a line break of its level, modulo the next level: `\n` after an
+     * even run of other backslashes (`\\\n` is a backslash, then a line
+     * break), never `\\n` (an escaped backslash, then `n`).
+     */
+    private static function isLineBreak(string $text, int $position, string $break): bool
+    {
+        if ($break[0] !== '\\') {
+            return true;
+        }
+
+        $level = strlen($break) - 1;
+        $run = $level;
+
+        while ($position - 1 - ($run - $level) >= 0 && $text[$position - 1 - ($run - $level)] === '\\') {
+            $run++;
+        }
+
+        return ($run + 1) % ($level + 1) === 0;
+    }
+
+    /**
+     * The offset of the next $break at or after $from that is a line break
+     * (isLineBreak()), or false. Each match is read once: linear.
+     */
+    private static function nextLineBreak(string $text, string $break, int $from): int|false
+    {
+        while (($position = strpos($text, $break, $from)) !== false) {
+            if (self::isLineBreak($text, $position, $break)) {
+                return $position;
+            }
+
+            $from = $position + 1;
+        }
+
+        return false;
     }
 
     /**
