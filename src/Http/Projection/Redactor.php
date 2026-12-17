@@ -59,7 +59,11 @@ use Throwable;
  *   `key=value` (also `--key=value` and a URL query parameter),
  *   `key: value`, `"key": "value"` and its JSON-escaped form, PHP's
  *   `'key' => 'value'` and print_r's `[key] => value` (pairs()), also
- *   with line breaks between a quoted key and its value; then each
+ *   with line breaks between a quoted key and its value; var_dump()
+ *   output (`["key"]=>` and Xdebug's `'key' =>` and `public $key =>`,
+ *   the typed value on the next line); Symfony dumps (multi-line `"""`
+ *   strings, `array:<n> [` and `<class> {#<id>` blocks). The pair step
+ *   never hides less than 0.5.6 (PairScanFloor); then each
  *   configured pattern, a complete PCRE with delimiters and flags, whose
  *   whole match becomes REDACTED. Every built-in pattern runs in linear
  *   time: each run of labels is bounded and anchored, and the unbounded
@@ -720,8 +724,10 @@ class Redactor
 
     /**
      * The values of the pairs whose key matches the key rules: the union of
-     * two scans (pairRanges()). The first reads each pair on its line; the
-     * second also joins a quoted key to a value after a line break. A text after a break can
+     * two scans (pairRanges()) and of 0.5.6's two scans (PairScanFloor,
+     * hiddenRanges()), so no text is hidden less than in 0.5.6. The first
+     * scan reads each pair on its line; the second also joins a quoted key
+     * to a value after a line break. A text after a break can
      * be a value or the next key (`"password":`, then `"api_key": "x"`), and
      * no rule tells them apart in every format. The union hides both
      * readings. Only the characters of an escaped line break before a value
@@ -741,6 +747,13 @@ class Redactor
      *   breaks, real or escaped (GAP), and is read as if it stood on the
      *   key's line. A key without one (a header line, YAML, `.env`, print_r)
      *   keeps its line: an empty `password:` never takes the next line's key.
+     * - A list is read raw and as escaped once, and ends at the later end
+     *   (bracketEnd()).
+     * - After `=>`, a var_dump() value (varDumpValue()); after var_dump()'s
+     *   `["key"]=>`, or a key whose next line looks typed, one that cannot
+     *   be read fails closed (unknownDumpValue()). A Symfony `"""` string
+     *   (multiLineString()) or block (symfonyBlock()) is read to its closing
+     *   line.
      */
     private function pairs(string $text): string
     {
