@@ -619,6 +619,7 @@ final class RedactorTest extends TestCase
             'encoded pair after a dump key' => ['["password"]=>\n'."\n".'token%3Dabc\npassword%3Ds3cret', 's3cret', []],
             'encoded pair after an escaped ampersand' => ['\\u0026password%3Ds3cret', 's3cret', []],
             'encoded pair after a path' => ['C:\\Users\\a\\password%3Ds3cret', 's3cret', []],
+            'empty match before a marker pattern' => ['x s3cret y', 's3cret', ['/(?=s3cret)/', '/acted\]\w*/']],
             'encoded pair inside an unknown value' => ['\'password\' =>\n  weird(1) secret%3Dabc\nmore-of-the-secret', 'more-of-the-secret', []],
         ];
     }
