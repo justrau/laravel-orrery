@@ -952,7 +952,8 @@ class Redactor
     /**
      * The value at $at (writtenValue()); after `=>`, also a var_dump()
      * value (varDumpValue()). After var_dump()'s `["key"]=>`, the var_dump()
-     * value alone, or unknownDumpValue() when none follows; after any other
+     * value alone, or the wider of unknownDumpValue() and the line-scoped
+     * value when none follows; after any other
      * key, the range from the start of the one to the end of the other, so
      * it hides both readings.
      *
@@ -963,11 +964,17 @@ class Redactor
     {
         $dumped = $separator === '=>' ? self::varDumpValue($text, $at, $length) : null;
 
-        if ($form === 'dump' && $separator === '=>') {
-            return $dumped ?? self::unknownDumpValue($text, $at, $length);
+        if ($form === 'dump' && $separator === '=>' && $dumped !== null) {
+            return $dumped;
         }
 
         $range = self::writtenValue($text, $at, $length, $separator, $form);
+
+        if ($form === 'dump' && $separator === '=>') {
+            // No var_dump() value: the wider of the fail-closed reading and the line-scoped one, which also
+            // reads a print_r block, a list or a var_export array on the next line.
+            $dumped = self::unknownDumpValue($text, $at, $length);
+        }
 
         if ($dumped === null) {
             return $range;

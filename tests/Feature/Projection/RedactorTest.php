@@ -616,7 +616,8 @@ final class RedactorTest extends TestCase
      * quote or line break rather than at its declared length; a block that ends at the first `}` rather
      * than at the `}` line of its own indentation; a string that does not fit its length that is not hidden
      * to the end of the text; and the escaped form (`[\"password\"]=>\n`) left out. Also: text on the line of
-     * `["key"]=>` read as a word, or an unknown value on the next line left visible; `":protected]` read as a
+     * `["key"]=>` read as a word, or an unknown value on the next line left visible, or only its first line
+     * hidden when it opens a print_r block, a list or a var_export array; `":protected]` read as a
      * var_dump() key before `:`; a typed value after print_r's `[key] =>` that hides only the type rather
      * than the rest of the line; a block that ends at a `}` line inside one of its keys, or that is not
      * hidden to the end of the text when its lines are not var_dump() lines; and a lazy object, or a class
@@ -686,6 +687,18 @@ final class RedactorTest extends TestCase
             ],
             'unknown value on the next line' => [
                 "array(2) {\n  [\"token\"]=>\n  weird value canary\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'print_r block on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  Array\n  (\n      [0] => canary\n  )\n\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'list on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  [\n    \"canary\"\n  ]\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'var_export array on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  array (\n    0 => 'canary',\n  )\n  [\"n\"]=>\n  int(1)\n}",
                 "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
             ],
             'unknown block on the next line' => [
