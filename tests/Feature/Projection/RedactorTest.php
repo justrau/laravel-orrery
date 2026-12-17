@@ -580,6 +580,38 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * A PHP list escaped once (inside a JSON string): an escaped apostrophe in one of its strings is `\\'`,
+     * which a raw reading takes for an escaped backslash and the end of the string. A list ends where the
+     * later of the two readings (raw and escaped once) ends.
+     *
+     * Rejects: a list that ends at a bracket inside such a string (only the raw reading), so the rest of the
+     * list stays in clear text; and a list read only as escaped once, which ends a raw PHP list at a bracket
+     * inside a string with an escaped apostrophe (`'it\'s] x'`).
+     * Still passes: a rule that hides more of a raw PHP list with a string that ends in a backslash
+     * (`['a\\', 'b']`): the two readings cannot be told apart, so the text to the end is hidden.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function escapedLists(): array
+    {
+        return [
+            'minimal' => ["token=['\\\\']canary']", 'token=[redacted]'],
+            'inside a JSON string' => [
+                "{\"line\":\"'token' => ['it\\\\'s] canary', 'b'], 'n' => 1\"}",
+                "{\"line\":\"'token' => [redacted], 'n' => 1\"}",
+            ],
+            'in braces' => ["{'token' => ['it\\\\'s] canary'], 'n' => 1}", "{'token' => [redacted], 'n' => 1}"],
+            'raw list with an escaped apostrophe' => ["'token' => ['it\\'s] x', 'canary'], 'n' => 1", "'token' => [redacted], 'n' => 1"],
+        ];
+    }
+
+    #[DataProvider('escapedLists')]
+    public function test_an_escaped_list_with_an_apostrophe_in_a_string_is_redacted_to_its_end(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
      * Rejects: a pair pattern that reads a PCRE error as "no match", so the value stays in clear text.
      * Still passes: a pattern that fails at another limit.
      */

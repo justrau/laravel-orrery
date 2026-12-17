@@ -1143,22 +1143,42 @@ class Redactor
      * one expected, and any other closer is ignored, so a mismatched closer
      * never ends the value early. Single- and double-quoted strings and
      * their escapes are skipped (JSON, a Python or PHP repr, var_export).
-     * The end of the text when the stack never empties. One pass: linear.
+     * The end of the text when the stack never empties.
+     *
+     * The value is read twice, raw and as escaped once (a list inside a JSON
+     * string, where the escaped apostrophe of `'it\'s'` is `\\'`), and the
+     * later end counts: the two readings of `\\'` cannot be told apart, and
+     * the earlier end would show the rest of the value. Two passes: linear.
      */
     private static function bracketEnd(string $text, int $at, int $length): int
     {
+        return max(self::bracketEndAt($text, $at, $length, 0), self::bracketEndAt($text, $at, $length, 1));
+    }
+
+    /**
+     * bracketEnd() for one reading: $level 0 raw, 1 escaped once. Inside a
+     * string, its quote closes it unless the run of backslashes before it,
+     * halved $level times, is odd: raw `\'`, escaped once `\\'` (the JSON
+     * form of `\'`). Outside a string, a backslash is text.
+     */
+    private static function bracketEndAt(string $text, int $at, int $length, int $level): int
+    {
         $closers = ['[' => ']', '{' => '}', '(' => ')'];
         $expected = [];
+        $quote = null;
+        $run = 0;
 
         for ($index = $at; $index < $length; $index++) {
             $character = $text[$index];
+            $before = $run;
+            $run = $character === '\\' ? $run + 1 : 0;
 
-            if ($character === '"' || $character === "'") {
-                for ($index++; $index < $length && $text[$index] !== $character; $index++) {
-                    if ($text[$index] === '\\') {
-                        $index++;
-                    }
+            if ($quote !== null) {
+                if ($character === $quote && ($before >> $level) % 2 === 0) {
+                    $quote = null;
                 }
+            } elseif ($character === '"' || $character === "'") {
+                $quote = $character;
             } elseif (isset($closers[$character])) {
                 $expected[] = $closers[$character];
             } elseif ($expected !== [] && $character === $expected[count($expected) - 1]) {
