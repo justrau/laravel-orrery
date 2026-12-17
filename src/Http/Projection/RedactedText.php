@@ -7,43 +7,78 @@ namespace Justrau\Orrery\Http\Projection;
  * current text, as each step prints it, and the bytes of the source text
  * that its REDACTED markers stand for.
  *
- * The current text is a list of segments: a copy of source bytes, or a
- * marker that stands for a source range. A step replaces spans of the
- * current text with REDACTED (replace()); a span that starts or ends inside
- * a marker covers that marker's whole source range. Each replace() reads the
- * segments once: linear in the segments and the spans. Steps only ever hide
- * more, so the hidden source ranges are those of every marker made.
+ * A range is one int, its start and end packed (range()), so a long list of
+ * ranges stays small: 16 bytes each. The map from the current text to the
+ * source holds only the markers, each a current range and the source range
+ * it stands for, packed in a string (16 bytes each, as a list of ints would
+ * take 32 and more while it grows). Between two markers, the text is a copy of the source,
+ * shifted by the source end minus the current end of the marker before it
+ * (no shift before the first). A step replaces spans of the current text
+ * with REDACTED (replace()); a span that starts or ends inside a marker
+ * covers that marker's whole source range. Each replace() reads the markers
+ * once: linear in the markers and the spans. Steps only ever hide more, so
+ * the hidden source ranges are those of every marker made.
  */
 final class RedactedText
 {
     private string $text;
 
-    /** @var list<array{int, int, int, int, bool}> current start, current end, source start, source end, marker */
-    private array $segments;
+    /** Per marker 16 bytes: its current range and its source range (range()), each a machine int (pack('q')). */
+    private string $markers = '';
 
-    /** @var list<array{int, int}> */
+    /** @var list<int> the source ranges of the markers made (range()) */
     private array $hidden = [];
+
+    /** The number of markers in $markers. */
+    private int $count = 0;
+
+    /** The current and source range of the marker at $index (marker()). */
+    private int $current = 0;
+
+    private int $source = 0;
+
+    /** The first marker that ends after the last offset that seek() passed. */
+    private int $index = 0;
+
+    /** The source offset minus the current offset of the text after the last marker that seek() passed. */
+    private int $shift = 0;
 
     public function __construct(string $source)
     {
         $this->text = $source;
-        $this->segments = $source === '' ? [] : [[0, strlen($source), 0, strlen($source), false]];
+    }
+
+    /** A range from $from to $to (exclusive) as one int. */
+    public static function range(int $from, int $to): int
+    {
+        return ($from << 32) | $to;
+    }
+
+    /**
+     * The start and end of a range (range()).
+     *
+     * @return array{int, int}
+     */
+    public static function bounds(int $range): array
+    {
+        return [$range >> 32, $range & 0xFFFFFFFF];
     }
 
     /**
      * Print $source with each range hidden: the ranges sorted and merged
      * (merged()), each one REDACTED.
      *
-     * @param  list<array{int, int}>  $ranges
+     * @param  list<int>  $ranges
      */
     public static function render(string $source, array $ranges): string
     {
         $redacted = '';
         $cursor = 0;
 
-        foreach (self::merged($ranges) as [$from, $to]) {
+        foreach (self::merged($ranges) as $range) {
+            $from = $range >> 32;
             $redacted .= substr($source, $cursor, $from - $cursor).Redactor::REDACTED;
-            $cursor = $to;
+            $cursor = $range & 0xFFFFFFFF;
         }
 
         return $redacted === '' ? $source : $redacted.substr($source, $cursor);
@@ -53,25 +88,82 @@ final class RedactedText
      * The ranges sorted by start, and the ones that touch or overlap merged
      * into one; empty ones are dropped.
      *
-     * @param  list<array{int, int}>  $ranges
-     * @return list<array{int, int}>
+     * @param  list<int>  $ranges
+     * @return list<int>
      */
     public static function merged(array $ranges): array
     {
-        usort($ranges, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+        sort($ranges);
         $merged = [];
+        $open = [-1, -1];
 
-        foreach ($ranges as [$from, $to]) {
-            $last = count($merged) - 1;
+        foreach ($ranges as $range) {
+            self::add($range, $open, $merged);
+        }
 
-            if ($last >= 0 && $from <= $merged[$last][1]) {
-                $merged[$last][1] = max($merged[$last][1], $to);
-            } elseif ($to > $from) {
-                $merged[] = [$from, $to];
-            }
+        if ($open[0] >= 0) {
+            $merged[] = self::range($open[0], $open[1]);
         }
 
         return $merged;
+    }
+
+    /**
+     * The union of two lists of ranges that are sorted and merged (merged()),
+     * sorted and merged, in one pass.
+     *
+     * @param  list<int>  $a
+     * @param  list<int>  $b
+     * @return list<int>
+     */
+    public static function union(array $a, array $b): array
+    {
+        $merged = [];
+        $open = [-1, -1];
+        $i = 0;
+        $j = 0;
+        $countA = count($a);
+        $countB = count($b);
+
+        while ($i < $countA || $j < $countB) {
+            self::add($j >= $countB || ($i < $countA && $a[$i] <= $b[$j]) ? $a[$i++] : $b[$j++], $open, $merged);
+        }
+
+        if ($open[0] >= 0) {
+            $merged[] = self::range($open[0], $open[1]);
+        }
+
+        return $merged;
+    }
+
+    /**
+     * Add a range, in order of start, to the open range ([-1, -1] for none):
+     * one that touches or overlaps it makes it longer, an empty one that does
+     * not is dropped, and any other closes it into $merged and opens.
+     *
+     * @param  array{int, int}  $open
+     * @param  list<int>  $merged
+     */
+    private static function add(int $range, array &$open, array &$merged): void
+    {
+        $from = $range >> 32;
+        $to = $range & 0xFFFFFFFF;
+
+        if ($open[0] >= 0 && $from <= $open[1]) {
+            $open[1] = max($open[1], $to);
+
+            return;
+        }
+
+        if ($to <= $from) {
+            return;
+        }
+
+        if ($open[0] >= 0) {
+            $merged[] = self::range($open[0], $open[1]);
+        }
+
+        $open = [$from, $to];
     }
 
     public function text(): string
@@ -82,7 +174,7 @@ final class RedactedText
     /**
      * The source ranges that the markers stand for.
      *
-     * @return list<array{int, int}>
+     * @return list<int>
      */
     public function hidden(): array
     {
@@ -90,116 +182,129 @@ final class RedactedText
     }
 
     /**
-     * Replace spans of the current text with REDACTED, as preg_replace()
-     * prints them. Each span is [start, end] or [start, end, prefix]: a
-     * prefix of the span's own length or less replaces its first bytes and
-     * stays a copy of them (the `%3D` of an encoded pair), and REDACTED
-     * replaces the rest. The spans are sorted and do not overlap.
+     * The ranges as a string of machine ints (pack('q')), 8 bytes each: the
+     * form replace() takes.
      *
-     * @param  list<array{0: int, 1: int, 2?: string}>  $spans
+     * @param  list<int>  $ranges
      */
-    public function replace(array $spans): void
+    public static function packed(array $ranges): string
     {
-        if ($spans === []) {
+        return $ranges === [] ? '' : pack('q*', ...$ranges);
+    }
+
+    /**
+     * Replace spans of the current text with REDACTED, as preg_replace()
+     * prints them. With $prefix, it replaces the first bytes of each span
+     * and stays a copy of them (the `%3D` of an encoded pair), and REDACTED
+     * replaces the rest. The spans (range(), packed: packed()) are sorted
+     * and do not overlap.
+     */
+    public function replace(string $spans, string $prefix = ''): void
+    {
+        if ($spans === '') {
             return;
         }
 
         $text = '';
-        $segments = [];
+        $markers = '';
+        $count = 0;
         $cursor = 0;
-        $index = 0;
+        $this->index = 0;
+        $this->shift = 0;
 
-        foreach ($spans as $span) {
-            [$from, $to] = $span;
-            $prefix = $span[2] ?? '';
-            $this->copy($cursor, $from, $index, $text, $segments);
+        for ($offset = 0; $offset < strlen($spans); $offset += 8) {
+            /** @var array{1: int} $read */
+            $read = unpack('q', $spans, $offset);
+            $span = $read[1];
+            $from = $span >> 32;
+            $to = $span & 0xFFFFFFFF;
+            $this->copy($cursor, $from, $text, $markers, $count);
             $start = $from + strlen($prefix);
 
             if ($prefix !== '') {
-                $this->copy($from, $start, $index, $text, $segments, $prefix);
+                $this->copy($from, $start, $text, $markers, $count, $prefix);
             }
 
-            $source = [$this->sourceStart($start, $index), $to > $start ? $this->sourceEnd($to, $index) : $this->sourceStart($start, $index)];
-            $segments[] = [strlen($text), strlen($text) + strlen(Redactor::REDACTED), $source[0], $source[1], true];
+            $sourceStart = $this->sourceStart($start);
+            $sourceEnd = $to > $start ? $this->sourceEnd($to) : $sourceStart;
+            $markers .= pack('qq', self::range(strlen($text), strlen($text) + strlen(Redactor::REDACTED)), self::range($sourceStart, $sourceEnd));
+            $count++;
             $text .= Redactor::REDACTED;
 
-            if ($source[1] > $source[0]) {
-                $this->hidden[] = $source;
+            if ($sourceEnd > $sourceStart) {
+                $this->hidden[] = self::range($sourceStart, $sourceEnd);
             }
 
             $cursor = $to;
         }
 
-        $this->copy($cursor, strlen($this->text), $index, $text, $segments);
+        $this->copy($cursor, strlen($this->text), $text, $markers, $count);
         $this->text = $text;
-        $this->segments = $segments;
+        $this->markers = $markers;
+        $this->count = $count;
     }
 
     /**
      * Copy the current text from $from to $to into $text (or $bytes of the
-     * same length in its place) and its segments into $segments, from
-     * segment $index on; $index moves to the segment that holds $to.
-     *
-     * @param  list<array{int, int, int, int, bool}>  $segments
+     * same length in its place), and the markers it holds, cut to it, into
+     * $markers. A cut marker keeps its whole source range.
      */
-    private function copy(int $from, int $to, int &$index, string &$text, array &$segments, ?string $bytes = null): void
+    private function copy(int $from, int $to, string &$text, string &$markers, int &$count, ?string $bytes = null): void
     {
-        $count = count($this->segments);
+        $this->seek($from);
+        $delta = strlen($text) - $from;
 
-        while ($index < $count && $this->segments[$index][1] <= $from) {
-            $index++;
-        }
-
-        for ($at = $index; $at < $count && $this->segments[$at][0] < $to; $at++) {
-            [$start, $end, $sourceStart, $sourceEnd, $marker] = $this->segments[$at];
-            $clipStart = max($from, $start);
-            $clipEnd = min($to, $end);
-            $offset = strlen($text) + $clipStart - $from;
-            $segments[] = $marker
-                ? [$offset, $offset + $clipEnd - $clipStart, $sourceStart, $sourceEnd, true]
-                : [$offset, $offset + $clipEnd - $clipStart, $sourceStart + $clipStart - $start, $sourceStart + $clipEnd - $start, false];
+        for ($at = $this->index; $at < $this->count && $this->marker($at) && ($this->current >> 32) < $to; $at++) {
+            $start = max($from, $this->current >> 32);
+            $end = min($to, $this->current & 0xFFFFFFFF);
+            $markers .= pack('qq', self::range($start + $delta, $end + $delta), $this->source);
+            $count++;
         }
 
         $text .= $bytes ?? substr($this->text, $from, $to - $from);
+    }
 
-        while ($index < $count && $this->segments[$index][1] <= $to) {
-            $index++;
+    /** Read the marker at $at into $current and $source; true, so it can stand in a loop condition. */
+    private function marker(int $at): bool
+    {
+        /** @var array{c: int, s: int} $marker */
+        $marker = unpack('qc/qs', $this->markers, 16 * $at);
+        $this->current = $marker['c'];
+        $this->source = $marker['s'];
+
+        return true;
+    }
+
+    /** Move past the markers that end at or before $at, and keep the shift of the text after the last one. */
+    private function seek(int $at): void
+    {
+        while ($this->index < $this->count && $this->marker($this->index) && ($this->current & 0xFFFFFFFF) <= $at) {
+            $this->shift = ($this->source & 0xFFFFFFFF) - ($this->current & 0xFFFFFFFF);
+            $this->index++;
         }
     }
 
-    /** The source offset of the current offset $at as the start of a span; a marker gives its source start. */
-    private function sourceStart(int $at, int $index): int
+    /** The source offset of the current offset $at as the start of a span; inside a marker, its source start. */
+    private function sourceStart(int $at): int
     {
-        $count = count($this->segments);
+        $this->seek($at);
 
-        while ($index < $count && $this->segments[$index][1] <= $at) {
-            $index++;
+        if ($this->index < $this->count && $this->marker($this->index) && ($this->current >> 32) <= $at) {
+            return $this->source >> 32;
         }
 
-        if ($index === $count) {
-            return $count === 0 ? 0 : $this->segments[$count - 1][3];
-        }
-
-        [$start, , $sourceStart, , $marker] = $this->segments[$index];
-
-        return $marker ? $sourceStart : $sourceStart + max(0, $at - $start);
+        return $at + $this->shift;
     }
 
-    /** The source offset of the current offset $at as the end of a span; a marker gives its source end. */
-    private function sourceEnd(int $at, int $index): int
+    /** The source offset of the current offset $at as the end of a span; inside a marker, its source end. */
+    private function sourceEnd(int $at): int
     {
-        $count = count($this->segments);
+        $this->seek($at);
 
-        while ($index < $count && $this->segments[$index][1] < $at) {
-            $index++;
+        if ($this->index < $this->count && $this->marker($this->index) && ($this->current >> 32) < $at) {
+            return $this->source & 0xFFFFFFFF;
         }
 
-        if ($index === $count) {
-            return $count === 0 ? 0 : $this->segments[$count - 1][3];
-        }
-
-        [$start, , $sourceStart, $sourceEnd, $marker] = $this->segments[$index];
-
-        return $marker ? $sourceEnd : $sourceStart + $at - $start;
+        return $at + $this->shift;
     }
 }
