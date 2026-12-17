@@ -831,6 +831,57 @@ final class RedactorTest extends TestCase
         ];
     }
 
+    /**
+     * A Symfony dump's array (`array:2 [`) or object (`App\\Tok {#7`) after a secret key: its lines are
+     * indented deeper than the key's line, and it closes with `]` or `}` at the key's indentation.
+     *
+     * Rejects: such a value read only as the word or the line of its header, so its lines show; a block
+     * that ends at a closer deeper inside it (a nested block, a line of a multi-line string); and one whose
+     * lines are not so indented that is not hidden to the end of the text.
+     * Still passes: a rule that hides more after a header that is not on a line of its own.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function symfonyBlocks(): array
+    {
+        return [
+            'object' => [
+                "array:2 [\n  \"token\" => Tok {#7\n    +value: \"canary two\"\n  }\n  \"n\" => 1\n]",
+                "array:2 [\n  \"token\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'array' => [
+                "array:2 [\n  \"api_key\" => array:2 [\n    0 => \"canary\"\n    1 => \"two\"\n  ]\n  \"n\" => 1\n]",
+                "array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'closer inside a multi-line string' => [
+                "array:2 [\n  \"api_key\" => array:1 [\n    0 => \"\"\"\n      canary\n      ]\n      \"\"\"\n  ]\n  \"n\" => 1\n]",
+                "array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'nested block' => [
+                "array:2 [\n  \"api_key\" => array:1 [\n    \"a\" => array:1 [\n      0 => \"canary\"\n    ]\n    \"b\" => \"two\"\n  ]\n  \"n\" => 1\n]",
+                "array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'property of an object' => [
+                "App\\Mailer {#12\n  #password: App\\Secret {#8\n    +v: \"canary\"\n  }\n  +n: 1\n}",
+                "App\\Mailer {#12\n  #password: [redacted]\n  +n: 1\n}",
+            ],
+            'a line that does not belong' => [
+                "array:2 [\n  \"api_key\" => array:1 [\n    0 => \"canary\"\n  x two\n  ]\n]",
+                "array:2 [\n  \"api_key\" => [redacted]",
+            ],
+            'escaped' => [
+                'array:2 [\n  \"api_key\" => array:1 [\n    0 => \"canary\"\n  ]\n  \"n\" => 1\n]',
+                'array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]',
+            ],
+        ];
+    }
+
+    #[DataProvider('symfonyBlocks')]
+    public function test_a_block_of_a_symfony_dump_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
     #[DataProvider('symfonyMultiLineStrings')]
     public function test_a_multi_line_string_of_a_symfony_dump_is_redacted(string $text, string $expected): void
     {

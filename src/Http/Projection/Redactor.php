@@ -174,6 +174,13 @@ class Redactor
      */
     private const VAR_DUMP = '/(*NO_START_OPT)\G(?:string\((\d{1,10})\) (\\\\*+)"|(array\(\d{1,10}\) \{|(?:lazy (?:ghost|proxy) )?object\(|class (?=[^\s#]))|(?:int|float|bool|enum|uninitialized)\([^()\r\n]{0,255}+\)|NULL|\*RECURSION\*|resource\(\d{1,10}\) of type \([^()\r\n]{0,64}+\))/';
 
+    /**
+     * The header of a Symfony dump's array (`array:<n> [`, group 1 the `[`) or object (`<class> {#<id>`, a
+     * class name of at most 255 bytes, so the check at each key stays cheap) at the offset, at the end of its
+     * line: trailing spaces and the line break, real or escaped (group 2).
+     */
+    private const SYMFONY_BLOCK = '/(*NO_START_OPT)\G(?:array:\d{1,10} (\[)|[^\s{}\[\]]{1,255}+ \{#\d{1,10})[ \t]*+(\r?\n|\\\\++n)/';
+
     /** A key line of a var_dump() block after its indentation: `[…]=>`, Xdebug's `'…' =>`, `[0] =>` or `protected $name =>`. */
     private const DUMP_KEY_LINE = '/\A(?:\[.*\]|\'.*\'|(?:public|protected|private) \S.*) ?=>\z/s';
 
@@ -989,6 +996,14 @@ class Redactor
      */
     private static function valueRange(string $text, int $at, int $length, string $separator, string $form): array
     {
+        $block = self::symfonyBlock($text, $at, $length);
+
+        if ($block !== null) {
+            $range = self::writtenValue($text, $at, $length, $separator, $form);
+
+            return $range[1] > $range[0] ? [min($range[0], $block[0]), max($range[1], $block[1])] : $block;
+        }
+
         $dumped = $separator === '=>' ? self::varDumpValue($text, $at, $length) : null;
 
         // var_dump() writes the value on the next line; one on the key's line joins the line-scoped reading below.
@@ -1152,6 +1167,54 @@ class Redactor
         }
 
         return [$from, $length];
+    }
+
+    /**
+     * A Symfony dump's array or object whose header (SYMFONY_BLOCK) ends the
+     * line at $at (after spaces): from the header to its closer, the `]` or
+     * `}` line at the indentation of the key's line. Its other lines are
+     * blank or indented deeper (Symfony indents the lines of a multi-line
+     * string too), so a closer inside it never ends it. Any other line at
+     * the key's indentation or less, or a text that ends first, hides the
+     * rest of the text. The key's line start is looked for at most 4,096
+     * bytes back; past that the indentation counts as 0. Each line is read
+     * once: linear. Null when no such header is there.
+     *
+     * @return array{0: int, 1: int}|null
+     */
+    private static function symfonyBlock(string $text, int $at, int $length): ?array
+    {
+        $start = $at + strspn($text, " \t", $at);
+
+        if (preg_match(self::SYMFONY_BLOCK, $text, $header, 0, $start) !== 1) {
+            return null;
+        }
+
+        $closer = $header[1] === '[' ? ']' : '}';
+        $break = $header[2];
+        $from = max(0, $start - 4096);
+        $before = strrpos(substr($text, $from, $start - $from), $break);
+        $lineStart = $before === false ? $from : $from + $before + strlen($break);
+        $indent = strspn($text, " \t", $lineStart, $start - $lineStart);
+        $position = $start + strlen($header[0]);
+
+        while (true) {
+            $lineEnd = strpos($text, $break, $position);
+            $end = $lineEnd === false ? $length : $lineEnd;
+            $spaces = strspn($text, " \t", $position, $end - $position);
+
+            if ($position + $spaces < $end && $spaces <= $indent) {
+                $line = rtrim(substr($text, $position + $spaces, $end - $position - $spaces));
+
+                return [$start, $spaces === $indent && $line === $closer ? $position + $spaces + 1 : $length];
+            }
+
+            if ($lineEnd === false) {
+                return [$start, $length];
+            }
+
+            $position = $lineEnd + strlen($break);
+        }
     }
 
     /**
