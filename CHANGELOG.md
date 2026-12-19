@@ -6,6 +6,8 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-19
+
 ### Fixed
 
 - **More shapes of a secret value in job data and exceptions.** The dashboard showed a secret value in clear text in more shapes of text, and now hides it. No text is hidden less than in 0.5.6, `redact.patterns` included: the 0.5.6 rules still run, and the dashboard hides the bytes that either version hides.
@@ -223,7 +225,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.6...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.7...HEAD
+[0.5.7]: https://github.com/justrau/laravel-orrery/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/justrau/laravel-orrery/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/justrau/laravel-orrery/compare/v0.5.3...v0.5.4
