@@ -58,12 +58,20 @@ use Throwable;
  *   pairs whose key matches the key rules (whenever a key entry exists):
  *   `key=value` (also `--key=value` and a URL query parameter),
  *   `key: value`, `"key": "value"` and its JSON-escaped form, PHP's
- *   `'key' => 'value'` and print_r's `[key] => value` (pairs()), also
- *   with line breaks between a quoted key and its value; then each
- *   configured pattern, a complete PCRE with delimiters and flags, whose
- *   whole match becomes REDACTED. Every built-in pattern runs in linear
- *   time: each run of labels is bounded and anchored, and the unbounded
- *   runs are possessive.
+ *   `'key' => 'value'` and print_r's `[key] => value` (hiddenRanges()),
+ *   also with line breaks between a quoted key and its value; var_dump()
+ *   output (`["key"]=>` and Xdebug's `'key' =>` and `public $key =>`,
+ *   the typed value on the next line); Symfony dumps (`b"…"` and
+ *   multi-line `"""` strings, `array:<n> [` and `<class> {#<id>` blocks);
+ *   then each configured pattern, a complete PCRE with delimiters and
+ *   flags, whose whole match becomes REDACTED. Every built-in pattern runs
+ *   in linear time: each run of labels is bounded and anchored, and the
+ *   unbounded runs are possessive.
+ * - **The 0.5.6 floor.** After the steps that 0.5.6 and this release
+ *   share, text() runs 0.5.6's pairs, encoded pairs and the configured
+ *   patterns (PairScanFloor) and this release's as two pipelines, and
+ *   hides the union of their bytes (hiddenBytes()): no text is hidden less
+ *   than in 0.5.6.
  * - **Failing closed.** A preg_* error or any Throwable on a value replaces
  *   that value with FAILED, and is reported through Watcher::report() with
  *   the step and the exception class only. An invalid configured rule
@@ -111,10 +119,12 @@ class Redactor
 
     /**
      * A key: after a non-key character or a JSON-escaped line break (`\n`,
-     * `\r`, `\t`), an optional (escaped) quote or `[`, up to two dashes
-     * (`--key`), the key (URL-encoded allowed), and the quote or `]`.
+     * `\r`, `\t`), an optional (escaped) quote, `[` or var_dump()'s `["`, up
+     * to two dashes (`--key`), the key (URL-encoded allowed), and the quote,
+     * `]` or var_dump()'s `"]` (also `":protected]` and
+     * `":"<class>":private]`).
      */
-    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*["\']|\])?';
+    private const PAIR_KEY = '(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=\\\\[nrt]))(\[\\\\*+"|\\\\*["\']|\[)?-{0,2}([A-Za-z_%][A-Za-z0-9_.\-%]{0,127})(\\\\*+"(?::protected|:\\\\*+"[^"\r\n]{1,4096}+":private)?\]|\\\\*["\']|\])?';
 
     /** A key and its separator on the same line: `=>`, `=` or `:`. */
     private const PAIR = '/'.self::PAIR_KEY.'[ \t]*(=>|[=:])[ \t]*/';
@@ -135,17 +145,19 @@ class Redactor
 
     /**
      * A pair inside a percent-encoded value (`%3Fpassword%3Dsecret%26…`):
-     * after `%3F`, `%26` or a non-key character, the key, `%3D`, and the
+     * after `%3F`, `%26`, a JSON-escaped line break (`\n`, `\r`, `\t`) or a
+     * character that is neither a key character nor a backslash (as
+     * PAIR_KEY), the key, `%3D`, and the
      * value up to `%26` or a VALUE_END character. Possessive, so linear.
      */
-    private const ENCODED_PAIR = '/(?:(?<![A-Za-z0-9_.\-%])|(?<=%3[Ff]|%26))([A-Za-z_][A-Za-z0-9_.\-]{0,127})%3[Dd]((?:[^\s&,;"\'<>)}\]%]++|%(?!26))*+)/';
+    private const ENCODED_PAIR = '/(?:(?<![A-Za-z0-9_.\-%\\\\])|(?<=%3[Ff]|%26)|(?<=\\\\[nrt]))([A-Za-z_][A-Za-z0-9_.\-]{0,127})%3[Dd]((?:[^\s&,;"\'<>)}\]%]++|%(?!26))*+)/';
 
     /**
      * The start of a print_r block at the offset: `Array`, `<Class> Object`
      * or `<Enum> Enum` (`Enum:string`), trailing spaces, a line break, the
      * indentation of the `(` line (group 1), and `(`.
      */
-    private const PRINT_R_BLOCK = '/\G[ \t]*+(?:Array|[A-Za-z_\\\\][A-Za-z0-9_\\\\]*+ (?:Object|Enum(?::[a-z]++)?))[ \t]*+\r?\n([ \t]*+)\(/';
+    private const PRINT_R_BLOCK = '/(*NO_START_OPT)\G[ \t]*+(?:Array|[A-Za-z_\\\\][A-Za-z0-9_\\\\]*+ (?:Object|Enum(?::[a-z]++)?))[ \t]*+\r?\n([ \t]*+)\(/';
 
     /**
      * The start of serialized PHP in free text (an exception message that
@@ -156,8 +168,31 @@ class Redactor
      */
     private const SERIALIZED = '/(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:[OCs]:\d{1,10}:(\\\\*+)"|a:\d{1,10}:\{)/';
 
-    /** A serialized token with a byte length and a quoted value at the offset: group 1 its type, group 2 the length, group 3 the backslashes before the quote. */
-    private const SERIALIZED_STRING = '/\G([sOCE]):(\d{1,10}):(\\\\*+)"/';
+    /**
+     * A serialized token with a byte length and a quoted value at the offset: group 1 its type, group 2 the length, group 3
+     * the backslashes before the quote. Without PCRE's start optimizations: with them, each call searched the rest of the
+     * text for the `"`, which made a fragment with a token at each byte cost quadratic time.
+     */
+    private const SERIALIZED_STRING = '/(*NO_START_OPT)\G([sOCE]):(\d{1,10}):(\\\\*+)"/';
+
+    /**
+     * The start of a var_dump() value at the offset: a string `string(<n>) "` (group 1 its byte length,
+     * group 2 the backslashes before the quote), an array that opens a block (`array(<n>) {`) or the start
+     * of an object (`object(`, also `lazy ghost` and `lazy proxy`, and Xdebug's `class `; group 3 holds
+     * any of them), or a value on one line (`int(…)`, `float(…)`, `bool(…)`, `enum(…)`, `NULL`, a resource,
+     * a recursion).
+     */
+    private const VAR_DUMP = '/(*NO_START_OPT)\G(?:string\((\d{1,10})\) (\\\\*+)"|(array\(\d{1,10}\) \{|(?:lazy (?:ghost|proxy) )?object\(|class (?=[^\s#]))|(?:int|float|bool|enum|uninitialized)\([^()\r\n]{0,255}+\)|NULL|\*RECURSION\*|resource\(\d{1,10}\) of type \([^()\r\n]{0,64}+\))/';
+
+    /**
+     * The header of a Symfony dump's array (`array:<n> [`, group 1 the `[`) or object (`<class> {#<id>`, a
+     * class name of at most 255 bytes, so the check at each key stays cheap) at the offset, at the end of its
+     * line: trailing spaces and the line break, real or escaped (group 2).
+     */
+    private const SYMFONY_BLOCK = '/(*NO_START_OPT)\G(?:array:\d{1,10} (\[)|[^\s{}\[\]]{1,255}+ \{#\d{1,10})[ \t]*+(\r?\n|\\\\++n)/';
+
+    /** A key line of a var_dump() block after its indentation: `[…]=>`, Xdebug's `'…' =>`, `[0] =>` or `protected $name =>`. */
+    private const DUMP_KEY_LINE = '/\A(?:\[.*\]|\'.*\'|(?:public|protected|private) \S.*) ?=>\z/s';
 
     /** The rest of a YAML key's line that opens a block scalar: `|` or `>`, an indicator, and an optional comment. */
     private const YAML_BLOCK = '/\A[|>][0-9+-]{0,2}[ \t]*(?:#.*)?\z/';
@@ -168,7 +203,7 @@ class Redactor
     /** The characters that end an unquoted value after `=` or after a quoted key. */
     private const VALUE_END = " \t\r\n&,;\"'<>)}]";
 
-    /** The characters of VALUE_END that do not end a value at its first byte (valueRange()). */
+    /** The characters of VALUE_END that do not end a value at its first byte (writtenValue()). */
     private const LEADING_END = '&,;<>)}]';
 
     private const MEMO = 4096;
@@ -419,6 +454,24 @@ class Redactor
      */
     private function apply(string $text, array $rules, bool $trace = false): string
     {
+        $text = $this->shared($text, $rules, $trace);
+
+        if ($rules['entries'] === [] && $rules['patterns'] === []) {
+            return $text;
+        }
+
+        return RedactedText::render($text, $this->hiddenBytes($text, $rules));
+    }
+
+    /**
+     * The steps that 0.5.6 and this release share, whose code is the same:
+     * stored frame arguments, serialized PHP, SQL tails, driver values and,
+     * with the defaults, the bearer, URL password and webhook patterns.
+     *
+     * @param  array{defaults: bool, entries: list<list<string>>, patterns: list<string>, errors: list<string>}  $rules
+     */
+    private function shared(string $text, array $rules, bool $trace): string
+    {
         if ($trace) {
             // A trace stored before 0.5.1 can hold frame arguments. Remove them before any transform reads
             // the text: an argument cut at its length limit can open a serialized fragment that never
@@ -436,15 +489,81 @@ class Redactor
             $text = self::replace(self::WEBHOOK, '$1/'.self::REDACTED, $text);
         }
 
+        return $text;
+    }
+
+    /**
+     * The bytes of $text (after shared()) that the rest of the steps hide:
+     * the union of what 0.5.6's steps hide and what this release's steps
+     * hide, each run as its own pipeline (pipeline()), sorted and merged. So
+     * no text is ever hidden less than in 0.5.6, also where a range that only
+     * this release hides would cut off the start of a later encoded pair or
+     * configured pattern. Each range is one int (RedactedText::range()).
+     * Without patterns and without `%3d` in $text, no step after the pairs
+     * can read their text, so the pair ranges of both are the hidden bytes.
+     *
+     * @param  array{defaults: bool, entries: list<list<string>>, patterns: list<string>, errors: list<string>}  $rules
+     * @return list<int>
+     */
+    private function hiddenBytes(string $text, array $rules): array
+    {
+        if ($rules['patterns'] === [] && stripos($text, '%3d') === false) {
+            // No later step can read the text the pairs print (their markers hold no `%3d`): the pair ranges are the
+            // hidden bytes, with no map. apply() never calls this without key entries and without patterns.
+            return RedactedText::union($this->floorRanges($text), $this->hiddenRanges($text));
+        }
+
+        $floor = RedactedText::merged($this->pipeline($text, $rules, true)->hidden());
+
+        return RedactedText::union($floor, RedactedText::merged($this->pipeline($text, $rules, false)->hidden()));
+    }
+
+    /**
+     * The steps after shared(), in their order: the pairs, the encoded pairs
+     * and each configured pattern, each on the text the step before printed.
+     * With $floor, 0.5.6's code (PairScanFloor's scan and encoded pair
+     * pattern), else this release's (pairRanges(), ENCODED_PAIR): its text,
+     * as the steps printed it, and the bytes of $text that its markers stand
+     * for (RedactedText).
+     *
+     * @param  array{defaults: bool, entries: list<list<string>>, patterns: list<string>, errors: list<string>}  $rules
+     */
+    private function pipeline(string $text, array $rules, bool $floor): RedactedText
+    {
+        $redacted = new RedactedText($text);
+
         if ($rules['entries'] !== []) {
-            $text = $this->encodedPairs($this->pairs($text));
+            $redacted->replace(RedactedText::packed($floor ? $this->floorRanges($text) : $this->hiddenRanges($text)));
+            $redacted->replace($this->encodedSpans($redacted->text(), $floor ? PairScanFloor::ENCODED_PAIR : self::ENCODED_PAIR), '%3D');
         }
 
         foreach ($rules['patterns'] as $pattern) {
-            $text = self::replace($pattern, self::REDACTED, $text);
+            $redacted->replace(self::patternSpans($pattern, $redacted->text()));
         }
 
-        return $text;
+        return $redacted;
+    }
+
+    /**
+     * The spans (RedactedText::range(), packed: RedactedText::packed()) of the
+     * matches of $pattern, as preg_replace() replaces them:
+     * preg_replace_callback() finds them the same way, also the empty ones,
+     * and keeps no list of matches.
+     */
+    private static function patternSpans(string $pattern, string $text): string
+    {
+        $spans = '';
+        $replaced = preg_replace_callback($pattern, static function (array $match) use (&$spans): string {
+            $spans .= pack('q', RedactedText::range((int) $match[0][1], (int) $match[0][1] + strlen($match[0][0])));
+
+            return '';
+        }, $text, -1, $count, PREG_OFFSET_CAPTURE);
+
+        if ($replaced === null || preg_last_error() !== PREG_NO_ERROR) {
+            throw new RuntimeException('A redaction pattern failed.');
+        }
+
+        return $spans;
     }
 
     /**
@@ -694,9 +813,10 @@ class Redactor
     }
 
     /**
-     * The values of the pairs whose key matches the key rules: the union of
-     * two scans (pairRanges()). The first reads each pair on its line; the
-     * second also joins a quoted key to a value after a line break. A text after a break can
+     * The values of the pairs whose key matches the key rules, sorted and
+     * merged: the union of two scans (pairRanges()). The first
+     * scan reads each pair on its line; the second also joins a quoted key
+     * to a value after a line break. A text after a break can
      * be a value or the next key (`"password":`, then `"api_key": "x"`), and
      * no rule tells them apart in every format. The union hides both
      * readings. Only the characters of an escaped line break before a value
@@ -716,51 +836,81 @@ class Redactor
      *   breaks, real or escaped (GAP), and is read as if it stood on the
      *   key's line. A key without one (a header line, YAML, `.env`, print_r)
      *   keeps its line: an empty `password:` never takes the next line's key.
+     * - A list is read raw and as escaped once, and ends at the later end
+     *   (bracketEnd()).
+     * - After `=>`, a var_dump() value (varDumpValue()); after var_dump()'s
+     *   `["key"]=>`, or a key whose next line looks typed, one that cannot
+     *   be read fails closed (unknownDumpValue()). A Symfony `"""` string
+     *   (multiLineString()) or block (symfonyBlock()) is read to its closing
+     *   line.
+     *
+     * Ranges that touch or overlap become one. Each scan is linear, and the
+     * sort is O(r log r) in the number of ranges, each one int
+     * (RedactedText::range()).
+     *
+     * @return list<int>
      */
-    private function pairs(string $text): string
+    private function hiddenRanges(string $text): array
     {
-        $onLine = $this->pairRanges($text, false);
-        $joined = $this->pairRanges($text, true);
-        $redacted = '';
-        $cursor = 0;
+        return self::mergedRanges([$this->pairRanges($text, false), $this->pairRanges($text, true)]);
+    }
 
-        while ($onLine->valid() || $joined->valid()) {
-            // Each scan gives its ranges in order; the one that starts first is next.
-            $scan = ! $onLine->valid() || ($joined->valid() && $joined->current()[0] < $onLine->current()[0]) ? $joined : $onLine;
-            [$from, $to] = $scan->current();
-            $scan->next();
+    /**
+     * The ranges that 0.5.6's pair step hid (PairScanFloor's two scans),
+     * sorted and merged as its pairs() merged them.
+     *
+     * @return list<int>
+     */
+    private function floorRanges(string $text): array
+    {
+        $floor = new PairScanFloor($this->keyMatches(...));
 
-            if ($to <= $cursor) {
-                continue;
+        return self::mergedRanges([$floor->ranges($text, false), $floor->ranges($text, true)]);
+    }
+
+    /**
+     * The ranges of the scans, each one int (RedactedText::range()), sorted
+     * and merged.
+     *
+     * @param  list<Generator<int, array{int, int}>>  $scans
+     * @return list<int>
+     */
+    private static function mergedRanges(array $scans): array
+    {
+        $ranges = [];
+
+        foreach ($scans as $scan) {
+            foreach ($scan as [$from, $to]) {
+                $ranges[] = RedactedText::range($from, $to);
             }
-
-            // A range that starts inside the last one only makes it longer.
-            if ($cursor === 0 || $from > $cursor) {
-                $redacted .= substr($text, $cursor, $from - $cursor).self::REDACTED;
-            }
-
-            $cursor = $to;
         }
 
-        return $cursor === 0 ? $text : $redacted.substr($text, $cursor);
+        return RedactedText::merged($ranges);
     }
 
     /**
      * The ranges (start, end) to redact of one scan, in order. It reads one
      * match at a time from an offset, so it keeps no list of matches.
      *
-     * - $joined false: each pair on its line (PAIR). The next match starts
-     *   after the range.
-     * - $joined true: each pair, also over line breaks (JOINED_PAIR). It
-     *   never skips ahead: the next match starts after the separator, so a
-     *   value that is itself a key counts as both, and its own value is
-     *   redacted too. A value that starts inside an earlier one is not read,
-     *   so the ranges do not overlap: linear. When it ends later than the
-     *   earlier one, its end shows, as it does without this scan. Right at
-     *   the end of an earlier one, only a quote after an unquoted value is
-     *   read as the start of a value (`api_key:"x"` as a value). It can also
-     *   close a string around both (`"password=token="`): then the rest of
-     *   the text is hidden, never less.
+     * - $joined false: each pair on its line (PAIR), its value at the
+     *   separator.
+     * - $joined true: each pair, also over line breaks (JOINED_PAIR), its
+     *   value after the line breaks.
+     *
+     * Neither scan skips ahead: the next match starts after the separator,
+     * so a value that is itself a key counts as both, and its own value is
+     * redacted too. Each value has a kind (valueKind()): `line` (it runs to
+     * the end of its line), `word` (it ends at VALUE_END on its line) or
+     * `exact` (a quoted string or a bracket, which can go on over the next
+     * lines). A value is read only when it starts after the hidden values
+     * of its own kind and of the exact kind; a word or a line value inside a
+     * hidden one ends where that one ends, but an exact value inside a hidden
+     * word or line can end later (`token: x, "api_key": [` and the list on
+     * the next lines). So the values of one kind do not overlap: linear.
+     * Right at the end of a hidden value, only a quote after an unquoted
+     * value is read as the start of a value (`api_key:"x"` as a value). It
+     * can also close a string around both (`"password=token="`): then the
+     * rest of the text is hidden, never less.
      *
      * An escaped line break after a quoted key is text for the first scan,
      * so it would redact it as a word; that scan then leaves the break out.
@@ -771,8 +921,11 @@ class Redactor
     {
         $length = strlen($text);
         $offset = 0;
-        $covered = 0;
-        $inQuotes = false;
+        $covered = ['line' => 0, 'word' => 0, 'exact' => 0];
+        // Whether the text has a real line break: then only real ones end a line of an unknown value (unknownDumpValue()).
+        $raw = strcspn($text, "\r\n") < $length;
+        // The end of the last hidden quoted value: the quote there closes that value.
+        $quotedEnd = -1;
 
         if ($joined && self::matches(self::JOINED, $text, $match, 0) === 0) {
             return;
@@ -792,7 +945,11 @@ class Redactor
             }
 
             $opening = $match[1][1] >= 0 ? $match[1][0] : '';
-            $form = $opening === '[' ? 'bracket' : ($opening === '' ? 'plain' : 'quoted');
+
+            // var_dump()'s `["key"]=>` (`"]`, `":protected]`): its value stands on the next line.
+            $form = strlen($match[3][0]) > 1 && str_ends_with($match[3][0], ']')
+                ? 'dump'
+                : ($opening === '[' ? 'bracket' : ($opening === '' ? 'plain' : 'quoted'));
             $separator = $match[4][0];
             $next = $end;
 
@@ -801,31 +958,29 @@ class Redactor
                 $next += strlen($gap[0][0]);
             }
 
-            if ($joined) {
-                // At the end of a hidden word only a quote starts a value; at the end of a hidden string it closes that string.
-                $read = $next > $covered || ($next === $covered && ! $inQuotes && in_array($text[$next] ?? '', ['"', "'"], true));
-                [$from, $to] = $read ? self::valueRange($text, $next, $length, $separator, $form) : [0, 0];
+            $at = $joined ? $next : $end;
+            $kind = self::valueKind($text, $at, $separator, $form);
+            $limit = max($covered[$kind], $covered['exact']);
+            // At the end of a hidden word only a quote starts a value; at the end of a hidden string it closes that string.
+            $read = $at > $limit || ($at === $limit && $at !== $quotedEnd && in_array($text[$at] ?? '', ['"', "'"], true));
 
-                if ($to > $from) {
-                    $covered = $to;
-                    $inQuotes = $from > $next;
-
-                    yield [$from, $to];
-                }
-
-                // Never skip ahead: the value can itself be a key, and its own value stands after it.
+            if (! $read) {
                 continue;
             }
 
-            [$from, $to] = self::valueRange($text, $end, $length, $separator, $form);
+            [$from, $to] = self::valueRange($text, $at, $length, $separator, $form, $raw);
 
             if ($to <= $from) {
                 continue;
             }
 
-            $offset = max($offset, $to);
+            $covered[$kind] = max($covered[$kind], $to);
 
-            if ($next > $end && $from === $end) {
+            if ($kind === 'exact' && $from > $at) {
+                $quotedEnd = $to;
+            }
+
+            if (! $joined && $next > $end && $from === $end) {
                 // Only the escaped break, and the backslashes before a quote after it, are left out: the second scan
                 // redacts the value behind them.
                 $from = $next;
@@ -837,6 +992,31 @@ class Redactor
 
             yield [$from, $to];
         }
+    }
+
+    /**
+     * The kind of the value at $at (pairRanges()): `exact` for a quoted
+     * string, or a list or an object that is not line-scoped, `line` for a
+     * line-scoped value (lineScoped()), else `word`.
+     *
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form
+     * @return 'line'|'word'|'exact'
+     */
+    private static function valueKind(string $text, int $at, string $separator, string $form): string
+    {
+        $at += self::binaryPrefix($text, $at);
+        $run = strspn($text, '\\', $at);
+        $first = $text[$at + $run] ?? '';
+
+        if ($first === '"' || $first === "'") {
+            return 'exact';
+        }
+
+        if (self::lineScoped($separator, $form)) {
+            return 'line';
+        }
+
+        return $run === 0 && ($first === '[' || $first === '{') ? 'exact' : 'word';
     }
 
     /**
@@ -858,37 +1038,126 @@ class Redactor
     }
 
     /**
-     * The values of the pairs inside percent-encoded values (ENCODED_PAIR)
-     * whose key matches the key rules: `redirect=%2Flogin%3Fpassword%3Ds`
-     * keeps `password%3D` and redacts the encoded value.
+     * The values of the pairs inside percent-encoded values ($pattern:
+     * ENCODED_PAIR, or 0.5.6's) whose key matches the key rules:
+     * `redirect=%2Flogin%3Fpassword%3Ds` keeps `password%3D` and redacts the
+     * encoded value. Each span (RedactedText::range()) starts at the `%3D`;
+     * the pipeline's text writes it in capitals there (pipeline()), as 0.5.6
+     * printed it, so a later pattern reads what it read in 0.5.6. The
+     * matches are read one at a time (preg_replace_callback()); the spans
+     * are packed (RedactedText::packed()).
      */
-    private function encodedPairs(string $text): string
+    private function encodedSpans(string $text, string $pattern): string
     {
         if (stripos($text, '%3d') === false) {
-            return $text;
+            return '';
         }
 
-        $redacted = preg_replace_callback(
-            self::ENCODED_PAIR,
-            fn (array $match): string => $match[2] !== '' && $this->keyMatches($match[1]) ? $match[1].'%3D'.self::REDACTED : $match[0],
-            $text,
-        );
+        $spans = '';
+        $replaced = preg_replace_callback($pattern, function (array $match) use (&$spans): string {
+            // The value runs from after `%3D` to its end; an empty one is kept, as 0.5.6 kept it.
+            $separator = (int) $match[1][1] + strlen($match[1][0]);
+            $end = (int) $match[2][1] + strlen($match[2][0]);
 
-        if ($redacted === null || preg_last_error() !== PREG_NO_ERROR) {
+            if ($end > $separator + 3 && $this->keyMatches($match[1][0])) {
+                $spans .= pack('q', RedactedText::range($separator, $end));
+            }
+
+            return '';
+        }, $text, -1, $count, PREG_OFFSET_CAPTURE);
+
+        if ($replaced === null || preg_last_error() !== PREG_NO_ERROR) {
             throw new RuntimeException('The encoded pair pattern failed.');
         }
 
-        return $redacted;
+        return $spans;
     }
 
     /**
-     * @param  'plain'|'quoted'|'bracket'  $form  how the key was written
+     * 1 when the value at $at is a binary string of a Symfony dump (`b"…"`,
+     * `b"""`, also escaped): its `b` stands before the opening quote. Else 0.
+     */
+    private static function binaryPrefix(string $text, int $at): int
+    {
+        return ($text[$at] ?? '') === 'b' && ($text[$at + 1 + strspn($text, '\\', $at + 1)] ?? '') === '"' ? 1 : 0;
+    }
+
+    /**
+     * Whether a value runs to the end of its line: after a header line's
+     * `key:`, print_r's `[key] =>`, and var_dump()'s `["key"]=>` (whose
+     * value stands on the next line; text on the key's line is not
+     * var_dump() output, so the rest of that line is hidden).
+     *
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form
+     */
+    private static function lineScoped(string $separator, string $form): bool
+    {
+        return ($separator === ':' && $form === 'plain') || ($separator === '=>' && ($form === 'bracket' || $form === 'dump'));
+    }
+
+    /**
+     * The value at $at (writtenValue()); after `=>`, also a var_dump()
+     * value (varDumpValue()). After var_dump()'s `["key"]=>`, the var_dump()
+     * value alone when it stands after a line break, or the wider of
+     * unknownDumpValue() and the line-scoped value when none follows; after
+     * any other key, and after `["key"]=>` with the var_dump() value on its
+     * line, the range from the start of the one to the end of the other, so
+     * it hides both readings.
+     *
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form  how the key was written
      * @return array{0: int, 1: int}
      */
-    private static function valueRange(string $text, int $at, int $length, string $separator, string $form): array
+    private static function valueRange(string $text, int $at, int $length, string $separator, string $form, bool $raw): array
     {
+        $block = self::symfonyBlock($text, $at, $length);
+
+        if ($block !== null) {
+            $range = self::writtenValue($text, $at, $length, $separator, $form);
+
+            return $range[1] > $range[0] ? [min($range[0], $block[0]), max($range[1], $block[1])] : $block;
+        }
+
+        $dumped = $separator === '=>' ? self::varDumpValue($text, $at, $length) : null;
+
+        // var_dump() writes the value on the next line; one on the key's line joins the line-scoped reading below.
+        if ($form === 'dump' && $separator === '=>' && $dumped !== null
+            && preg_match('/[\r\n]|\\\\[nr]/', substr($text, $at, $dumped[0] - $at)) === 1) {
+            return $dumped;
+        }
+
+        $range = self::writtenValue($text, $at, $length, $separator, $form);
+
+        if ($dumped === null && $separator === '=>' && ($form === 'dump' || self::typedNextLine($text, $at))) {
+            // No var_dump() value after a var_dump() key, or after another key whose next line holds a typed value
+            // or opens a block (Xdebug's `'key' =>` and `public $name =>`): the wider of the fail-closed reading and the line-scoped one, which also
+            // reads a print_r block, a list or a var_export array on the next line.
+            $dumped = self::unknownDumpValue($text, $at, $length, $raw);
+        }
+
+        if ($dumped === null) {
+            return $range;
+        }
+
+        return $range[1] > $range[0] ? [min($range[0], $dumped[0]), max($range[1], $dumped[1])] : $dumped;
+    }
+
+    /**
+     * @param  'plain'|'quoted'|'bracket'|'dump'  $form  how the key was written
+     * @return array{0: int, 1: int}
+     */
+    private static function writtenValue(string $text, int $at, int $length, string $separator, string $form): array
+    {
+        $at += self::binaryPrefix($text, $at);
         $run = strspn($text, '\\', $at);
         $quote = $text[$at + $run] ?? '';
+
+        if ($quote === '"') {
+            $lines = self::multiLineString($text, $at, $run, $length);
+
+            if ($lines !== null) {
+                return $lines;
+            }
+        }
 
         if ($quote === '"' || $quote === "'") {
             $open = $at + $run + 1;
@@ -919,7 +1188,7 @@ class Redactor
         }
 
         // A header line (`key: value`) and print_r's `[key] => value` run to the end of the line.
-        $lineScoped = ($separator === ':' && $form === 'plain') || ($separator === '=>' && $form === 'bracket');
+        $lineScoped = self::lineScoped($separator, $form);
 
         if ($run === 0 && ($quote === '[' || $quote === '{')) {
             $end = self::bracketEnd($text, $at, $length);
@@ -973,6 +1242,404 @@ class Redactor
     }
 
     /**
+     * A multi-line string of a Symfony dump at $at: `"""` (each quote after
+     * $run backslashes, as the value's first quote), a line break, the
+     * lines of the string, and the same `"""` on a line of its own (after a
+     * line break and spaces). A line break is a real one, or in an escaped
+     * string the escaped one of its level (isLineBreak()): an escaped
+     * backslash and `n` is not one. The range runs from after the
+     * opening `"""` to the closing one, the line break before it included.
+     * Without a closing line, to the end of the text. Null when the value
+     * does not start so. Each `"""` is read once, and each run of spaces
+     * before it: linear.
+     *
+     * @return array{0: int, 1: int}|null
+     */
+    private static function multiLineString(string $text, int $at, int $run, int $length): ?array
+    {
+        $triple = str_repeat(str_repeat('\\', $run).'"', 3);
+        $from = $at + strlen($triple);
+
+        if (substr($text, $at, strlen($triple)) !== $triple) {
+            return null;
+        }
+
+        // A line break: a real one, or in an escaped string the escaped one of its level. A quote escaped L times has
+        // 2^L - 1 backslashes and a line break 2^(L-1): `\n` after `\"`, `\\n` after `\\\"`.
+        $escaped = $run > 0 && (($run + 1) & $run) === 0 ? str_repeat('\\', intdiv($run + 1, 2)).'n' : null;
+
+        if (preg_match('/(*NO_START_OPT)\G\r?\n/', $text, $break, 0, $from) !== 1
+            && ($escaped === null || substr($text, $from, strlen($escaped)) !== $escaped || ! self::isLineBreak($text, $from, $escaped))) {
+            // An escaped `"""` whose line break cannot be read fails closed; a raw `""` is the empty string.
+            return $run > 0 ? [$from, $length] : null;
+        }
+
+        $search = $from + strlen($break[0] ?? (string) $escaped);
+
+        while (($position = strpos($text, $triple, $search)) !== false) {
+            $line = $position;
+
+            while ($line > $search && ($text[$line - 1] === ' ' || $text[$line - 1] === "\t")) {
+                $line--;
+            }
+
+            $before = $text[$line - 1] ?? '';
+
+            if ($before === "\n" || ($escaped !== null && $line - strlen($escaped) >= 0 && substr($text, $line - strlen($escaped), strlen($escaped)) === $escaped
+                && self::isLineBreak($text, $line - strlen($escaped), $escaped))) {
+                return [$from, $position];
+            }
+
+            $search = $position + 1;
+        }
+
+        return [$from, $length];
+    }
+
+    /**
+     * A Symfony dump's array or object whose header (SYMFONY_BLOCK) ends the
+     * line at $at (after spaces): from the header to its closer, the `]` or
+     * `}` line at the indentation of the key's line. Its other lines are
+     * blank or indented deeper (Symfony indents the lines of a multi-line
+     * string too), so a closer inside it never ends it. Any other line at
+     * the key's indentation or less, or a text that ends first, hides the
+     * rest of the text. The key's line start is looked for at most 4,096
+     * bytes back; past that the indentation counts as 0. Each line is read
+     * once: linear. Null when no such header is there.
+     *
+     * @return array{0: int, 1: int}|null
+     */
+    private static function symfonyBlock(string $text, int $at, int $length): ?array
+    {
+        $start = $at + strspn($text, " \t", $at);
+
+        if (preg_match(self::SYMFONY_BLOCK, $text, $header, 0, $start) !== 1) {
+            return null;
+        }
+
+        $closer = $header[1] === '[' ? ']' : '}';
+        $break = $header[2];
+        $position = $start + strlen($header[0]);
+
+        if (! self::isLineBreak($text, $position - strlen($break), $break)) {
+            return [$start, $length];
+        }
+
+        // The indentation of the key's line: after the line break before it. Without one within 4,096 bytes, or
+        // when the last match there is not a line break (`\\n`, an escaped backslash and `n`), it counts as 0.
+        $from = max(0, $start - 4096);
+        $before = strrpos(substr($text, $from, $start - $from), $break);
+        $indent = 0;
+
+        if ($before !== false && self::isLineBreak($text, $from + $before, $break)) {
+            $lineStart = $from + $before + strlen($break);
+            $indent = strspn($text, " \t", $lineStart, $start - $lineStart);
+        } elseif ($before === false && $from === 0) {
+            $indent = strspn($text, " \t", 0, $start);
+        }
+
+        while (true) {
+            $lineEnd = self::nextLineBreak($text, $break, $position);
+            $end = $lineEnd === false ? $length : $lineEnd;
+            $spaces = strspn($text, " \t", $position, $end - $position);
+
+            if ($position + $spaces < $end && $spaces <= $indent) {
+                $line = rtrim(substr($text, $position + $spaces, $end - $position - $spaces));
+
+                return [$start, $spaces === $indent && $line === $closer ? $position + $spaces + 1 : $length];
+            }
+
+            if ($lineEnd === false) {
+                return [$start, $length];
+            }
+
+            $position = $lineEnd + strlen($break);
+        }
+    }
+
+    /**
+     * A var_dump() value after `=>` (dumpToken()), on the key's line or after
+     * line breaks, real or escaped: from its type to its end. Null when no
+     * such value starts there.
+     *
+     * - A string ends after the quote at its declared byte length, raw or
+     *   JSON-escaped once (dumpedStringEnd()), so a quote or a line break
+     *   inside it never ends it. One that does not fit is hidden to the end
+     *   of the text.
+     * - An array or an object is read line by line (dumpBlockEnd()). On the
+     *   key's line it is hidden to the end of the text.
+     * - Any other value ends with its token (`int(4821)`).
+     *
+     * @return array{0: int, 1: int}|null
+     */
+    private static function varDumpValue(string $text, int $at, int $length): ?array
+    {
+        self::matches('/'.self::GAP.'/A', $text, $gap, $at);
+        $start = $at + strlen($gap[0][0]);
+        $token = self::dumpToken($text, $start);
+
+        if ($token === null) {
+            return null;
+        }
+
+        [$kind, $after, $bytes, $level] = $token;
+
+        if ($kind === 'string') {
+            return [$start, self::dumpedStringEnd($text, $after, $bytes, $level, $length) ?? $length];
+        }
+
+        if ($kind === 'scalar') {
+            return [$start, $after];
+        }
+
+        // The line break before the type, and the indentation of its line; read backwards, because the scan
+        // over line breaks reads the value after them.
+        $line = $start;
+
+        while ($line > 0 && ($text[$line - 1] === ' ' || $text[$line - 1] === "\t")) {
+            $line--;
+        }
+
+        $indent = substr($text, $line, $start - $line);
+
+        if ($line > 0 && $text[$line - 1] === "\n") {
+            $break = $line > 1 && $text[$line - 2] === "\r" ? "\r\n" : "\n";
+        } elseif ($line > 1 && $text[$line - 1] === 'n' && $text[$line - 2] === '\\') {
+            $run = 1;
+
+            while ($line - 2 - $run >= 0 && $text[$line - 2 - $run] === '\\') {
+                $run++;
+            }
+
+            $break = str_repeat('\\', $run).'n';
+        } else {
+            return [$start, $length];
+        }
+
+        return [$start, self::dumpBlockEnd($text, $after, $break, $indent, $length)];
+    }
+
+    /**
+     * The var_dump() value that starts at $at (VAR_DUMP): its kind, the
+     * offset after its token, and for a string its byte length and the
+     * backslashes before its quote. An object's class is read up to the
+     * first `)#<id> (<n>) {` on its line, within 4,096 bytes, so a class
+     * name may hold parentheses. Null when no value starts there.
+     *
+     * @return array{0: 'string'|'block'|'scalar', 1: int, 2: int, 3: string}|null
+     */
+    private static function dumpToken(string $text, int $at): ?array
+    {
+        if (preg_match(self::VAR_DUMP, $text, $token, 0, $at) !== 1) {
+            return null;
+        }
+
+        $after = $at + strlen($token[0]);
+
+        if (($token[1] ?? '') !== '') {
+            return ['string', $after, (int) $token[1], $token[2]];
+        }
+
+        if (($token[3] ?? '') === '') {
+            return ['scalar', $after, 0, ''];
+        }
+
+        if (str_ends_with($token[0], '{')) {
+            return ['block', $after, 0, ''];
+        }
+
+        // object(<class>)#<id> (<n>) {, or Xdebug's class <class>#<id> (<n>) {.
+        $close = str_starts_with($token[3], 'class ') ? '' : '\)';
+
+        if (preg_match('/\A[^\r\n]{1,4096}?'.$close.'#\d{1,10} \(\d{1,10}\) \{/', substr($text, $after, 4200), $tail) !== 1) {
+            return null;
+        }
+
+        return ['block', $after + strlen($tail[0]), 0, ''];
+    }
+
+    /**
+     * The end (exclusive) of the var_dump() block whose `{` ends at $at, on a
+     * line indented by $indent; its lines end with $break (a real or an
+     * escaped line break). It is read line by line: a `}` line with the
+     * indentation of an open block closes it; any other line must be a key
+     * (DUMP_KEY_LINE) two spaces deeper, followed by a value on the next line
+     * at that depth: a string skipped by its length, a block that opens, or
+     * a value on one line. Any other line, a string that does not fit, or a
+     * text that ends first hides the rest of the text: so a key or a string
+     * that holds a `}` line never ends the block early. Each line is read
+     * once: linear.
+     */
+    private static function dumpBlockEnd(string $text, int $at, string $break, string $indent, int $length): int
+    {
+        $open = [$indent];
+        $step = strlen($break);
+        $position = $at;
+
+        while ($open !== []) {
+            if (substr($text, $position, $step) !== $break) {
+                return $length;
+            }
+
+            $position += $step;
+            $outer = $open[count($open) - 1];
+
+            if (substr($text, $position, strlen($outer) + 1) === $outer.'}') {
+                $position += strlen($outer) + 1;
+                array_pop($open);
+
+                continue;
+            }
+
+            $inner = $outer.'  ';
+            $lineEnd = strpos($text, $break, $position);
+
+            if (substr($text, $position, strlen($inner)) !== $inner || $lineEnd === false
+                || preg_match(self::DUMP_KEY_LINE, substr($text, $position + strlen($inner), $lineEnd - $position - strlen($inner))) !== 1) {
+                return $length;
+            }
+
+            $position = $lineEnd + $step;
+            $token = substr($text, $position, strlen($inner)) === $inner ? self::dumpToken($text, $position + strlen($inner)) : null;
+
+            if ($token === null) {
+                return $length;
+            }
+
+            [$kind, $after, $bytes, $level] = $token;
+            $position = $after;
+
+            if ($kind === 'string') {
+                $position = self::dumpedStringEnd($text, $after, $bytes, $level, $length) ?? $length;
+
+                if ($position === $length) {
+                    return $length;
+                }
+            } elseif ($kind === 'block') {
+                $open[] = $inner;
+            }
+        }
+
+        return $position;
+    }
+
+    /**
+     * Whether the rest of the line at $at is blank and the next line, after
+     * line breaks (real or escaped) and its indentation, starts like a typed
+     * value (`weird(`, `lazy thing(`, `class `) or ends with `{` within
+     * 4,096 bytes: the shape of a var_dump() value that dumpToken() cannot
+     * read. One bounded scan of that line.
+     */
+    private static function typedNextLine(string $text, int $at): bool
+    {
+        self::matches('/'.self::GAP.'/A', $text, $gap, $at);
+
+        if (preg_match('/[\r\n]|\\\\[nr]/', $gap[0][0]) !== 1) {
+            return false;
+        }
+
+        // A line that ends with `{` is read lazily, up to 4,096 bytes, so the `{` is never taken by the line before it.
+        return preg_match('/(*NO_START_OPT)\G(?:[a-z][a-z ]{0,31}\(|class \S|[^\r\n]{0,4096}?\{[ \t]*+(?:\r?\n|\\\\++n|\z))/', $text, $line, 0, $at + strlen($gap[0][0])) === 1;
+    }
+
+    /**
+     * After var_dump()'s `["key"]=>` when no var_dump() value follows: the
+     * value cannot be read, so it fails closed. The rest of the key's line
+     * when it holds text, and the next non-blank line; the rest of the text
+     * when that line opens a block (it ends with `{`) or there is none. In a
+     * text with a real line break ($raw) only a real one ends a line, so a
+     * literal `\n` never does; in a text without one, a line break escaped
+     * once (an odd run of backslashes and `n`); a text escaped twice or more
+     * has none, so it is hidden to its end. A text with real line breaks
+     * that also holds escaped lines is read by its real line breaks, which
+     * hides more.
+     *
+     * @return array{0: int, 1: int}
+     */
+    private static function unknownDumpValue(string $text, int $at, int $length, bool $raw): array
+    {
+        $break = $raw ? '/\r?\n/' : '/(?<!\\\\)(?:\\\\\\\\)*+\\\\n/';
+
+        if (self::matches($break, $text, $match, $at) === 0) {
+            return [$at, $length];
+        }
+
+        $keyLineEnd = $raw ? $match[0][1] : $match[0][1] + strlen($match[0][0]) - 2;
+        self::matches($raw ? '/[ \t\r\n]*+/A' : '/(?:[ \t]++|\\\\n)*+/A', $text, $gap, $keyLineEnd);
+        $next = $keyLineEnd + strlen($gap[0][0]);
+        $from = trim(substr($text, $at, $keyLineEnd - $at)) === '' ? $next : $at;
+
+        if ($next >= $length) {
+            return [$from, $length];
+        }
+
+        if ($raw) {
+            $lineEnd = $next + strcspn($text, "\r\n", $next);
+        } else {
+            $lineEnd = self::matches($break, $text, $match, $next) === 1 ? $match[0][1] + strlen($match[0][0]) - 2 : $length;
+        }
+
+        return [$from, str_ends_with(rtrim(substr($text, $next, $lineEnd - $next)), '{') ? $length : $lineEnd];
+    }
+
+    /**
+     * Whether $break (a real line break, or an escaped one: backslashes and
+     * `n`) at $position is a line break. A real one always is. Escaping
+     * doubles each backslash, so a line break escaped L times has k = 2^(L-1)
+     * backslashes, and the whole run R of backslashes before its `n` is one
+     * when R % 2k is k: once escaped `\n` and `\\\n` (a backslash, then a
+     * line break), never `\\n` (an escaped backslash, then `n`).
+     */
+    private static function isLineBreak(string $text, int $position, string $break): bool
+    {
+        if ($break[0] !== '\\') {
+            return true;
+        }
+
+        $level = strlen($break) - 1;
+        $run = $level;
+
+        while ($position - 1 - ($run - $level) >= 0 && $text[$position - 1 - ($run - $level)] === '\\') {
+            $run++;
+        }
+
+        return $run % (2 * $level) === $level;
+    }
+
+    /**
+     * The offset of the next $break at or after $from that is a line break
+     * (isLineBreak()), or false. Each match is read once: linear.
+     */
+    private static function nextLineBreak(string $text, string $break, int $from): int|false
+    {
+        while (($position = strpos($text, $break, $from)) !== false) {
+            if (self::isLineBreak($text, $position, $break)) {
+                return $position;
+            }
+
+            $from = $position + 1;
+        }
+
+        return false;
+    }
+
+    /**
+     * The offset after the closing quote of a var_dump() string whose content
+     * starts at $from: $bytes bytes, raw or JSON-escaped once (skipString()),
+     * then $level and the quote. Null when it does not end so.
+     */
+    private static function dumpedStringEnd(string $text, int $from, int $bytes, string $level, int $length): ?int
+    {
+        $after = self::skipString($text, $from, $bytes, strlen($level), $length);
+
+        if ($after === null || $after === self::BARE_QUOTE || substr($text, $after, strlen($level) + 1) !== $level.'"') {
+            return null;
+        }
+
+        return $after + strlen($level) + 1;
+    }
+
+    /**
      * A line-scoped value (`key: value`, print_r's `[key] => value`): to the
      * end of its line. When the rest of the line is empty or only print_r's
      * `Array`, and the next non-blank text is `array (`, `(`, `[` or `{`,
@@ -995,7 +1662,7 @@ class Redactor
 
         if ($word === $lineEnd || $printR) {
             $next = $lineEnd + strspn($text, " \t\r\n", $lineEnd);
-            // A print_r block on the next line; one on the key's line is found by valueRange().
+            // A print_r block on the next line; one on the key's line is found by writtenValue().
             $block = $printR ? null : self::printRBlockEnd($text, $next, $length);
 
             if ($block !== null) {
@@ -1104,22 +1771,42 @@ class Redactor
      * one expected, and any other closer is ignored, so a mismatched closer
      * never ends the value early. Single- and double-quoted strings and
      * their escapes are skipped (JSON, a Python or PHP repr, var_export).
-     * The end of the text when the stack never empties. One pass: linear.
+     * The end of the text when the stack never empties.
+     *
+     * The value is read twice, raw and as escaped once (a list inside a JSON
+     * string, where the escaped apostrophe of `'it\'s'` is `\\'`), and the
+     * later end counts: the two readings of `\\'` cannot be told apart, and
+     * the earlier end would show the rest of the value. Two passes: linear.
      */
     private static function bracketEnd(string $text, int $at, int $length): int
     {
+        return max(self::bracketEndAt($text, $at, $length, 0), self::bracketEndAt($text, $at, $length, 1));
+    }
+
+    /**
+     * bracketEnd() for one reading: $level 0 raw, 1 escaped once. Inside a
+     * string, its quote closes it unless the run of backslashes before it,
+     * halved $level times, is odd: raw `\'`, escaped once `\\'` (the JSON
+     * form of `\'`). Outside a string, a backslash is text.
+     */
+    private static function bracketEndAt(string $text, int $at, int $length, int $level): int
+    {
         $closers = ['[' => ']', '{' => '}', '(' => ')'];
         $expected = [];
+        $quote = null;
+        $run = 0;
 
         for ($index = $at; $index < $length; $index++) {
             $character = $text[$index];
+            $before = $run;
+            $run = $character === '\\' ? $run + 1 : 0;
 
-            if ($character === '"' || $character === "'") {
-                for ($index++; $index < $length && $text[$index] !== $character; $index++) {
-                    if ($text[$index] === '\\') {
-                        $index++;
-                    }
+            if ($quote !== null) {
+                if ($character === $quote && ($before >> $level) % 2 === 0) {
+                    $quote = null;
                 }
+            } elseif ($character === '"' || $character === "'") {
+                $quote = $character;
             } elseif (isset($closers[$character])) {
                 $expected[] = $closers[$character];
             } elseif ($expected !== [] && $character === $expected[count($expected) - 1]) {

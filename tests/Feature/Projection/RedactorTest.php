@@ -4,12 +4,17 @@ declare(strict_types=1);
 
 namespace Justrau\Orrery\Tests\Feature\Projection;
 
+use Justrau\Orrery\Http\Projection\PairScanFloor;
 use Justrau\Orrery\Http\Projection\ParsedEntry;
 use Justrau\Orrery\Http\Projection\ParsedNode;
+use Justrau\Orrery\Http\Projection\RedactedText;
 use Justrau\Orrery\Http\Projection\RedactionConfigInvalid;
 use Justrau\Orrery\Http\Projection\Redactor;
 use Justrau\Orrery\Tests\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
+use ReflectionMethod;
 use stdClass;
 
 /**
@@ -20,6 +25,20 @@ use stdClass;
  */
 final class RedactorTest extends TestCase
 {
+    /** The tokens of the floor's fuzz: pieces of the text shapes that the pair scans read, and secrets after them. */
+    private const FUZZ_TOKENS = [
+        '"api_key": [', '"api_key": {', 'password: ', 'password=', 'token: x, ', 'token=', 'Authorization: Basic dXNlcjpw',
+        'p4ss]w0rd', ']s3cret', '}YXNz', '["password"]=>', '["token":protected]=>', "'token' =>", 'public $token =>',
+        '"""', '"password" => """', 'string(6) "canary"', 'int(4)', 'array(1) {', 'class Tok#2 (1) {', 'array:2 [',
+        'Tok {#7', '}', ']', '[', '{', ')', "\n", "\n  ", '\\n', '\\"', '"', "'", ', ', ' more', "Array\n(", '  [0] => x',
+    ];
+
+    /** More tokens for the floor's fuzz of the whole pipeline: encoded pairs and the parts of a private key. */
+    private const FUZZ_TOKENS_AFTER_PAIRS = [
+        'password%3Ds3cret', '%26token%3DYXNz', '?next=%2Fa%3Fapi_key%3Dw0rd', 'secret%3D', '-----BEGIN PRIVATE KEY-----',
+        '-----END PRIVATE KEY-----', "-----BEGIN RSA PRIVATE KEY-----\n", 'MIIEcanary', '["private_key"]=>',
+    ];
+
     /**
      * Rejects: exact-key matching (misses db_password, apiToken), substring
      * matching (redacts classname, tokens_count), or matching without the
@@ -526,6 +545,589 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * A pair inside a hidden value whose own value ends after it: the hidden value runs to the end of its
+     * line (`key: value`), and the pair's list or string goes on over the next lines.
+     *
+     * Rejects: a scan that skips over a hidden value, or that reads no value which starts inside one, so the
+     * rest of the list or string after the line break stays in clear text; with and without a quote before
+     * a line break elsewhere in the text; and a key whose opening quote starts inside a hidden word read as
+     * quoted (`\"token:` after `password==`), so only the first word of its line is hidden (0.5.6's reading,
+     * which the floor keeps).
+     * Still passes: a rule that reads a value inside a hidden word or line only when it starts with a quote
+     * or a bracket (a word or a line value inside a hidden one ends at the same line break).
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function valuesThatEndAfterAHiddenOne(): array
+    {
+        return [
+            'list after a key with a space' => ["{\"user token\": null, \"api_key\": [\n\"canary one\"]}", '{"user token": [redacted]}'],
+            'list, a quote before a line break' => ["{\"user token\": null, \"api_key\": [\n  \"canary\"\n]}", '{"user token": [redacted]}'],
+            'object after a header line' => ["Invalid token: response {\"api_key\": {\n    \"value\": \"canary\"\n}}", 'Invalid token: [redacted]}'],
+            'string over two lines' => ["token: x, 'api_key' => 'canary\none', 'n' => 1", "token: [redacted]', 'n' => 1"],
+            'key whose opening quote starts inside a hidden word' => ['password==\"token: canary one', 'password=[redacted]"token: [redacted]'],
+        ];
+    }
+
+    /**
+     * Texts where the scans of this release alone show a secret that 0.5.6 hid: a list, an object, a
+     * var_dump() value or a Symfony string read inside a hidden value blocks the line or word reading of a
+     * later secret key. The floor (PairScanFloor) hides them again.
+     *
+     * Rejects: a redactor without the floor, without the floor's scan over line breaks (the last two rows
+     * before the Symfony one), or one that drops the floor's ranges when it merges.
+     * Still passes: a redactor that hides more of these texts.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function valuesThat056Hid(): array
+    {
+        return [
+            'line value inside a list' => ["token: x, \"api_key\": [\npassword: p4ss]w0rd", 'w0rd'],
+            'scheme inside an object' => ["token: x, \"api_key\": {\nAuthorization: Basic dXNlcjpw}YXNz", 'YXNz'],
+            'word inside a list' => ["token: x, \"api_key\": [\npassword=]s3cret more", 's3cret'],
+            'list inside a line value' => ['password: "api_key": [a, token: x]s3cret', 's3cret'],
+            'object after a dump key' => ["[\"password\"]=>\"api_key\": {token: x, \n)\n{]s3cret more", 's3cret'],
+            'over a line break, after a dump key' => ["[\"password\"]=>p4ss]w0rdpassword: )]Array\n()'token' =>Authorization: Basic dXNlcjpwarray(1) {password=array(1) {\"\"\"\\n]s3cret", 's3cret'],
+            'quoted key before a line break' => ["'}[\"password\"]=>'token' =>\n  {password=[\"password\"]=>int(4)Array\n(p4ss]w0rdtoken: x, ", 'w0rd'],
+            'after a Symfony string' => ["public \$token =>string(6) \"canary\"\"\"\"password=\"api_key\": {\n  password: }]s3cret[\"password\"]=>'token' =>})\"", 's3cret'],
+        ];
+    }
+
+    #[DataProvider('valuesThat056Hid')]
+    public function test_a_value_that_0_5_6_hid_stays_hidden(string $text, string $secret): void
+    {
+        self::assertStringNotContainsString($secret, $this->redactor()->text($text));
+    }
+
+    /**
+     * Texts where a range that only this release hides cut off the start of a later encoded pair or
+     * configured pattern, so its rest showed, where 0.5.6 hid it.
+     *
+     * Rejects: a floor that covers only the pair step, and not the encoded pairs and the configured patterns
+     * that run after it.
+     * Still passes: a redactor that hides more of these texts.
+     *
+     * @return array<string, array{string, string, list<string>}>
+     */
+    public static function valuesThat056HidAfterThePairs(): array
+    {
+        $pem = '~-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----~';
+
+        return [
+            'configured pattern after a dump key' => ["Invalid key [\"private_key\"]=>\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANcanary\n-----END PRIVATE KEY-----", 'MIIEvQIBADANcanary', [$pem]],
+            'encoded pair after a dump key' => ['["password"]=>\n'."\n".'token%3Dabc\npassword%3Ds3cret', 's3cret', []],
+            'encoded pair after an escaped ampersand' => ['\\u0026password%3Ds3cret', 's3cret', []],
+            'encoded pair after a path' => ['C:\\Users\\a\\password%3Ds3cret', 's3cret', []],
+            'empty match before a marker pattern' => ['x s3cret y', 's3cret', ['/(?=s3cret)/', '/acted\]\w*/']],
+            'encoded pair inside an unknown value' => ['\'password\' =>\n  weird(1) secret%3Dabc\nmore-of-the-secret', 'more-of-the-secret', []],
+        ];
+    }
+
+    /**
+     * Rejects: an encoded pair whose key follows an escaped line break (`\npassword%3D`) not read, because the
+     * `n` before the key reads as part of a word; 0.5.6 showed its value too.
+     * Still passes: a rule that also reads a key after other escapes (`\u`).
+     */
+    public function test_an_encoded_pair_after_an_escaped_line_break_is_redacted(): void
+    {
+        self::assertSame('{"m":"line\\npassword%3D[redacted]"}', $this->redactor()->text('{"m":"line\\npassword%3Ds3cret"}'));
+    }
+
+    /**
+     * @param  list<string>  $patterns
+     */
+    #[DataProvider('valuesThat056HidAfterThePairs')]
+    public function test_a_value_that_0_5_6_hid_after_the_pairs_stays_hidden(string $text, string $secret, array $patterns): void
+    {
+        $this->app['config']->set('orrery.redact.patterns', $patterns);
+
+        self::assertStringNotContainsString($secret, $this->redactor()->text($text));
+    }
+
+    /**
+     * Rejects: an empty match whose marker is printed but left out of the source map, so the later pattern's
+     * span maps without the marker's shift and shows the start of the secret (`x s3cr[redacted]`); a pipeline
+     * that fails (`[redaction failed]`).
+     * Still passes: a pattern step that prints no marker for the empty match and hides the same bytes.
+     */
+    public function test_an_empty_match_before_a_marker_pattern_hides_the_whole_value(): void
+    {
+        $this->app['config']->set('orrery.redact.patterns', ['/(?=s3cret)/', '/acted\]\w*/']);
+
+        self::assertSame('x [redacted] y', $this->redactor()->text('x s3cret y'));
+    }
+
+    /**
+     * The floor, on 30,000 seeded texts of 4 to 18 tokens (FUZZ_TOKENS and FUZZ_TOKENS_AFTER_PAIRS) with a
+     * configured multi-line pattern: every byte that 0.5.6's steps after the shared ones hide (pipeline() with
+     * the floor: PairScanFloor's scan and encoded pair, then the patterns) is in the bytes that text() hides
+     * (hiddenBytes()). The local run of 120,000 texts of the same generator found 274 texts where the steps of
+     * this release alone hid less.
+     *
+     * Rejects: a text() without the floor's pipeline, a floor pipeline without its encoded pairs or patterns,
+     * or a merge that drops or cuts a range.
+     * Still passes: a floor that is not 0.5.6's code (PairScanFloor's header names the copy).
+     */
+    public function test_no_byte_that_0_5_6_hid_is_shown(): void
+    {
+        $this->app['config']->set('orrery.redact.patterns', ['~-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----~']);
+        $redactor = $this->redactor();
+        $rules = (new ReflectionMethod($redactor, 'valid'))->invoke($redactor);
+        $shared = new ReflectionMethod($redactor, 'shared');
+        $pipeline = new ReflectionMethod($redactor, 'pipeline');
+        $hidden = new ReflectionMethod($redactor, 'hiddenBytes');
+        $tokens = [...self::FUZZ_TOKENS, ...self::FUZZ_TOKENS_AFTER_PAIRS];
+        $random = new Randomizer(new Mt19937(2026));
+
+        for ($round = 0; $round < 30_000; $round++) {
+            $text = '';
+
+            for ($count = $random->getInt(4, 18); $count > 0; $count--) {
+                $text .= $tokens[$random->getInt(0, count($tokens) - 1)];
+            }
+
+            /** @var string $prepared */
+            $prepared = $shared->invoke($redactor, $text, $rules, false);
+            $mask = str_repeat('.', strlen($prepared));
+
+            /** @var list<int> $ranges */
+            $ranges = $hidden->invoke($redactor, $prepared, $rules);
+
+            foreach ($ranges as $range) {
+                [$from, $to] = RedactedText::bounds($range);
+                $mask = substr_replace($mask, str_repeat('#', $to - $from), $from, $to - $from);
+            }
+
+            /** @var RedactedText $floor */
+            $floor = $pipeline->invoke($redactor, $prepared, $rules, true);
+
+            foreach ($floor->hidden() as $range) {
+                [$from, $to] = RedactedText::bounds($range);
+                self::assertSame($to - $from, strspn($mask, '#', $from, $to - $from), json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE) ?: '');
+            }
+        }
+    }
+
+    #[DataProvider('valuesThatEndAfterAHiddenOne')]
+    public function test_a_value_that_starts_inside_a_hidden_one_and_ends_later_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
+     * A secret key as the unquoted value of another key, on one line, before its own quoted value: the
+     * hidden word of the first key ends at the quote, and its backslash is part of that word.
+     *
+     * Rejects: a scan that skips over the hidden word, or that reads no value that starts inside it, so the
+     * quoted value of the second key stays in clear text; also with an escaped quote and inside a JSON string.
+     * Still passes: a rule that also hides the backslash and the quotes around the second value.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function secretKeysAsValues(): array
+    {
+        return [
+            'escaped quote' => ['password=api_key:\"canary one\"', 'password=[redacted]"[redacted]\"'],
+            'inside a JSON string' => ['{"msg":"password=api_key:\"canary one\""}', '{"msg":"password=[redacted]"[redacted]\""}'],
+            'quote' => ['password=api_key:"canary one"', 'password=[redacted]"[redacted]"'],
+            'equals sign, escaped twice' => ['password=api_key=\\\\\"canary one\\\\\"', 'password=[redacted]"[redacted]\\\\\"'],
+        ];
+    }
+
+    #[DataProvider('secretKeysAsValues')]
+    public function test_the_quoted_value_of_a_secret_key_that_is_a_value_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
+     * A PHP list escaped once (inside a JSON string): an escaped apostrophe in one of its strings is `\\'`,
+     * which a raw reading takes for an escaped backslash and the end of the string. A list ends where the
+     * later of the two readings (raw and escaped once) ends.
+     *
+     * Rejects: a list that ends at a bracket inside such a string (only the raw reading), so the rest of the
+     * list stays in clear text; and a list read only as escaped once, which ends a raw PHP list at a bracket
+     * inside a string with an escaped apostrophe (`'it\'s] x'`), also one that only this release reads (inside
+     * a hidden line, over a line break).
+     * Still passes: a rule that hides more of a raw PHP list with a string that ends in a backslash
+     * (`['a\\', 'b']`): the two readings cannot be told apart, so the text to the end is hidden.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function escapedLists(): array
+    {
+        return [
+            'minimal' => ["token=['\\\\']canary']", 'token=[redacted]'],
+            'inside a JSON string' => [
+                "{\"line\":\"'token' => ['it\\\\'s] canary', 'b'], 'n' => 1\"}",
+                "{\"line\":\"'token' => [redacted], 'n' => 1\"}",
+            ],
+            'in braces' => ["{'token' => ['it\\\\'s] canary'], 'n' => 1}", "{'token' => [redacted], 'n' => 1}"],
+            'raw list over a line break, inside a hidden line' => ["token: x, 'api_key' => ['it\\'s] x',\n'canary'] next", 'token: [redacted] next'],
+            'raw list with an escaped apostrophe' => ["'token' => ['it\\'s] x', 'canary'], 'n' => 1", "'token' => [redacted], 'n' => 1"],
+        ];
+    }
+
+    /**
+     * var_dump() output: the key is `["key"]=>` (`["key":protected]=>`, `["key":"Class":private]=>`), and
+     * the value stands on the next line with its type (`string(6) "…"`, `int(4821)`, `array(1) {`).
+     *
+     * Rejects: a key rule that does not read `["key"]=>`, or not its visibility; a value read as a word on
+     * the key's line (empty) or the next line (`string(10)` only); a string value that ends at its first
+     * quote or line break rather than at its declared length; a block that ends at the first `}` rather
+     * than at the `}` line of its own indentation; a string that does not fit its length that is not hidden
+     * to the end of the text; and the escaped form (`[\"password\"]=>\n`) left out. Also: text on the line of
+     * `["key"]=>` read as a word, a typed value on that line that hides only itself and not the rest of
+     * the line, or an unknown value on the next line left visible, or only its first line hidden when it
+     * opens a print_r block, a list or a var_export array; `":protected]` read as a
+     * var_dump() key before `:`; a typed value after print_r's `[key] =>` that hides only the type rather
+     * than the rest of the line; a block that ends at a `}` line inside one of its keys, or that is not
+     * hidden to the end of the text when its lines are not var_dump() lines; and a lazy object, or a class
+     * name with parentheses or longer than 255 characters, not read as a block, or as the class of a private
+     * property's key.
+     * Still passes: a block that ends early where a key holds a line break and whole var_dump() lines: such
+     * a key cannot be told apart from the lines around it.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function varDumps(): array
+    {
+        return [
+            'string' => [
+                "array(2) {\n  [\"user\"]=>\n  string(3) \"bob\"\n  [\"password\"]=>\n  string(10) \"canary one\"\n}",
+                "array(2) {\n  [\"user\"]=>\n  string(3) \"bob\"\n  [\"password\"]=>\n  [redacted]\n}",
+            ],
+            'string with a quote and a line break' => [
+                "array(2) {\n  [\"api_key\"]=>\n  string(12) \"ab\"\n}canary\"\"\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"api_key\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'integer' => ["array(1) {\n  [\"cvv\"]=>\n  int(4821)\n}", "array(1) {\n  [\"cvv\"]=>\n  [redacted]\n}"],
+            'nested array' => [
+                "array(2) {\n  [\"token\"]=>\n  array(1) {\n    [0]=>\n    string(5) \"}\n  }\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'protected property' => [
+                "object(App\\Mailer)#1 (1) {\n  [\"token\":protected]=>\n  string(6) \"canary\"\n}",
+                // 0.5.6 read `:` as the separator and `protected` as the value; the floor keeps that reading.
+                "object(App\\Mailer)#1 (1) {\n  [\"token\":[redacted]]=>\n  [redacted]\n}",
+            ],
+            'private property' => [
+                "object(App\\Mailer)#1 (1) {\n  [\"secret\":\"App\\Mailer\":private]=>\n  string(6) \"canary\"\n}",
+                "object(App\\Mailer)#1 (1) {\n  [\"secret\":\"[redacted]\":private]=>\n  [redacted]\n}",
+            ],
+            'object' => [
+                "array(1) {\n  [\"password\"]=>\n  object(App\\Secret)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n}",
+                "array(1) {\n  [\"password\"]=>\n  [redacted]\n}",
+            ],
+            'Xdebug key' => ["array(1) {\n  'password' =>\n  string(6) \"canary\"\n}", "array(1) {\n  'password' =>\n  [redacted]\n}"],
+            'escaped' => [
+                'array(2) {\n  [\"password\"]=>\n  string(10) \"canary one\"\n  [\"n\"]=>\n  int(1)\n}',
+                'array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}',
+            ],
+            'escaped block' => [
+                'array(2) {\n  [\"token\"]=>\n  array(1) {\n    [0]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}',
+                'array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}',
+            ],
+            'string and more text on the line of the key' => ["[\"password\"]=> string(3) \"abc\" canary one\nnext", "[\"password\"]=> [redacted]\nnext"],
+            'integer and more text on the line of the key' => ["[\"password\"]=> int(4) canary one\nnext", "[\"password\"]=> [redacted]\nnext"],
+            'text on the line of the key' => ["[\"token\"]=> canary one\nnext\nmore", "[\"token\"]=> [redacted]\nmore"],
+            'key that holds the closing line of its block' => [
+                "array(2) {\n  [\"password\"]=>\n  array(1) {\n    [\"a\n  }\n  b\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]",
+            ],
+            'key that holds a value line and the closing line of its block' => [
+                "array(2) {\n  [\"password\"]=>\n  array(1) {\n    [\"a\n    int(1)\n  }\n  b\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]",
+            ],
+            'lazy object' => [
+                "array(2) {\n  [\"password\"]=>\n  lazy ghost object(App\\Secret)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'class name with parentheses' => [
+                "array(2) {\n  [\"password\"]=>\n  object(class@anonymous(x)/in/a.php:3$0)#2 (1) {\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'private property of a class with a long name' => [
+                'object(App\\'.str_repeat('A', 300).")#1 (2) {\n  [\"secret\":\"App\\".str_repeat('A', 300)."\":private]=>\n  string(6) \"canary\"\n  [\"n\"]=>\n  int(1)\n}",
+                'object(App\\'.str_repeat('A', 300).")#1 (2) {\n  [\"secret\":\"[redacted]\":private]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'long class name' => [
+                "array(2) {\n  [\"password\"]=>\n  object(App\\".str_repeat('A', 300).')#2 (1) {'."\n    [\"v\"]=>\n    string(6) \"canary\"\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"password\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'unknown value on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  weird value canary\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'print_r block on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  Array\n  (\n      [0] => canary\n  )\n\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'list on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  [\n    \"canary\"\n  ]\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'var_export array on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  array (\n    0 => 'canary',\n  )\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]\n  [\"n\"]=>\n  int(1)\n}",
+            ],
+            'unknown block on the next line' => [
+                "array(2) {\n  [\"token\"]=>\n  weird(1) {\n    canary\n  }\n  [\"n\"]=>\n  int(1)\n}",
+                "array(2) {\n  [\"token\"]=>\n  [redacted]",
+            ],
+            'visibility before a colon' => ['token":protected]: canary one', 'token":[redacted]'],
+            'typed value after a print_r key' => ["[token] => int(4) canary one\nnext", "[token] => [redacted]\nnext"],
+            'string cut before its length' => ["array(1) {\n  [\"password\"]=>\n  string(50) \"canary\n}\nnext", "array(1) {\n  [\"password\"]=>\n  [redacted]"],
+        ];
+    }
+
+    /**
+     * A multi-line string in a Symfony dump (`dump()`, `dd()`): `"""`, a line break, the lines of the string,
+     * and `"""` on a line of its own.
+     *
+     * Rejects: a value read as the empty string `""` before the third quote, so the lines stay in clear
+     * text; a value that ends at a `"""` inside a line; a value without a closing line that is not hidden to
+     * the end of the text; and the escaped form, an object property (`#password: """`) or a binary string
+     * (`b"…"`, `b"""`) left out.
+     * Still passes: a value that ends early at a line of the string that holds only `"""`.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function symfonyMultiLineStrings(): array
+    {
+        return [
+            'array' => [
+                "array:2 [\n  \"password\" => \"\"\"\n    canary one\n    canary two\n    \"\"\"\n  \"n\" => 1\n]",
+                "array:2 [\n  \"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]",
+            ],
+            'object property' => [
+                "App\\Mailer {#12\n  #password: \"\"\"\n    canary\n    two\n    \"\"\"\n  +n: 1\n}",
+                "App\\Mailer {#12\n  #password: \"\"\"[redacted]\"\"\"\n  +n: 1\n}",
+            ],
+            'triple quote inside a line' => [
+                "array:2 [\n  \"token\" => \"\"\"\n    say \"\"\" and canary\n    two\n    \"\"\"\n  \"n\" => 1\n]",
+                "array:2 [\n  \"token\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]",
+            ],
+            'escaped' => [
+                'array:2 [\n  \"password\" => \"\"\"\n    canary\n    two\n    \"\"\"\n  \"n\" => 1\n]',
+                'array:2 [\n  \"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]',
+            ],
+            'without a closing line' => ["array:1 [\n  \"password\" => \"\"\"\n    canary\n    two", "array:1 [\n  \"password\" => \"\"\"[redacted]"],
+            'binary string' => ["array:2 [\n  \"token\" => b\"canary\"\n  \"n\" => 1\n]", "array:2 [\n  \"token\" => [redacted]\"[redacted]\"\n  \"n\" => 1\n]"],
+            'binary multi-line string' => [
+                "array:2 [\n  \"password\" => b\"\"\"\n    canary\n    two\n    \"\"\"\n  \"n\" => 1\n]",
+                // 0.5.6 hid the `b` as a word; the floor keeps that.
+                "array:2 [\n  \"password\" => [redacted]\"\"\"[redacted]\"\"\"\n  \"n\" => 1\n]",
+            ],
+        ];
+    }
+
+    /**
+     * A Symfony dump's array (`array:2 [`) or object (`App\\Tok {#7`) after a secret key: its lines are
+     * indented deeper than the key's line, and it closes with `]` or `}` at the key's indentation.
+     *
+     * Rejects: such a value read only as the word or the line of its header, so its lines show; a block
+     * that ends at a closer deeper inside it (a nested block, a line of a multi-line string); and one whose
+     * lines are not so indented that is not hidden to the end of the text.
+     * Still passes: a rule that hides more after a header that is not on a line of its own.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function symfonyBlocks(): array
+    {
+        return [
+            'object' => [
+                "array:2 [\n  \"token\" => Tok {#7\n    +value: \"canary two\"\n  }\n  \"n\" => 1\n]",
+                "array:2 [\n  \"token\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'array' => [
+                "array:2 [\n  \"api_key\" => array:2 [\n    0 => \"canary\"\n    1 => \"two\"\n  ]\n  \"n\" => 1\n]",
+                "array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'closer inside a multi-line string' => [
+                "array:2 [\n  \"api_key\" => array:1 [\n    0 => \"\"\"\n      canary\n      ]\n      \"\"\"\n  ]\n  \"n\" => 1\n]",
+                "array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'nested block' => [
+                "array:2 [\n  \"api_key\" => array:1 [\n    \"a\" => array:1 [\n      0 => \"canary\"\n    ]\n    \"b\" => \"two\"\n  ]\n  \"n\" => 1\n]",
+                "array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]",
+            ],
+            'property of an object' => [
+                "App\\Mailer {#12\n  #password: App\\Secret {#8\n    +v: \"canary\"\n  }\n  +n: 1\n}",
+                "App\\Mailer {#12\n  #password: [redacted]\n  +n: 1\n}",
+            ],
+            'a line that does not belong' => [
+                "array:2 [\n  \"api_key\" => array:1 [\n    0 => \"canary\"\n  x two\n  ]\n]",
+                "array:2 [\n  \"api_key\" => [redacted]",
+            ],
+            'escaped' => [
+                'array:2 [\n  \"api_key\" => array:1 [\n    0 => \"canary\"\n  ]\n  \"n\" => 1\n]',
+                'array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]',
+            ],
+        ];
+    }
+
+    #[DataProvider('symfonyBlocks')]
+    public function test_a_block_of_a_symfony_dump_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
+     * Escaped dumps (inside a JSON string), where a line break is `\n` and an escaped backslash before an `n`
+     * is `\\n`; and a key's line longer than the 4,096 bytes that a block looks back for its start.
+     *
+     * Rejects: an escaped backslash and `n` taken for a line break, forwards (a line of a block or of a
+     * multi-line string that then looks like the closer) or backwards (the indentation of the key's line);
+     * a literal `\n` taken for a line break in raw text; and a key's line whose start is not found taken to
+     * start 4,096 bytes back, so its indentation comes from the middle of the line.
+     * Still passes: a block that hides the rest of the text in these cases.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function falseLineBreaks(): array
+    {
+        return [
+            'escaped backslash and n in a Symfony block' => [
+                'array:2 [\n  \"api_key\" => array:1 [\n    0 => \"\"\"\n      a\\\\n  ]\n      canary\n      \"\"\"\n  ]\n  \"n\" => 1\n]',
+                'array:2 [\n  \"api_key\" => [redacted]\n  \"n\" => 1\n]',
+            ],
+            'escaped backslash and n on the key line of a Symfony block' => [
+                'array:1 [\n  \"a\\\\n    \" => 1, \"api_key\" => array:1 [\n    ]\n    canary\n  ]\n]',
+                // The match on the key's line is not a line break, so the indentation counts as 0: the block ends at the outer `]`.
+                'array:1 [\n  \"a\\\\n    \" => 1, \"api_key\" => [redacted]',
+            ],
+            'escaped backslash and n in a multi-line string' => [
+                '\"password\" => \"\"\"\n    a\\\\n    \"\"\" canary\n    \"\"\"\n  \"n\" => 1',
+                '\"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1',
+            ],
+            'literal backslash and n in a raw multi-line string' => [
+                "\"password\" => \"\"\"\n    C:\\n  \"\"\" canary\n    \"\"\"\n  \"n\" => 1",
+                "\"password\" => \"\"\"[redacted]\"\"\"\n  \"n\" => 1",
+            ],
+            'literal backslash and n on the line of a dump key' => [
+                "[\"password\"]=> C:\\new\\note\n  weird(canary)\n  [\"n\"]=>\n  int(1)",
+                "[\"password\"]=> [redacted]\n  [\"n\"]=>\n  int(1)",
+            ],
+            'key line longer than the look back' => [
+                'x'.str_repeat(' ', 5000)."\"api_key\" => array:1 [\n".str_repeat(' ', 4083)."]\n  canary\n]\nnext",
+                'x'.str_repeat(' ', 5000)."\"api_key\" => [redacted]\nnext",
+            ],
+        ];
+    }
+
+    /**
+     * Dumps escaped twice (a JSON string inside a JSON string), where a quote is `\\\"` and a line break `\\n`;
+     * and lines that only look like a line break at a level (`\\\\n` is an escaped backslash and `n` once
+     * escaped; five backslashes and `n` fit no level).
+     *
+     * Rejects: the line break of a multi-line string taken from its quote's backslashes (`\\\n` rather than
+     * `\\n`), or an escaped `"""` whose line break cannot be read that falls back to a narrower reading; a
+     * line break test with the wrong modulus, which takes five backslashes and `n` for a line break escaped
+     * twice; and the fail-closed reading of an unknown value that ends at a literal backslash and `n` in a
+     * text with real line breaks.
+     * Where a row names text after the value, it must stay visible: the value ends where it should.
+     * Still passes: a rule that hides the rest of the text in the other rows.
+     *
+     * @return array<string, array{string, string, string}>
+     */
+    public static function doublyEscapedDumps(): array
+    {
+        $twice = static fn (string $raw): string => substr((string) json_encode(substr((string) json_encode($raw, JSON_UNESCAPED_SLASHES), 1, -1), JSON_UNESCAPED_SLASHES), 1, -1);
+
+        return [
+            'Symfony multi-line string' => [$twice("\"password\" => \"\"\"\n    canary\n    two\n    \"\"\"\n  \"n\" => 1"), 'canary', $twice('  "n" => 1')],
+            'Symfony multi-line string, a line break that fits no level' => [$twice('"password" => """').'\\n'.$twice("    canary two\n    \"\"\"\n  \"n\" => 1"), 'canary', ''],
+            'Symfony block' => [$twice("array:2 [\n  \"api_key\" => array:1 [\n    0 => \"canary\"\n  ]\n  \"n\" => 1\n]"), 'canary', $twice('  "n" => 1')],
+            'Symfony block, five backslashes and n before a closer' => [
+                $twice("array:2 [\n  \"api_key\" => array:1 [\n    0 => \"\"\"\n      a").'\\\\\\\\\\n  ]'.$twice("\n      canary\n      \"\"\"\n  ]\n  \"n\" => 1\n]"),
+                'canary',
+                '',
+            ],
+            'var_dump string' => [$twice("array(2) {\n  [\"password\"]=>\n  string(6) \"canary\"\n  [\"n\"]=>\n  int(1)\n}"), 'canary', ''],
+            'unknown value with a literal backslash and n' => ["array(2) {\n  [\"token\"]=>\n  weird(a\\nb canary)\n  [\"n\"]=>\n  int(1)\n}", 'canary', "\n  [\"n\"]=>"],
+        ];
+    }
+
+    #[DataProvider('doublyEscapedDumps')]
+    public function test_a_dump_escaped_twice_is_redacted(string $text, string $secret, string $kept): void
+    {
+        $redacted = $this->redactor()->text($text);
+
+        self::assertStringNotContainsString($secret, $redacted);
+        self::assertStringContainsString($kept === '' ? Redactor::REDACTED : $kept, $redacted);
+    }
+
+    #[DataProvider('falseLineBreaks')]
+    public function test_a_false_line_break_never_ends_a_block_early(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    #[DataProvider('symfonyMultiLineStrings')]
+    public function test_a_multi_line_string_of_a_symfony_dump_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
+     * Xdebug's var_dump(): keys `'key' =>`, `[0] =>` and `public $name =>` (also `protected`, `private`), objects
+     * opened by `class <Name>#<id> (<n>) {`, the value on the next line.
+     *
+     * Rejects: a `class` header not read as a block, so the object's lines show; and an unknown typed value or
+     * block after such a key left visible, rather than its line hidden, or the rest of the text when it
+     * opens a block.
+     * Still passes: a rule that hides more after an Xdebug key whose next line is not a typed value.
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function xdebugDumps(): array
+    {
+        return [
+            'object under a property, cut' => [
+                "public \$token =>\n  class Tok#2 (1) {\n    public \$value =>\n    string(10) \"canary two\"",
+                "public \$token =>\n  [redacted]",
+            ],
+            'object under a quoted key' => [
+                "array(2) {\n  'token' =>\n  class Tok#2 (1) {\n    public \$value =>\n    string(10) \"canary two\"\n  }\n  'n' =>\n  int(1)\n}",
+                "array(2) {\n  'token' =>\n  [redacted]\n  'n' =>\n  int(1)\n}",
+            ],
+            'unknown block under a quoted key' => [
+                "array(2) {\n  'token' =>\n  weird(1) {\n    canary\n  }\n  'n' =>\n  int(1)\n}",
+                "array(2) {\n  'token' =>\n  [redacted]",
+            ],
+            'unknown typed value under a property' => [
+                "class A#1 (2) {\n  public \$token =>\n  weird value(canary)\n  public \$n =>\n  int(1)\n}",
+                "class A#1 (2) {\n  public \$token =>\n  [redacted]\n  public \$n =>\n  int(1)\n}",
+            ],
+            'block of an unknown form under a property' => [
+                "public \$token =>\n  Secret Thing {\n    canary\n  }\n  public \$n =>\n  int(1)",
+                "public \$token =>\n  [redacted]",
+            ],
+            'quoted value on the line of the key, unchanged' => ["['token' => 'canary',\n  'n' => weird(1)]", "['token' => '[redacted]',\n  'n' => weird(1)]"],
+        ];
+    }
+
+    #[DataProvider('xdebugDumps')]
+    public function test_an_xdebug_var_dump_value_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    #[DataProvider('varDumps')]
+    public function test_a_var_dump_value_is_redacted(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    #[DataProvider('escapedLists')]
+    public function test_an_escaped_list_with_an_apostrophe_in_a_string_is_redacted_to_its_end(string $text, string $expected): void
+    {
+        self::assertSame($expected, $this->redactor()->text($text));
+    }
+
+    /**
      * Rejects: a pair pattern that reads a PCRE error as "no match", so the value stays in clear text.
      * Still passes: a pattern that fails at another limit.
      */
@@ -681,6 +1283,14 @@ final class RedactorTest extends TestCase
             'quoted keys before open brackets' => str_repeat("\"token\":\n[", 6_500),
             'nested lists after quoted keys' => str_repeat("\"token\":\n[", 5_500).str_repeat(']', 5_500).' end',
             'quoted keys before backslashes' => str_repeat("\"token\":\n".str_repeat('\\', 120), 500),
+            'Symfony array headers' => str_repeat("\"token\" => array:2 [\n", 2_900),
+            'Symfony object headers' => str_repeat("\"token\" => Tok {#7\n", 3_400),
+            'Symfony multi-line string openers' => str_repeat("\"password\" => \"\"\"\n", 3_400),
+            'typed next lines' => str_repeat("'token' =>\n  weird(x)\n", 2_700),
+            'var_dump keys' => str_repeat("  [\"password\"]=>\n  string(6) \"canary\"\n", 1_700),
+            'var_dump keys without values' => str_repeat("[\"password\"]=>\n", 4_300),
+            'var_dump blocks that never close' => str_repeat("  [\"password\"]=>\n  array(1) {\n", 2_000),
+            'encoded pairs after escaped line breaks' => str_repeat('\\npassword%3Dx', 4_600),
         ];
 
         foreach ($rows as $name => $row) {
@@ -688,6 +1298,116 @@ final class RedactorTest extends TestCase
             $redactor->text($row);
             self::assertLessThan(0.5, (hrtime(true) - $started) / 1e9, $name);
         }
+    }
+
+    /**
+     * A serialized fragment that never closes, with a token start at every byte. The row is as large as a
+     * stored trace (512 KiB): at 64 KiB the quadratic cost stays under the bound.
+     *
+     * Rejects: a token pattern that lets PCRE search the rest of the text for the `"` it needs at each
+     * token (1.9 to 2.5 s for this row).
+     * Still passes: a step that is a few times slower but linear.
+     */
+    public function test_serialized_fragments_cost_linear_time(): void
+    {
+        $redactor = $this->redactor();
+        $row = 'a:1:{'.str_repeat('s', 524_288);
+        $started = hrtime(true);
+
+        self::assertSame(Redactor::REDACTED, $redactor->text($row));
+        self::assertLessThan(0.5, (hrtime(true) - $started) / 1e9);
+    }
+
+    /**
+     * The rows of the memory test: a dense text of secret pairs, with the defaults, with a broad configured
+     * pattern, with a pattern that matches an empty string, as a stored trace, with encoded pairs, and with a
+     * pattern that matches nearly every byte; the bound in MiB, and the size. 0.5.6 peaked at 4.3, 4.3, 23, 2.1
+     * and 4 MiB on the first five; this release at about 11, 17, 51, 6, 10 and 17.
+     *
+     * @return array<string, array{string, list<string>, bool, int, int}>
+     */
+    public static function denseTexts(): array
+    {
+        return [
+            '1 MiB of secret pairs' => ['token=x ', [], false, 24, 1_048_576],
+            '1 MiB with a broad pattern' => ['token=x 12 ', ['/\d+/'], false, 32, 1_048_576],
+            '512 KiB with a pattern that matches empty' => ['token=1 ', ['/\d*/'], false, 80, 524_288],
+            '512 KiB trace' => ['token=x ', [], true, 16, 524_288],
+            '1 MiB with encoded pairs' => ['token=x password%3Dy ', [], false, 24, 1_048_576],
+            '512 KiB with a pattern that matches nearly every byte' => ['abcdefgh ', ['/\w/'], false, 24, 524_288],
+        ];
+    }
+
+    /**
+     * Peak memory of one text() call on 1 MiB (or 512 KiB) of dense pairs, under a bound well below PHP's
+     * default memory limit (128M): a fatal error there is not a Throwable, so the request would answer a raw
+     * 500.
+     *
+     * Rejects: hidden ranges and map segments held as PHP arrays of arrays (150 to 860 MB on these rows),
+     * pattern spans collected from a full preg_match_all() result or as a list of ints (80 MB for the empty
+     * matches), and one hidden range per match where the matches touch (29 MB for the last row).
+     * Still passes: a step that uses a few times the memory of 0.5.6.
+     *
+     * @param  list<string>  $patterns
+     */
+    #[DataProvider('denseTexts')]
+    public function test_a_dense_text_stays_within_a_small_memory_bound(string $unit, array $patterns, bool $trace, int $bound, int $size): void
+    {
+        $this->app['config']->set('orrery.redact.patterns', $patterns);
+        $redactor = $this->redactor();
+        $redactor->text('warm up');
+        $text = substr(str_repeat($unit, intdiv($size, strlen($unit)) + 1), 0, $size);
+        memory_reset_peak_usage();
+        $before = memory_get_peak_usage();
+
+        $redacted = $redactor->text($text, $trace);
+
+        self::assertNotSame(Redactor::FAILED, $redacted);
+        self::assertLessThan($bound * 1_048_576, memory_get_peak_usage() - $before);
+    }
+
+    /**
+     * The floor against 0.5.6's own outputs: tests/Fixtures/redactor-0.5.6/outputs.json holds 600 invented
+     * texts (plain and escaped once or twice) and what 0.5.6's text() printed for them, with the defaults and
+     * with a private key pattern, generated once from 0401832. The floor pipeline must print each one byte for
+     * byte.
+     *
+     * Rejects: a floor pipeline with this release's encoded pair pattern or pair scan, or any other step that
+     * prints otherwise than 0.5.6.
+     * Still passes: a floor that differs from 0.5.6 only on texts that the fixture does not hold.
+     */
+    public function test_the_floor_prints_what_0_5_6_printed(): void
+    {
+        /** @var array{cases: list<array{patterns: list<string>, text: string, redacted: string}>} $fixture */
+        $fixture = json_decode((string) file_get_contents(dirname(__DIR__, 2).'/Fixtures/redactor-0.5.6/outputs.json'), true, 512, JSON_THROW_ON_ERROR);
+        $redactor = $this->redactor();
+        $valid = new ReflectionMethod($redactor, 'valid');
+        $shared = new ReflectionMethod($redactor, 'shared');
+        $pipeline = new ReflectionMethod($redactor, 'pipeline');
+
+        foreach ($fixture['cases'] as $index => $case) {
+            $this->app['config']->set('orrery.redact.patterns', $case['patterns']);
+            $rules = $valid->invoke($redactor);
+
+            /** @var RedactedText $floor */
+            $floor = $pipeline->invoke($redactor, $shared->invoke($redactor, $case['text'], $rules, false), $rules, true);
+
+            self::assertSame($case['redacted'], $floor->text(), "case {$index}");
+        }
+    }
+
+    /**
+     * Rejects: the line after a key and `=>` read without a bound when the check looks for a `{` at its end: in
+     * a text whose line breaks are escaped, each key reads the rest of the text (1.7 s for this row).
+     * Still passes: a bound other than 4,096 bytes.
+     */
+    public function test_a_typed_next_line_is_read_in_bounded_time(): void
+    {
+        $row = str_repeat("'token' =>\\n", 21_845);
+        $started = hrtime(true);
+        $this->redactor()->text($row);
+
+        self::assertLessThan(1.0, (hrtime(true) - $started) / 1e9);
     }
 
     /**
