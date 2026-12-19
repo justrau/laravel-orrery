@@ -646,6 +646,19 @@ final class RedactorTest extends TestCase
     }
 
     /**
+     * Rejects: an empty match whose marker is printed but left out of the source map, so the later pattern's
+     * span maps without the marker's shift and shows the start of the secret (`x s3cr[redacted]`); a pipeline
+     * that fails (`[redaction failed]`).
+     * Still passes: a pattern step that prints no marker for the empty match and hides the same bytes.
+     */
+    public function test_an_empty_match_before_a_marker_pattern_hides_the_whole_value(): void
+    {
+        $this->app['config']->set('orrery.redact.patterns', ['/(?=s3cret)/', '/acted\]\w*/']);
+
+        self::assertSame('x [redacted] y', $this->redactor()->text('x s3cret y'));
+    }
+
+    /**
      * The floor, on 30,000 seeded texts of 4 to 18 tokens (FUZZ_TOKENS and FUZZ_TOKENS_AFTER_PAIRS) with a
      * configured multi-line pattern: every byte that 0.5.6's steps after the shared ones hide (pipeline() with
      * the floor: PairScanFloor's scan and encoded pair, then the patterns) is in the bytes that text() hides

@@ -49,6 +49,13 @@ final class RedactedTextTest extends TestCase
         self::assertSame('[redacted]ed[redacted]hij', $other->text());
         self::assertSame([[2, 5], [0, 7]], self::bounds($other->hidden()));
 
+        // A range that starts at the last one's end joins it; one that ends inside it leaves it as it is.
+        $touching = new RedactedText('abcd');
+        $touching->replace(self::spans([0, 1], [1, 2]));
+        self::assertSame([[0, 2]], self::bounds($touching->hidden()));
+        $touching->replace(self::spans([0, 3]));
+        self::assertSame([[0, 2]], self::bounds($touching->hidden()));
+
         $encoded = new RedactedText('a%3dsecret b');
         $encoded->replace(self::spans([1, 10]), '%3D');
         self::assertSame('a%3D[redacted] b', $encoded->text());
