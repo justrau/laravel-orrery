@@ -10,6 +10,23 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
 
+## [0.5.7] - 2026-12-19
+
+### Fixed
+
+- **More shapes of a secret value in job data and exceptions.** The dashboard showed a secret value in clear text in more shapes of text, and now hides it. No text is hidden less than in 0.5.6, `redact.patterns` included: the 0.5.6 rules still run, and the dashboard hides the bytes that either version hides.
+  - A value that starts inside an already hidden one and goes on over the next lines, such as `token: x, "api_key": [` with the list on the lines below, is hidden to its end.
+  - A secret key that is itself the value of another key on one line, as in `password=api_key:\"…\"`, now also hides its quoted value.
+  - A PHP list inside a JSON string, where an apostrophe in a string is `\\'`, no longer ends at a `]` inside that string. A raw list with a string that ends in a backslash (`['a\\', 'b']`) reads the same way, so the rest of its text is hidden.
+  - `var_dump()` output: after `["password"]=>`, `["password":protected]=>` or `["password":"Class":private]=>`, and Xdebug's `'password' =>` and `public $password =>` (also `protected` and `private`), the value on the next line is hidden from its type to its end: a string by its declared length, an array or object (also a lazy object and Xdebug's `class Name#2 (1) {`) by its lines. A block with a line that is not a `var_dump()` line is hidden to the end of the text. After `["password"]=>`, or after another `=>` whose next line starts like a type (`name(`, `class `) or ends with `{`, a value that cannot be read hides that line, or the rest of the text when it opens a block. A key whose name holds a line break and whole `var_dump()` lines can still end a block early.
+  - Symfony dumps (`dump()`, `dd()`): a binary string (`"password" => b"…"`) is hidden; a multi-line string (`"password" => """`, also `b"""`) is hidden to its closing `"""` line; an array (`"api_key" => array:2 [`) or object (`"token" => App\Token {#7`, a class name of up to 255 bytes) whose header ends the key's line is hidden to its closing `]` or `}` line at the key's indentation. Without that closing line, the rest of the text is hidden.
+  - A pair inside a percent-encoded value right after an escaped line break (`\npassword%3D…` in a JSON string) is now hidden; 0.5.6 showed it.
+  - In a dump escaped once or more (a JSON string, or a JSON string inside one), a line break is read at the dump's level, and an escaped backslash before an `n` is never one. Escaped twice or more, a `var_dump()` string and a value whose type cannot be read are hidden to the end of the text.
+
+  As before, the dashboard applies the rules when it shows a row, and stored columns keep their old text.
+- **Masking time on hostile text.** Two masking patterns made PCRE search the rest of the text at each call, which cost quadratic time: about 2 seconds for a 512 KiB trace that holds a serialized fragment that never closes, and up to half a second for many empty values, such as 512 KiB of `password:` lines. Both now run in linear time.
+- **Memory of the redaction.** The dashboard now runs the 0.5.6 rules beside the new ones on each text. On a dense text of secret pairs this takes about 2 to 4 times the memory of 0.5.6 (11 MB for 1 MiB of `token=x `). A configured pattern that matches nearly every byte of a large text is costly: about 100 MB of memory and several seconds per MiB of text. Write a pattern so that it matches only the secret.
+
 ## [0.5.6] - 2026-12-16
 
 ### Fixed
@@ -212,7 +229,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.6...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.7...HEAD
+[0.5.7]: https://github.com/justrau/laravel-orrery/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/justrau/laravel-orrery/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/justrau/laravel-orrery/compare/v0.5.3...v0.5.4
