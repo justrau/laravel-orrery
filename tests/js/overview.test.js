@@ -32,8 +32,10 @@ import {
     throughputBuckets,
     throughputRate,
     throughputSubtitle,
+    overviewTiles,
     writeAttentionExpanded,
 } from '../../resources/js/screens/overview/overview.js';
+import {tileText} from '../../resources/js/support/tiles.js';
 
 // 2026-09-28 09:00:00 UTC
 const NOW = 1790586000;
@@ -708,4 +710,166 @@ test('overviewRequests: the control signals, the throughput and the markers of r
         {url: '/api/throughput', params: {minutes: 60}},
         {url: '/api/markers', params: {since: 1_800_000_000 - 3600 - 120}, timeKeys: ['since']},
     ]);
+});
+
+function tileOf(result, key) {
+    return result.tiles.find(tile => tile.key === key);
+}
+
+const HOUR = {from: 0, to: 180, bucket_seconds: 60, buckets: [{at: 0, completed: 4, failed: 0}, {at: 60, completed: 5, failed: 2}, {at: 120, completed: 1, failed: 1}]};
+
+// Rejects: a wrong order or label, and the failures as completed jobs.
+test('overviewTiles gives the five tiles in order, with the hour totals', () => {
+    const result = overviewTiles({workload: [], workers: [], throughput: HOUR});
+
+    assert.deepEqual(result.tiles.map(tile => tile.label), ['Completed, last hour', 'Failed, last hour', 'Jobs ready', 'Longest wait', 'Workers']);
+    assert.deepEqual([tileOf(result, 'completed').value, tileOf(result, 'completed').atLeast], ['10', false]);
+    assert.deepEqual([tileOf(result, 'failed').value, tileOf(result, 'failed').atLeast], ['3', false]);
+    assert.equal(result.stale, false);
+});
+
+// Rejects: 0 for a read that has not answered or failed.
+test('overviewTiles shows every value as unknown before the reads answer', () => {
+    const result = overviewTiles({workload: null, workers: null, throughput: null});
+
+    result.tiles.forEach(tile => assert.equal(tile.unknown, true, tile.key));
+    assert.equal(tileOf(result, 'failed').tone, null);
+});
+
+// Rejects: danger for 0 failures or unknown failures; no danger for a lower bound above 0.
+test('overviewTiles colours the failed tile only for known failures', () => {
+    assert.equal(tileOf(overviewTiles({throughput: HOUR}), 'failed').tone, 'danger');
+
+    const none = {...HOUR, buckets: HOUR.buckets.map(bucket => ({...bucket, failed: 0}))};
+    assert.equal(tileOf(overviewTiles({throughput: none}), 'failed').tone, null);
+    assert.equal(tileOf(overviewTiles({throughput: none}), 'failed').value, '0');
+
+    const partial = {...HOUR, buckets: HOUR.buckets.slice(1)};
+    const failed = tileOf(overviewTiles({throughput: partial}), 'failed');
+    assert.deepEqual([failed.value, failed.atLeast, failed.tone], ['3', true, 'danger']);
+
+    const unknown = {...HOUR, buckets: [{at: 0, completed: 1, failed: null}]};
+    const missing = tileOf(overviewTiles({throughput: unknown}), 'failed');
+    assert.deepEqual([missing.unknown, missing.tone], [true, null]);
+});
+
+// Rejects: "≥ 0" for a window whose known slots hold nothing.
+test('overviewTiles treats an at-least zero hour total as unknown', () => {
+    const empty = {...HOUR, buckets: [{at: 0, completed: 0, failed: 0}]};
+    const result = overviewTiles({throughput: empty});
+
+    assert.equal(tileOf(result, 'completed').unknown, true);
+    assert.equal(tileOf(result, 'failed').unknown, true);
+});
+
+// Rejects: an unknown backlog counted as 0 in the sum, and "at least" when every row is known.
+test('overviewTiles sums the ready jobs, at least when a backlog is unknown', () => {
+    const rows = [{length: 4, oldest_age: 30}, {length: 0, oldest_age: null}, {length: '6', oldest_age: '75.5'}];
+
+    const known = tileOf(overviewTiles({workload: rows}), 'ready');
+    assert.deepEqual([known.value, known.atLeast, known.unknown], ['10', false, false]);
+
+    const some = tileOf(overviewTiles({workload: [...rows, {length: null, oldest_age: null, backlog_unknown: true}]}), 'ready');
+    assert.deepEqual([some.value, some.atLeast, some.unknown], ['10', true, false]);
+
+    const none = tileOf(overviewTiles({workload: [{length: null, backlog_unknown: true}]}), 'ready');
+    assert.equal(none.unknown, true);
+
+    const zeroKnown = tileOf(overviewTiles({workload: [{length: 0}, {length: null, backlog_unknown: true}]}), 'ready');
+    assert.equal(zeroKnown.unknown, true);
+
+    const empty = tileOf(overviewTiles({workload: []}), 'ready');
+    assert.deepEqual([empty.value, empty.unknown], ['0', false]);
+});
+
+// Rejects: the sum of the ages, the first row's age, and an unknown age left out without "at least".
+test('overviewTiles shows the longest oldest wait, at least when an age is unknown', () => {
+    const rows = [{length: 4, oldest_age: 30}, {length: 0, oldest_age: null}, {length: 6, oldest_age: '75.5'}];
+
+    const known = tileOf(overviewTiles({workload: rows}), 'wait');
+    assert.deepEqual([known.value, known.atLeast, known.unknown], ['1m 15s', false, false]);
+
+    const some = tileOf(overviewTiles({workload: [...rows, {length: null, oldest_age: null, backlog_unknown: true}]}), 'wait');
+    assert.deepEqual([some.value, some.atLeast], ['1m 15s', true]);
+
+    // A waiting job without an age is unknown, too.
+    const noAge = tileOf(overviewTiles({workload: [{length: 2, oldest_age: 10}, {length: 3, oldest_age: null}]}), 'wait');
+    assert.deepEqual([noAge.value, noAge.atLeast], ['10s', true]);
+
+    const idle = tileOf(overviewTiles({workload: [{length: 0, oldest_age: null}]}), 'wait');
+    assert.deepEqual([idle.value, idle.atLeast, idle.unknown], ['0s', false, false]);
+
+    assert.equal(tileOf(overviewTiles({workload: [{length: 0}, {backlog_unknown: true, length: null}]}), 'wait').unknown, true);
+});
+
+// Rejects: 0 workers for a failed first read.
+test('overviewTiles counts the live workers', () => {
+    assert.equal(tileOf(overviewTiles({workers: [{host: 'a'}, {host: 'b'}]}), 'workers').value, 2);
+    assert.equal(tileOf(overviewTiles({workers: []}), 'workers').value, 0);
+    assert.equal(tileOf(overviewTiles({workers: null}), 'workers').unknown, true);
+});
+
+// Rejects: a fresh row after any part failed.
+test('overviewTiles marks the row stale when one of its reads failed', () => {
+    assert.equal(overviewTiles({workload: [], workers: [], throughput: HOUR}).stale, false);
+    assert.equal(overviewTiles({workloadError: true}).stale, true);
+    assert.equal(overviewTiles({workersError: true}).stale, true);
+    assert.equal(overviewTiles({throughputError: true}).stale, true);
+});
+
+// Rejects: the full count ("123,456", which overflows a tile) and a lower bound rounded up ("124k").
+test('overviewTiles shows the hour totals compact, a lower bound rounded down', () => {
+    const big = {from: 0, to: 120, bucket_seconds: 60, buckets: [{at: 0, completed: 123456, failed: 99999}, {at: 60, completed: 1, failed: 1}]};
+    const exact = overviewTiles({throughput: big});
+
+    assert.equal(tileOf(exact, 'completed').value, '123k');
+    assert.equal(tileOf(exact, 'failed').value, '100k');
+
+    const lower = overviewTiles({throughput: {...big, buckets: [{at: 0, completed: 123999, failed: 99999}]}});
+    assert.deepEqual([tileOf(lower, 'completed').value, tileOf(lower, 'completed').atLeast], ['123k', true]);
+    assert.equal(tileText(tileOf(lower, 'failed')), '≥ 99.9k');
+    assert.equal(tileOf(lower, 'failed').tone, 'danger');
+});
+
+// Rejects: a queue paused on purpose filling the tile, and an unknown pause state left out.
+test('overviewTiles leaves definitely paused queues out of the longest wait', () => {
+    const paused = {length: 5, oldest_age: 900, pauses: [cause('queue')], paused_unknown: false};
+    const running = {length: 2, oldest_age: 20, pauses: [], paused_unknown: false};
+
+    const tile = tileOf(overviewTiles({workload: [paused, running]}), 'wait');
+    assert.deepEqual([tile.value, tile.atLeast], ['20s', false]);
+    assert.equal(tileOf(overviewTiles({workload: [paused, running]}), 'ready').value, '7');
+
+    const unknown = {length: 5, oldest_age: 900, pauses: [], paused_unknown: true};
+    assert.equal(tileOf(overviewTiles({workload: [unknown, running]}), 'wait').value, '15m');
+
+    const possible = {length: 5, oldest_age: 600, pauses: [cause('queue', 'orrery', {possible: true})], paused_unknown: false};
+    assert.equal(tileOf(overviewTiles({workload: [possible, running]}), 'wait').value, '10m');
+
+    assert.equal(tileOf(overviewTiles({workload: [paused]}), 'wait').value, '0s');
+});
+
+// Rejects: "123,456" ready jobs (it overflows a tile) and a lower bound rounded up ("124k").
+test('overviewTiles shows the ready jobs compact, a lower bound rounded down', () => {
+    const exact = tileOf(overviewTiles({workload: [{length: 123456}, {length: 600}]}), 'ready');
+    assert.deepEqual([exact.value, exact.atLeast], ['124k', false]);
+
+    const lower = tileOf(overviewTiles({workload: [{length: 123456}, {length: 600}, {length: null, backlog_unknown: true}]}), 'ready');
+    assert.equal(tileText(lower), '≥ 124k');
+
+    const floor = tileOf(overviewTiles({workload: [{length: 123999}, {length: null, backlog_unknown: true}]}), 'ready');
+    assert.equal(tileText(floor), '≥ 123k');
+});
+
+// Rejects: seconds kept from 10 minutes on ("24m 35s" overflows at 768 px), and seconds dropped below 10 minutes.
+test('overviewTiles drops the seconds of a wait from 10 minutes on', () => {
+    const wait = age => tileOf(overviewTiles({workload: [{length: 1, oldest_age: age}]}), 'wait').value;
+
+    assert.equal(wait(581), '9m 41s');
+    assert.equal(wait(599.9), '9m 59s');
+    assert.equal(wait(600), '10m');
+    assert.equal(wait(605), '10m');
+    assert.equal(wait(1475), '24m');
+    assert.equal(wait(7535), '2h 5m');
+    assert.equal(wait(0), '0s');
 });
