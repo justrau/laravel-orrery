@@ -6,6 +6,8 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-28
+
 ### Changed
 
 - **One round trip per statement on MySQL and MariaDB.** The package's own connection no longer prepares each statement on the server first, which cost a second round trip. A connection with a charset such as `gbk` or `sjis`, or an application that sets `PDO::ATTR_EMULATE_PREPARES` itself, keeps its prepares. The application's connections do not change.
@@ -238,7 +240,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.7...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.8...HEAD
+[0.5.8]: https://github.com/justrau/laravel-orrery/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/justrau/laravel-orrery/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/justrau/laravel-orrery/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...v0.5.5
