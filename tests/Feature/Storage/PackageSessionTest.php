@@ -1093,6 +1093,39 @@ final class PackageSessionTest extends TestCase
     }
 
     /**
+     * mirror() keeps its last server session while the configuration is the same.
+     *
+     * Rejects: a kept session that outlives a new timeout, another default connection, another orrery.database, or releaseAll().
+     */
+    public function test_the_mirror_follows_every_change_of_its_configuration(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb', 'pgsql');
+        $this->defineConnection('other_mirror', TestEnvironment::PRIMARY, []);
+        $sessions = $this->packageSession();
+        $config = $this->app['config'];
+        $seen = [$sessions->mirror()];
+        self::assertSame($seen[0], $sessions->mirror());
+
+        foreach ([
+            static fn () => $config->set('orrery.sessions.statement_timeout_ms', 4321),
+            static fn () => $config->set('orrery.database', 'other_mirror'),
+            static fn () => $config->set('database.connections.other_mirror.application_name', 'changed'),
+            static fn () => PackageSession::releaseAll(),
+        ] as $step => $change) {
+            $change();
+            $next = $sessions->mirror();
+            self::assertNotContains($next, $seen, "step {$step} kept an old session");
+            self::assertSame($next, $sessions->mirror());
+            self::assertSame(1, (int) $next->scalar('select 1'));
+            $seen[] = $next;
+        }
+
+        $config->set('orrery.database', null);
+        $config->set('database.default', 'other_mirror');
+        self::assertSame(PackageSession::NAME_PREFIX.'other_mirror', $sessions->mirror()->getName());
+    }
+
+    /**
      * Rejects: role clones, so that a name gives more than one session.
      */
     public function test_one_session_per_connection_name(): void

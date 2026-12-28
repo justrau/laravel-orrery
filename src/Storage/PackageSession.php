@@ -165,6 +165,9 @@ final class PackageSession
     /** With orrery.database empty: the default connection name and endpoint that the first mirror() of this process followed. */
     private ?string $followedMirror = null;
 
+    /** @var array{config: array<int, mixed>, key: string, connection: Connection}|null the last server session of mirror(), with the configuration that chose it */
+    private ?array $warmMirror = null;
+
     /** Whether this process reported that the mirror followed database.default to another target (once per process). */
     private bool $mirrorMoveReported = false;
 
@@ -232,6 +235,32 @@ final class PackageSession
      * database.default.
      */
     public function mirror(): Connection
+    {
+        $config = $this->app->make('config');
+        $seen = [$config->get('database'), $config->get('orrery')];
+        $warm = $this->warmMirror;
+
+        // A push asks five times. PHP compares an unchanged configuration array by its pointer.
+        if ($warm !== null && $warm['config'] === $seen && ($this->sessions[$warm['key']]['connection'] ?? null) === $warm['connection']) {
+            return $warm['connection'];
+        }
+
+        $mirror = $this->findMirror();
+        $this->warmMirror = null;
+
+        // A SQLite session has checks of its file on every call (sibling(), refuseSharedMirror()).
+        if ($mirror->getDriverName() !== 'sqlite') {
+            foreach ($this->sessions as $key => $entry) {
+                if ($entry['connection'] === $mirror) {
+                    $this->warmMirror = ['config' => $seen, 'key' => $key, 'connection' => $mirror];
+                }
+            }
+        }
+
+        return $mirror;
+    }
+
+    private function findMirror(): Connection
     {
         $configured = $this->app->make('config')->get('orrery.database');
 
@@ -828,6 +857,7 @@ final class PackageSession
         $sessions = $this->sessions;
         $this->sessions = [];
         $this->refusals = [];
+        $this->warmMirror = null;
 
         foreach ($sessions as $entry) {
             self::close($entry['connection']);
@@ -896,6 +926,7 @@ final class PackageSession
     public static function useIdleInTransactionSecondsForTesting(?int $seconds): void
     {
         self::bound()->idleSecondsForTesting = $seconds;
+        self::bound()->warmMirror = null;
     }
 
     /**
@@ -907,6 +938,7 @@ final class PackageSession
     public static function useLockWaitSecondsForTesting(?int $seconds): void
     {
         self::bound()->lockWaitSecondsForTesting = $seconds;
+        self::bound()->warmMirror = null;
     }
 
     /**
@@ -916,6 +948,7 @@ final class PackageSession
     public static function useConnectTimeoutSecondsForTesting(?int $seconds): void
     {
         self::bound()->connectTimeoutSecondsForTesting = $seconds;
+        self::bound()->warmMirror = null;
     }
 
     /**
