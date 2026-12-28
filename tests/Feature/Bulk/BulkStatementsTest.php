@@ -1,0 +1,202 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Justrau\Orrery\Tests\Feature\Bulk;
+
+use Illuminate\Support\Str;
+use Justrau\Orrery\Lifecycle\JobStore;
+use Justrau\Orrery\Lifecycle\Observation;
+use Justrau\Orrery\Queue\BulkResolver;
+use Justrau\Orrery\Storage\PackageSession;
+use Justrau\Orrery\Tests\Feature\Jobs\BasicJob;
+use Justrau\Orrery\Tests\Support\Fixtures\Performance\TaggedBudgetJob;
+use Justrau\Orrery\Tests\Support\FreshSchema;
+use Justrau\Orrery\Tests\Support\PackageStatements;
+use RuntimeException;
+
+/**
+ * The statements of one bulk() call on the mirror: they grow with the
+ * batches of the bulk, never with its jobs. SQLite takes more inserts, of at
+ * most 999 values each (JobStore::observeBulk()).
+ */
+#[FreshSchema]
+final class BulkStatementsTest extends BulkTestCase
+{
+    /** One more than two full batches. */
+    private const JOBS = 2 * BulkResolver::BATCH_ROWS + 1;
+
+    /** @var list<string> */
+    private array $statements = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Warm: the sessions are open and the monitored tags are cached.
+        $this->bulk([new TaggedBudgetJob, new TaggedBudgetJob], 'warm');
+        $this->q()->table('jobs')->delete();
+        $this->mirror()->table('orrery_job_tags')->delete();
+        $this->mirror()->table('orrery_jobs')->delete();
+
+        PackageStatements::listen($this->app, function (string $kind, string $sql): void {
+            preg_match('/^\s*(insert|update|delete|select)\b.*?(orrery_\w+)/is', $sql, $match);
+            $this->statements[] = $kind === PackageSession::STATEMENT ? strtolower($match[1] ?? $sql).' '.($match[2] ?? '') : $kind;
+        });
+    }
+
+    /**
+     * Rejects: an insert or a resolving update per job.
+     */
+    public function test_an_untagged_bulk_costs_two_statements_per_batch(): void
+    {
+        $this->bulk(array_fill(0, self::JOBS, new BasicJob));
+
+        $counts = array_count_values($this->statements);
+
+        if (! $this->onSqlite()) {
+            self::assertSame(3, $counts['insert orrery_jobs']);
+        }
+
+        self::assertLessThan(self::JOBS / 10, $counts['insert orrery_jobs']);
+        self::assertSame(3, $counts['update orrery_jobs']);
+        self::assertSame(['insert orrery_jobs', 'update orrery_jobs'], $this->kinds());
+        self::assertCount(self::JOBS, $this->assertPendingParity());
+    }
+
+    /**
+     * Rejects: a transaction or a tag insert per job, and tag rows that a batch leaves out.
+     */
+    public function test_a_tagged_bulk_costs_one_transaction_per_batch(): void
+    {
+        $this->bulk(array_fill(0, self::JOBS, new TaggedBudgetJob));
+
+        $counts = array_count_values($this->statements);
+
+        self::assertSame(3, $counts['begin']);
+        self::assertSame(3, $counts['commit']);
+        self::assertSame(3, $counts['update orrery_jobs']);
+
+        if (! $this->onSqlite()) {
+            self::assertSame(3, $counts['insert orrery_jobs']);
+            self::assertSame(3, $counts['insert orrery_job_tags']);
+        }
+
+        self::assertLessThan(self::JOBS / 10, $counts['insert orrery_job_tags']);
+
+        $rows = $this->assertPendingParity();
+        $tags = $this->mirror()->table('orrery_job_tags')->get(['job_uuid', 'tag', 'pushed_at'])->groupBy('job_uuid');
+        self::assertCount(self::JOBS, $tags);
+
+        foreach ($rows as $row) {
+            self::assertSame(TaggedBudgetJob::TAGS, $tags[$row->uuid]->pluck('tag')->sort()->values()->all());
+            self::assertSame([$row->pushed_at], $tags[$row->uuid]->pluck('pushed_at')->unique()->all());
+            self::assertNotNull($row->monitor_version, 'The monitoring version of the snapshot is stored.');
+        }
+    }
+
+    /**
+     * A worker reserves two jobs of the bulk before their mirror rows exist.
+     *
+     * Rejects: a batch that overwrites the reserved rows, leaves out the
+     * others, or goes back to one statement per job.
+     */
+    public function test_rows_that_a_worker_created_first_stay_and_the_batch_is_stored(): void
+    {
+        $floor = (int) $this->q()->table('jobs')->max('id');
+        $payloads = [];
+
+        foreach (range(1, 40) as $n) {
+            $payloads[$n] = self::rawPayload(strtolower((string) Str::uuid()), ['orreryGen' => sprintf('%032d', $n), 'tags' => ["tag:{$n}"]]);
+            $ids[$n] = (int) $this->q()->table('jobs')->insertGetId(['queue' => 'default', 'payload' => $payloads[$n], 'attempts' => 0, 'reserved_at' => null, 'available_at' => time(), 'created_at' => time()]);
+        }
+
+        $before = [];
+
+        foreach ([1, 23] as $n) {
+            $reserved = Observation::fromPayload(Observation::RESERVE, $payloads[$n], self::QUEUE, 'default', ['jobId' => $ids[$n], 'attempt' => 1, 'instrumented' => true]);
+            self::assertNotNull($reserved);
+            self::assertTrue($this->app->make(JobStore::class)->observe($reserved)->applied);
+            $before[$n] = (array) $this->rowOrFail(self::uuidOf($payloads[$n]));
+        }
+
+        $this->statements = [];
+        $work = $this->app->make(BulkResolver::class)->observe(self::QUEUE, 'default', array_values($payloads), $floor);
+        self::assertNotNull($work);
+        $work();
+
+        self::assertSame(40, $this->mirrorCount());
+        self::assertSame(40, $this->mirror()->table('orrery_job_tags')->count());
+        self::assertLessThan(20, count($this->statements));
+
+        foreach ($payloads as $n => $payload) {
+            $row = $this->rowOrFail(self::uuidOf($payload));
+            self::assertSame($ids[$n], (int) $row->job_id);
+
+            if (isset($before[$n])) {
+                self::assertSame('reserved', $row->status);
+                self::assertSame([$before[$n]['reserved_at'], $before[$n]['attempts']], [$row->reserved_at, $row->attempts]);
+            } else {
+                self::assertSame('pending', $row->status);
+                self::assertFalse((bool) $row->job_id_unresolved);
+            }
+        }
+    }
+
+    /**
+     * Rejects: a failed tag insert that leaves jobs without tags, or loses the batch.
+     */
+    public function test_a_failed_tag_insert_stores_the_batch_row_by_row(): void
+    {
+        $failed = false;
+        $this->app->make(PackageSession::class)->mirror()->beforeExecuting(static function (string $sql) use (&$failed): void {
+            if (! $failed && str_contains($sql, 'orrery_job_tags')) {
+                $failed = true;
+
+                throw new RuntimeException('tag insert refused');
+            }
+        });
+
+        $this->bulk(array_fill(0, 5, new TaggedBudgetJob));
+
+        self::assertTrue($failed);
+        self::assertCount(5, $this->assertPendingParity());
+        self::assertSame(5 * count(TaggedBudgetJob::TAGS), $this->mirror()->table('orrery_job_tags')->count());
+    }
+
+    /**
+     * Rejects: a batch without a bound on its payload bytes, which passes a server's packet limit.
+     */
+    public function test_large_payloads_split_the_batches(): void
+    {
+        $payloads = [];
+
+        foreach (range(1, 5) as $n) {
+            $payloads[] = self::rawPayload(strtolower((string) Str::uuid()), ['orreryGen' => sprintf('%032d', $n), 'fill' => str_repeat('x', intdiv(BulkResolver::BATCH_BYTES, 2) - 1_000)]);
+        }
+
+        $this->statements = [];
+        $work = $this->app->make(BulkResolver::class)->observe(self::QUEUE, 'default', $payloads, 0);
+        self::assertNotNull($work);
+        $work();
+
+        self::assertSame(5, $this->mirrorCount());
+        self::assertSame(3, array_count_values($this->statements)['insert orrery_jobs'], 'Two payloads of half the limit share an insert.');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function kinds(): array
+    {
+        $kinds = array_values(array_unique($this->statements));
+        sort($kinds);
+
+        return $kinds;
+    }
+
+    private function onSqlite(): bool
+    {
+        return $this->testEnvironment()->driver === 'sqlite';
+    }
+}
