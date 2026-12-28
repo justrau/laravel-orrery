@@ -1143,8 +1143,10 @@ final class PackageSessionTest extends TestCase
         }
 
         $config->set('orrery.database', null);
-        $config->set('database.default', 'other_mirror');
-        self::assertSame(PackageSession::NAME_PREFIX.'other_mirror', $sessions->mirror()->getName());
+        $this->defineConnection('third_mirror', TestEnvironment::PRIMARY, []);
+        $sessions->mirror();
+        $config->set('database.default', 'third_mirror');
+        self::assertSame(PackageSession::NAME_PREFIX.'third_mirror', $sessions->mirror()->getName());
     }
 
     /**

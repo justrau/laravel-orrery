@@ -541,10 +541,9 @@ final class JobStore
             'updated_at' => $time,
         ] + Rules::reservationWorker($o) + $this->batchFill($connection, $o);
 
-        return $connection->table(self::TABLE)
+        return Generation::guard($connection->table(self::TABLE), $o->generation)
             ->where('uuid', $o->uuid)
             ->where('status', 'pending')
-            ->where('cycle_gen', $o->generation)
             ->where(static function (Builder $query) use ($o): void {
                 $query->where('job_id', $o->jobId)->orWhereNull('job_id');
             })
@@ -570,10 +569,9 @@ final class JobStore
         // (last_outcome_attempt > n) needs its history row, so it takes the
         // read-decide-write path. The order of the first three columns is the
         // evaluation order that MySQL needs (OutcomeAccounting::gapExpression()).
-        return $connection->table(self::TABLE)
+        return Generation::guard($connection->table(self::TABLE), $o->generation)
             ->where('uuid', $o->uuid)
             ->where('status', 'reserved')
-            ->where('cycle_gen', $o->generation)
             ->where('job_id', $o->jobId)
             ->where('attempts', $n)
             ->where('last_outcome_attempt', '<=', $n)
@@ -598,14 +596,12 @@ final class JobStore
      * completion of the current reservation of the first cycle: the affected
      * rows, or null when the fast statement does not apply. A later cycle
      * needs its history row, a counted outcome of the attempt its
-     * accounting, and an unknown runtime the row's reserved_at. A generation
-     * of another producer needs a comparison of its bytes (a MySQL collation
-     * folds case), and a batch id that is not plain a binding. They all take
-     * the read-decide-write path.
+     * accounting, an unknown runtime the row's reserved_at, and a batch id
+     * that is not plain a binding. They all take the read-decide-write path.
      */
     private function fastComplete(Observation $o): ?int
     {
-        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
+        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
             return null;
         }
 
@@ -625,11 +621,10 @@ final class JobStore
         $time = Clock::toDecimal($o->at);
         $n = $o->attempt;
 
-        return $connection->table(self::TABLE)
+        return Generation::guard($connection->table(self::TABLE), $o->generation)
             ->where('uuid', $o->uuid)
             ->where('status', 'reserved')
             ->where('cycle', 1)
-            ->where('cycle_gen', $o->generation)
             ->where('job_id', $o->jobId)
             ->where('attempts', $n)
             ->where('last_outcome_attempt', '<', $n)

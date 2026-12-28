@@ -104,7 +104,10 @@ final class CycleSummaries
             return false;
         }
 
-        $tx->table(JobStore::TABLE)->where('uuid', $uuid)->lockForUpdate()->first(['id']);
+        if ($tx->table(JobStore::TABLE)->where('uuid', $uuid)->lockForUpdate()->first(['id']) === null) {
+            // Removed meanwhile: no lock to write history under, and no job to write it for.
+            return null;
+        }
 
         $summary = $tx->table(self::TABLE)
             ->where('job_uuid', $uuid)

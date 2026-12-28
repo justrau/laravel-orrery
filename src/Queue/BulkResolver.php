@@ -7,13 +7,14 @@ use Generator;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Queue\DatabaseQueue as BaseDatabaseQueue;
-use Illuminate\Queue\TimeoutExceededException;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Lifecycle\Observation;
 use Justrau\Orrery\Maintenance\TickBudget;
 use Justrau\Orrery\Observation\CommitDeferral;
 use Justrau\Orrery\Observation\DeferredWork;
+use Justrau\Orrery\Observation\Generation;
 use Justrau\Orrery\Observation\PayloadIdentity;
 use Justrau\Orrery\Runtime\ErrorKinds;
 use Justrau\Orrery\Runtime\Hooks;
@@ -337,10 +338,11 @@ class BulkResolver
     }
 
     /**
-     * One batch: the observations that still go to observe(). An error that is
-     * not the mirror's connection (a data error, a deadlock, a lock timeout)
-     * gives them all, unreported: each row then reports its own, so nothing
-     * that is stored counts as dropped, and one locked row counts one timeout.
+     * One batch: the observations that still go to observe(). An error that a
+     * single row can cause (a value, a deadlock, a lock timeout) gives them
+     * all, unreported: each row then reports its own, so nothing that is
+     * stored counts as dropped, and one locked row counts one timeout. Any
+     * other error is reported, and the rows go to observe() too.
      *
      * @param  non-empty-list<Observation>  $observations
      * @return list<Observation>
@@ -350,11 +352,11 @@ class BulkResolver
         try {
             return $store->observeBulk($observations);
         } catch (Throwable $error) {
-            if ($error instanceof TimeoutExceededException || ErrorKinds::isMirrorDependency($error)) {
-                throw $error;
-            }
+            // SQLSTATE classes: data exception, integrity constraint, transaction rollback.
+            $ofOneRow = ErrorKinds::isMirrorTimeout($error)
+                || ($error instanceof QueryException && preg_match('/^(22|23|40)/', (string) $error->getCode()) === 1);
 
-            return $observations;
+            return $ofOneRow ? $observations : throw $error;
         }
     }
 
@@ -417,13 +419,19 @@ class BulkResolver
 
             $case = 'CASE uuid '.str_repeat('WHEN %s THEN %s ', count($rows)).'END';
 
-            $connection->table(JobStore::TABLE)
+            $query = $connection->table(JobStore::TABLE)
                 ->whereIn('uuid', array_keys($rows))
                 ->where('status', 'pending')
                 ->where('job_id_unresolved', true)
-                ->whereNull('job_id')
-                // Bound: a generation can come from a payload, and the SQL text reaches a report.
-                ->whereRaw('cycle_gen = CASE uuid '.str_repeat('WHEN ? THEN ? ', count($rows)).'END', $generations)
+                ->whereNull('job_id');
+
+            // Bound: a generation can come from a payload, and the SQL text reaches a report. Its bytes, as in Generation::guard().
+            $wanted = 'CASE uuid '.str_repeat('WHEN ? THEN ? ', count($rows)).'END';
+            Generation::foldsCase($query)
+                ? $query->whereRaw('CAST(cycle_gen AS BINARY) = CAST('.$wanted.' AS BINARY)', $generations)
+                : $query->whereRaw('cycle_gen = '.$wanted, $generations);
+
+            $query
                 ->update([
                     'cycle_first_job_id' => TrustedSql::expression('COALESCE(cycle_first_job_id, '.$case.')', ...$ids),
                     'job_id' => TrustedSql::expression($case, ...$ids),
@@ -749,7 +757,7 @@ class BulkResolver
         if ($generation === null) {
             $query->whereNull('cycle_gen');
         } else {
-            $query->where('cycle_gen', $generation);
+            Generation::guard($query, $generation);
         }
 
         return $query->update([

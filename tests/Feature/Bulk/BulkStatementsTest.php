@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Justrau\Orrery\Tests\Feature\Bulk;
 
+use Exception;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Str;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Lifecycle\Observation;
@@ -13,7 +15,11 @@ use Justrau\Orrery\Tests\Feature\Jobs\BasicJob;
 use Justrau\Orrery\Tests\Support\Fixtures\Performance\TaggedBudgetJob;
 use Justrau\Orrery\Tests\Support\FreshSchema;
 use Justrau\Orrery\Tests\Support\PackageStatements;
+use PDOException;
+use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionProperty;
 use RuntimeException;
+use Throwable;
 
 /**
  * The statements of one bulk() call on the mirror: they grow with the
@@ -147,23 +153,66 @@ final class BulkStatementsTest extends BulkTestCase
     /**
      * Rejects: a failed tag insert that leaves jobs without tags, or loses the batch.
      */
-    public function test_a_failed_tag_insert_stores_the_batch_row_by_row(): void
+    #[DataProvider('tagInsertErrors')]
+    public function test_a_failed_tag_insert_stores_the_batch_row_by_row(Throwable $error, bool $reported): void
     {
         $failed = false;
-        $this->app->make(PackageSession::class)->mirror()->beforeExecuting(static function (string $sql) use (&$failed): void {
+        $this->app->make(PackageSession::class)->mirror()->beforeExecuting(static function (string $sql) use (&$failed, $error): void {
             if (! $failed && str_contains($sql, 'orrery_job_tags')) {
                 $failed = true;
 
-                throw new RuntimeException('tag insert refused');
+                throw $error;
             }
         });
 
         $this->bulk(array_fill(0, 5, new TaggedBudgetJob));
 
         self::assertTrue($failed);
-        self::assertSame(0, self::dropped(), 'Every job is stored, so nothing is dropped.');
+        self::assertSame($reported ? 1 : 0, self::dropped(), 'An error that one row can cause is that row\'s to report.');
         self::assertCount(5, $this->assertPendingParity());
         self::assertSame(5 * count(TaggedBudgetJob::TAGS), $this->mirror()->table('orrery_job_tags')->count());
+    }
+
+    /**
+     * @return array<string, array{Throwable, bool}>
+     */
+    public static function tagInsertErrors(): array
+    {
+        $deadlock = new PDOException('SQLSTATE[40001]: Serialization failure');
+        (new ReflectionProperty(Exception::class, 'code'))->setValue($deadlock, '40001');
+
+        return [
+            'a deadlock' => [new QueryException('testing', 'insert into orrery_job_tags', [], $deadlock), false],
+            'an unexpected error' => [new RuntimeException('tag insert refused'), true],
+        ];
+    }
+
+    /**
+     * Two publications of one uuid whose generations differ only by case; the
+     * row is of the second one.
+     *
+     * Rejects: a resolution that tries only the first publication, or takes one generation for the other.
+     */
+    public function test_the_row_of_a_later_publication_gets_its_own_job(): void
+    {
+        $uuid = strtolower((string) Str::uuid());
+        $floor = (int) $this->q()->table('jobs')->max('id');
+        $payloads = [];
+
+        foreach (['UP', 'up'] as $n) {
+            $payloads[] = $payload = self::rawPayload($uuid, ['orreryGen' => $n]);
+            $ids[] = (int) $this->q()->table('jobs')->insertGetId(['queue' => 'default', 'payload' => $payload, 'attempts' => 0, 'reserved_at' => null, 'available_at' => time(), 'created_at' => time()]);
+        }
+
+        $push = Observation::fromPayload(Observation::BULK_PUSH, $payloads[1], self::QUEUE, 'default', ['instrumented' => true, 'bulkFloor' => $floor]);
+        self::assertNotNull($push);
+        self::assertTrue($this->app->make(JobStore::class)->observe($push)->applied);
+
+        $work = $this->app->make(BulkResolver::class)->observe(self::QUEUE, 'default', $payloads, $floor);
+        self::assertNotNull($work);
+        $work();
+
+        self::assertSame(['up', $ids[1]], [$this->rowOrFail($uuid)->cycle_gen, (int) $this->rowOrFail($uuid)->job_id]);
     }
 
     /**
