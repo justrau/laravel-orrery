@@ -32,7 +32,7 @@ final class FailurePathBudgetTest extends TestCase
     use CapturingFailer;
 
     /**
-     * The failing attempt on the mirror (17 round trips): the failure (F1:
+     * The failing attempt on the mirror (14 round trips): the failure (F1:
      * Laravel's JobFailed comes first; the row read, one package transaction
      * with its guarded update, the history insert and its bound), the
      * binding of the new record (provider_id and provider_target, one
@@ -40,9 +40,9 @@ final class FailurePathBudgetTest extends TestCase
      * read, one package transaction).
      */
     private const FAILING_ATTEMPT = [
-        'select orrery_jobs', 'begin', 'update orrery_jobs', 'select orrery_jobs', 'insert orrery_job_history', 'select orrery_job_history', 'update orrery_jobs', 'commit',
+        'select orrery_jobs', 'begin', 'update orrery_jobs', 'insert orrery_job_history', 'select orrery_job_history', 'update orrery_jobs', 'commit',
         'update orrery_jobs',
-        'select orrery_jobs', 'begin', 'update orrery_jobs', 'select orrery_jobs', 'insert orrery_job_history', 'select orrery_job_history', 'select orrery_job_history', 'commit',
+        'select orrery_jobs', 'begin', 'update orrery_jobs', 'insert orrery_job_history', 'select orrery_job_history', 'commit',
     ];
 
     /** The failing attempt by engine: Postgres's first history insert returns its id. */
@@ -51,9 +51,9 @@ final class FailurePathBudgetTest extends TestCase
         'mysql' => self::FAILING_ATTEMPT,
         'mariadb' => self::FAILING_ATTEMPT,
         'pgsql' => [
-            'select orrery_jobs', 'begin', 'update orrery_jobs', 'select orrery_jobs', 'insert orrery_job_history returning', 'select orrery_job_history', 'update orrery_jobs', 'commit',
+            'select orrery_jobs', 'begin', 'update orrery_jobs', 'insert orrery_job_history returning', 'select orrery_job_history', 'update orrery_jobs', 'commit',
             'update orrery_jobs',
-            'select orrery_jobs', 'begin', 'update orrery_jobs', 'select orrery_jobs', 'insert orrery_job_history', 'select orrery_job_history', 'select orrery_job_history', 'commit',
+            'select orrery_jobs', 'begin', 'update orrery_jobs', 'insert orrery_job_history', 'select orrery_job_history', 'commit',
         ],
     ];
 
@@ -153,7 +153,7 @@ final class FailurePathBudgetTest extends TestCase
 
         $driver = $this->testEnvironment()->driver;
         self::assertSame(['update orrery_jobs'], $this->trips['reserve'], 'the reservation');
-        self::assertCount(17, $this->trips['fail'], 'the failing attempt in total: '.json_encode($this->trips['fail']));
+        self::assertCount(14, $this->trips['fail'], 'the failing attempt in total: '.json_encode($this->trips['fail']));
         self::assertSame(self::MIRROR[$driver], $this->trips['fail'], 'the failing attempt on the mirror');
         self::assertSame(self::FAILED_TABLE[$driver], $this->failedTable, 'the statements on the failed-job table');
 

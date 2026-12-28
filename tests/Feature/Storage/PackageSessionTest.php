@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Justrau\Orrery\Tests\Feature\Storage;
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\MySqlConnector;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
@@ -517,6 +518,103 @@ final class PackageSessionTest extends TestCase
     }
 
     /**
+     * A server-side prepare is a round trip of its own, so it doubles the
+     * cost of every package statement.
+     *
+     * Rejects: Laravel's native prepares on a package session, an application's explicit choice that the package overrides, or an integer that comes back as a string.
+     */
+    public function test_a_mysql_package_statement_costs_one_round_trip(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $options = (array) $this->app['config']->get('database.connections.'.TestEnvironment::PRIMARY.'.options', []);
+        $this->defineConnection('native_prepares', TestEnvironment::PRIMARY, ['options' => [PDO::ATTR_EMULATE_PREPARES => false] + $options]);
+        $this->defineConnection('factory_prepares', TestEnvironment::PRIMARY);
+        PackageSession::usePdoFactoryForTesting(fn (string $name, array $config): ?PDO => $name === PackageSession::NAME_PREFIX.'factory_prepares' ? $this->rawPdo($config) : null);
+        $prepares = static fn (Connection $session): int => (int) $session->selectOne("show session status like 'Com_stmt_prepare'")->Value;
+
+        foreach ([TestEnvironment::PRIMARY => false, 'factory_prepares' => false, 'native_prepares' => true] as $name => $native) {
+            $session = $this->packageSession()->for($name);
+            $before = $prepares($session);
+            $row = $session->selectOne('select ? as number, ? as text, 5000000000 as large, 1.5e0 as fraction', [7, "a'b\\c?"]);
+
+            self::assertSame($native, $prepares($session) > $before, $name);
+            self::assertSame([7, "a'b\\c?", 5_000_000_000, 1.5], [$row->number, $row->text, $row->large, $row->fraction], $name);
+        }
+
+        self::assertFalse((bool) $this->app['db']->connection(TestEnvironment::PRIMARY)->getPdo()->getAttribute(PDO::ATTR_EMULATE_PREPARES), 'The application keeps its native prepares.');
+    }
+
+    /**
+     * In gbk, 0xBF 0x5C is one character. PDO, which knows only the charset
+     * of the handshake, escapes the quote of 0xBF 0x27 to 0xBF 0x5C 0x27, and
+     * the server then reads that quote as the end of the value.
+     *
+     * Rejects: values that PDO escapes on a session of such a charset, set by the configuration or by the init command.
+     */
+    public function test_a_charset_that_hides_a_backslash_keeps_native_prepares(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $options = (array) $this->app['config']->get('database.connections.'.TestEnvironment::PRIMARY.'.options', []);
+        $this->defineConnection('gbk_charset', TestEnvironment::PRIMARY, ['charset' => 'gbk', 'collation' => 'gbk_chinese_ci']);
+        $this->defineConnection('gbk_init', TestEnvironment::PRIMARY, ['charset' => null, 'collation' => null, 'options' => [PackageSession::mysqlInitCommandAttribute() => 'SET NAMES gbk'] + $options]);
+
+        foreach (['gbk_charset', 'gbk_init'] as $name) {
+            $session = $this->packageSession()->for($name);
+
+            self::assertSame('gbk', $session->scalar('select @@character_set_client'), "The control: {$name} speaks gbk.");
+            self::assertSame(0, (int) $session->scalar('select count(*) from (select 1 as n) as t where (1 = 0 and n = ?)', ["\xBF') or 1 = 1 -- "]), $name);
+            self::assertFalse((bool) $session->getPdo()->getAttribute(PDO::ATTR_EMULATE_PREPARES), $name);
+        }
+    }
+
+    /**
+     * A server whose default charset is gbk greets PDO with gbk, and Laravel's
+     * SET NAMES utf8mb4 does not reach PDO's escaping.
+     *
+     * Rejects: a session that escapes on the client without the charset in its DSN, or that names one to PDO which the server does not use.
+     */
+    public function test_a_session_that_escapes_on_the_client_names_its_charset_to_pdo(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $this->defineConnection('gbk_dsn', TestEnvironment::PRIMARY, ['charset' => 'gbk', 'collation' => 'gbk_chinese_ci']);
+        $this->defineConnection('no_charset_dsn', TestEnvironment::PRIMARY, ['charset' => null, 'collation' => null]);
+        $this->defineConnection('unknown_dsn', TestEnvironment::PRIMARY, ['charset' => 'greek', 'collation' => 'greek_general_ci']);
+        $dsns = [];
+        PackageSession::useConnectAttemptForTesting(static function (string $dsn, array $options) use (&$dsns): ?PDO {
+            $dsns[] = [preg_match('/;charset=(\w+)$/', $dsn, $match) === 1 ? $match[1] : null, (bool) $options[PDO::ATTR_EMULATE_PREPARES]];
+
+            return null;
+        });
+        PackageSession::releaseAll();
+
+        foreach ([TestEnvironment::PRIMARY, 'gbk_dsn', 'no_charset_dsn', 'unknown_dsn'] as $name) {
+            $this->packageSession()->for($name)->scalar('select 1');
+        }
+
+        self::assertSame([['utf8mb4', true], ['gbk', false], [null, false], [null, false]], $dsns);
+
+        // In gbk, the byte before the quote takes the backslash of a quote that PDO escapes for another charset.
+        $value = "\xBF' or 1 = 1 -- ";
+        $gbk = $this->packageSession()->for('gbk_dsn');
+        self::assertSame(0, (int) $gbk->scalar('select count(*) from (select 1 as n) as t where 1 = 0 and n = '.$gbk->getPdo()->quote($value)));
+    }
+
+    /**
+     * Rejects: escaping on the client over a connector that does not name the charset to PDO.
+     */
+    public function test_an_application_connector_keeps_native_prepares(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $driver = (string) $this->app['config']->get('database.connections.'.TestEnvironment::PRIMARY.'.driver');
+        $this->app->bind("db.connector.{$driver}", static fn (): MySqlConnector => new MySqlConnector);
+        $this->defineConnection('own_connector', TestEnvironment::PRIMARY, []);
+
+        $session = $this->packageSession()->for('own_connector');
+
+        self::assertFalse((bool) $session->getPdo()->getAttribute(PDO::ATTR_EMULATE_PREPARES));
+    }
+
+    /**
      * The direct-session variant of the worker test. The table-lock part
      * runs on the test bound (1 s); the metadata-lock part keeps the
      * production value, and it is the one MySQL test that waits for it.
@@ -1014,6 +1112,41 @@ final class PackageSessionTest extends TestCase
         PackageSession::releaseAll();
 
         self::assertTrue($sessions->mirror()->getSchemaBuilder()->hasTable('orrery_settings'), 'releaseAll() never closes an in-memory database.');
+    }
+
+    /**
+     * mirror() keeps its last server session while the configuration is the same.
+     *
+     * Rejects: a kept session that outlives a new timeout, another default connection, another orrery.database, or releaseAll().
+     */
+    public function test_the_mirror_follows_every_change_of_its_configuration(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb', 'pgsql');
+        $this->defineConnection('other_mirror', TestEnvironment::PRIMARY, []);
+        $sessions = $this->packageSession();
+        $config = $this->app['config'];
+        $seen = [$sessions->mirror()];
+        self::assertSame($seen[0], $sessions->mirror());
+
+        foreach ([
+            static fn () => $config->set('orrery.sessions.statement_timeout_ms', 4321),
+            static fn () => $config->set('orrery.database', 'other_mirror'),
+            static fn () => $config->set('database.connections.other_mirror.application_name', 'changed'),
+            static fn () => PackageSession::releaseAll(),
+        ] as $step => $change) {
+            $change();
+            $next = $sessions->mirror();
+            self::assertNotContains($next, $seen, "step {$step} kept an old session");
+            self::assertSame($next, $sessions->mirror());
+            self::assertSame(1, (int) $next->scalar('select 1'));
+            $seen[] = $next;
+        }
+
+        $config->set('orrery.database', null);
+        $this->defineConnection('third_mirror', TestEnvironment::PRIMARY, []);
+        $sessions->mirror();
+        $config->set('database.default', 'third_mirror');
+        self::assertSame(PackageSession::NAME_PREFIX.'third_mirror', $sessions->mirror()->getName());
     }
 
     /**
