@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Changed
+
+- **A bulk dispatch costs a few statements, not two or five per job.** `Queue::bulk()` and `Bus::batch()` now store the rows of up to 250 jobs in one insert. A bulk of 1,000 jobs sends 10 statements on MySQL, MariaDB and Postgres (22 when the jobs have tags) where it sent about 2,000 (5,000).
+
 ## [0.5.7] - 2026-12-19
 
 ### Fixed

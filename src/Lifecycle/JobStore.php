@@ -93,6 +93,12 @@ final class JobStore
 
     public const MAX_ATTEMPTS = 3;
 
+    /** The rows of one insert of observeBulk(). */
+    private const INSERT_ROWS = 1_000;
+
+    /** The values of one SQLite statement, the limit of SQLite before 3.32. */
+    private const SQLITE_VALUES = 999;
+
     /** The hold point after the olderCycle lookup, before the transaction that applies the evidence to the summary. */
     public const BEFORE_OLDER_EVIDENCE = 'store.before_older_evidence';
 
@@ -219,6 +225,119 @@ final class JobStore
         Degradation::dropped('store:'.$o->kind);
 
         return new StoreOutcome($decision->rule, false);
+    }
+
+    /**
+     * The bulkPush rows of one batch in one insert, and their tag rows in a
+     * second one (on SQLite in inserts of at most 999 values). The caller
+     * bounds the batch. Returns the observations that
+     * the insert did not settle, for observe(): a row that existed already
+     * (a worker reserved the job first, or a repeat after a lost
+     * acknowledgement that has moved on since).
+     *
+     * A batch without tags runs in autocommit, like one untagged push. With
+     * tags, both inserts share one package transaction, so a job is never
+     * stored without its tags.
+     *
+     * @param  non-empty-list<Observation>  $observations  of the kind BULK_PUSH, each with its own uuid
+     * @return list<Observation>
+     */
+    public function observeBulk(array $observations): array
+    {
+        $rows = [];
+        $tags = [];
+
+        foreach ($observations as $observation) {
+            $rows[$observation->uuid] = Rules::decide(null, $observation)->set;
+            $tags[$observation->uuid] = Rules::tagsOf($observation)['tags'];
+        }
+
+        $tags = array_filter($tags);
+
+        if ($tags !== []) {
+            // Before the transaction begins: two autocommit reads.
+            $snapshot = $this->monitoring->snapshot();
+
+            foreach ($tags as $uuid => $names) {
+                $rows[$uuid]['monitored'] = array_intersect_key($snapshot['tags'], array_flip($names)) !== [];
+                $rows[$uuid]['monitor_version'] = $snapshot['version'];
+            }
+        }
+
+        $insert = static function (Connection $connection) use ($observations, $rows, $tags): array {
+            $inserted = 0;
+
+            foreach (self::insertChunks($connection, array_values($rows)) as $chunk) {
+                $inserted += $connection->table(self::TABLE)->insertOrIgnore($chunk);
+            }
+
+            $unsettled = $inserted < count($rows) ? self::unsettledBulkRows($connection, $observations) : [];
+            $tagRows = [];
+
+            foreach (array_diff_key($tags, $unsettled) as $uuid => $names) {
+                foreach ($names as $tag) {
+                    $tagRows[] = ['tag' => $tag, 'job_uuid' => $uuid, 'pushed_at' => $rows[$uuid]['pushed_at']];
+                }
+            }
+
+            foreach (self::insertChunks($connection, $tagRows) as $chunk) {
+                $connection->table('orrery_job_tags')->insertOrIgnore($chunk);
+            }
+
+            return array_values($unsettled);
+        };
+
+        $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+
+        return $tags === [] ? $insert($connection) : $this->transactions->run($connection, $insert);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows  with the same columns
+     * @return list<list<array<string, mixed>>>
+     */
+    private static function insertChunks(Connection $connection, array $rows): array
+    {
+        if ($rows === []) {
+            return [];
+        }
+
+        $size = $connection->getDriverName() === 'sqlite' ? intdiv(self::SQLITE_VALUES, max(1, count($rows[0]))) : self::INSERT_ROWS;
+
+        return array_chunk($rows, max(1, $size));
+    }
+
+    /**
+     * The observations whose row is not exactly what their insert writes: a
+     * `pending`, unresolved row of their generation and floor.
+     *
+     * @param  list<Observation>  $observations
+     * @return array<string, Observation> by uuid
+     */
+    private static function unsettledBulkRows(Connection $connection, array $observations): array
+    {
+        $unsettled = [];
+
+        foreach ($observations as $observation) {
+            $unsettled[$observation->uuid] = $observation;
+        }
+
+        $rows = $connection->table(self::TABLE)
+            ->whereIn('uuid', array_keys($unsettled))
+            ->where('status', 'pending')
+            ->where('job_id_unresolved', true)
+            ->whereNull('job_id')
+            ->get(['uuid', 'cycle_gen', 'bulk_floor_id']);
+
+        foreach ($rows as $row) {
+            $observation = $unsettled[(string) $row->uuid] ?? null;
+
+            if ($observation !== null && $row->cycle_gen === $observation->generation && (int) $row->bulk_floor_id === $observation->bulkFloor) {
+                unset($unsettled[(string) $row->uuid]);
+            }
+        }
+
+        return $unsettled;
     }
 
     /**
