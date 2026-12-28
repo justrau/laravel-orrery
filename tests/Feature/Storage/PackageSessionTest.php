@@ -567,6 +567,32 @@ final class PackageSessionTest extends TestCase
     }
 
     /**
+     * A server whose default charset is gbk greets PDO with gbk, and Laravel's
+     * SET NAMES utf8mb4 does not reach PDO's escaping.
+     *
+     * Rejects: a session that escapes on the client without the charset in its DSN, or that names one to PDO which the server does not use.
+     */
+    public function test_a_session_that_escapes_on_the_client_names_its_charset_to_pdo(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $this->defineConnection('gbk_dsn', TestEnvironment::PRIMARY, ['charset' => 'gbk', 'collation' => 'gbk_chinese_ci']);
+        $this->defineConnection('no_charset_dsn', TestEnvironment::PRIMARY, ['charset' => null, 'collation' => null]);
+        $dsns = [];
+        PackageSession::useConnectAttemptForTesting(static function (string $dsn, array $options) use (&$dsns): ?PDO {
+            $dsns[] = [preg_match('/;charset=(\w+)$/', $dsn, $match) === 1 ? $match[1] : null, (bool) $options[PDO::ATTR_EMULATE_PREPARES]];
+
+            return null;
+        });
+        PackageSession::releaseAll();
+
+        foreach ([TestEnvironment::PRIMARY, 'gbk_dsn', 'no_charset_dsn'] as $name) {
+            $this->packageSession()->for($name)->scalar('select 1');
+        }
+
+        self::assertSame([['utf8mb4', true], [null, false], [null, false]], $dsns);
+    }
+
+    /**
      * The direct-session variant of the worker test. The table-lock part
      * runs on the test bound (1 s); the metadata-lock part keeps the
      * production value, and it is the one MySQL test that waits for it.
