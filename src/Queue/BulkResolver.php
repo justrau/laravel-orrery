@@ -322,8 +322,13 @@ class BulkResolver
                 $id = $matches[BulkBatch::key($observation)] ?? null;
 
                 if ($id !== null) {
-                    // A repeated uuid: the first insert made the row, the later ones were ignored.
-                    $wanted[$observation->uuid] ??= [$observation->generation, $id];
+                    if (isset($wanted[$observation->uuid])) {
+                        // A repeated uuid: each publication is tried, in insert order.
+                        $this->resolveRows($wanted);
+                        $wanted = [];
+                    }
+
+                    $wanted[$observation->uuid] = [$observation->generation, $id];
                 }
             }
 
@@ -387,30 +392,27 @@ class BulkResolver
 
     /**
      * resolveRow() for many rows: one guarded update per BATCH_ROWS rows. A
-     * row without a plain generation (the package's own are) takes
-     * resolveRow(), because the statement holds the generations as text, and
-     * a statement can reach a report.
+     * row without a generation takes resolveRow().
      *
      * @param  array<string, array{?string, int}>  $wanted  [generation, jobs.id] by uuid
      */
     private function resolveRows(array $wanted): void
     {
-        $plain = array_filter($wanted, static fn (array $row): bool => $row[0] !== null && preg_match('/^[A-Za-z0-9-]{1,64}$/D', $row[0]) === 1);
+        $stamped = array_filter($wanted, static fn (array $row): bool => $row[0] !== null);
 
-        foreach (array_diff_key($wanted, $plain) as $uuid => [$generation, $id]) {
+        foreach (array_diff_key($wanted, $stamped) as $uuid => [$generation, $id]) {
             $this->resolveRow($uuid, $generation, $id);
         }
 
         $connection = Container::getInstance()->make(PackageSession::class)->mirror();
 
-        foreach (array_chunk($plain, self::BATCH_ROWS, true) as $rows) {
+        foreach (array_chunk($stamped, self::BATCH_ROWS, true) as $rows) {
             $ids = [];
             $generations = [];
 
             foreach ($rows as $uuid => [$generation, $id]) {
-                $escaped = EscapedValue::of($connection, $uuid);
-                array_push($ids, $escaped, $id);
-                array_push($generations, $escaped, EscapedValue::of($connection, $generation));
+                array_push($ids, EscapedValue::of($connection, $uuid), $id);
+                array_push($generations, $uuid, $generation);
             }
 
             $case = 'CASE uuid '.str_repeat('WHEN %s THEN %s ', count($rows)).'END';
@@ -420,7 +422,8 @@ class BulkResolver
                 ->where('status', 'pending')
                 ->where('job_id_unresolved', true)
                 ->whereNull('job_id')
-                ->where('cycle_gen', TrustedSql::expression($case, ...$generations))
+                // Bound: a generation can come from a payload, and the SQL text reaches a report.
+                ->whereRaw('cycle_gen = CASE uuid '.str_repeat('WHEN ? THEN ? ', count($rows)).'END', $generations)
                 ->update([
                     'cycle_first_job_id' => TrustedSql::expression('COALESCE(cycle_first_job_id, '.$case.')', ...$ids),
                     'job_id' => TrustedSql::expression($case, ...$ids),

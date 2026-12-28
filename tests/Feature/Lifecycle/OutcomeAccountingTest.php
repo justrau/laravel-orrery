@@ -81,7 +81,7 @@ final class OutcomeAccountingTest extends CycleTestCase
 
         foreach (['rule', 'fast'] as $path) {
             $uuid = $this->uuid();
-            $this->observe('push', $uuid, ['jobId' => 10, 'at' => 1_000.0]);
+            $this->observe('push', $uuid, ['jobId' => 10, 'at' => 1_000.0], array_intersect_key($before[0][1]['payload'] ?? [], ['orreryGen' => true]));
 
             foreach ($before as $i => [$kind, $fields]) {
                 if ($kind === 'unknown') {
@@ -135,6 +135,8 @@ final class OutcomeAccountingTest extends CycleTestCase
             'another job id' => [[$reserve], ['jobId' => 9, 'attempt' => 1], 'completed', false],
             'a row that reconciliation marked unknown' => [[$reserve, ['unknown', []]], ['jobId' => 10, 'attempt' => 1], 'completed', false],
             'the second cycle' => [[$reserve, ['fail', ['jobId' => 10, 'attempt' => 1]], ['reserve', ['jobId' => 20, 'attempt' => 1, 'payload' => $retry]]], ['jobId' => 20, 'attempt' => 1, 'payload' => $retry], 'completed', false],
+            'a generation of another producer that differs by case' => [[['reserve', ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => 'Other']]]], ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => 'OTHER']], 'reserved', false],
+            'a batch id that is not plain' => [[$reserve], ['jobId' => 10, 'attempt' => 1, 'payload' => ['data' => ['batchId' => 'run_1']]], 'completed', false],
             'an older generation' => [[$reserve], ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => str_repeat('0', 32)]], 'reserved', false],
         ];
     }

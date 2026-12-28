@@ -127,7 +127,7 @@ final class BulkStatementsTest extends BulkTestCase
 
         self::assertSame(40, $this->mirrorCount());
         self::assertSame(40, $this->mirror()->table('orrery_job_tags')->count());
-        self::assertLessThan(20, count($this->statements));
+        self::assertLessThan(40, count($this->statements), 'Row by row, 40 jobs with a tag take about 200.');
 
         foreach ($payloads as $n => $payload) {
             $row = $this->rowOrFail(self::uuidOf($payload));
@@ -164,6 +164,63 @@ final class BulkStatementsTest extends BulkTestCase
         self::assertSame(0, self::dropped(), 'Every job is stored, so nothing is dropped.');
         self::assertCount(5, $this->assertPendingParity());
         self::assertSame(5 * count(TaggedBudgetJob::TAGS), $this->mirror()->table('orrery_job_tags')->count());
+    }
+
+    /**
+     * Rejects: tag rows of an ignored insert, written to the job of the insert before it.
+     */
+    public function test_an_ignored_insert_adds_no_tags_to_the_row_that_exists(): void
+    {
+        [$repeated, $other] = [strtolower((string) Str::uuid()), strtolower((string) Str::uuid())];
+        $generation = str_repeat('a', 32);
+        $payloads = [
+            self::rawPayload($repeated, ['orreryGen' => $generation]),
+            self::rawPayload($repeated, ['orreryGen' => $generation, 'tags' => ['watched']]),
+            self::rawPayload($other, ['orreryGen' => str_repeat('b', 32), 'tags' => ['mine']]),
+        ];
+
+        $work = $this->app->make(BulkResolver::class)->observe(self::QUEUE, 'default', $payloads, 0);
+        self::assertNotNull($work);
+        $work();
+
+        self::assertSame([[$other, 'mine']], $this->mirror()->table('orrery_job_tags')->get(['job_uuid', 'tag'])->map(static fn (object $row): array => [$row->job_uuid, $row->tag])->all());
+        self::assertNull($this->rowOrFail($repeated)->monitor_version);
+    }
+
+    /**
+     * Rejects: jobs without tags that a worker waits for behind the tag rows of other jobs.
+     */
+    public function test_jobs_without_tags_are_stored_before_the_transaction_of_the_tagged_ones(): void
+    {
+        $this->bulk([new TaggedBudgetJob, new BasicJob, new TaggedBudgetJob, new BasicJob]);
+
+        self::assertSame(
+            ['insert orrery_jobs', 'begin', 'insert orrery_jobs', 'insert orrery_job_tags', 'commit', 'update orrery_jobs'],
+            array_values(array_filter($this->statements, static fn (string $statement): bool => ! str_starts_with($statement, 'select'))),
+        );
+        $this->assertPendingParity();
+    }
+
+    /**
+     * Rejects: a generation of another producer in the SQL text, which a failure report shows.
+     */
+    public function test_the_resolving_update_binds_the_generations(): void
+    {
+        $uuid = strtolower((string) Str::uuid());
+        $payload = self::rawPayload($uuid, ['orreryGen' => 'leak-1']);
+        $floor = (int) $this->q()->table('jobs')->max('id');
+        $id = (int) $this->q()->table('jobs')->insertGetId(['queue' => 'default', 'payload' => $payload, 'attempts' => 0, 'reserved_at' => null, 'available_at' => time(), 'created_at' => time()]);
+        $sql = [];
+        PackageStatements::listen($this->app, static function (string $kind, string $statement) use (&$sql): void {
+            $sql[] = $statement;
+        });
+
+        $work = $this->app->make(BulkResolver::class)->observe(self::QUEUE, 'default', [$payload], $floor);
+        self::assertNotNull($work);
+        $work();
+
+        self::assertSame($id, (int) $this->rowOrFail($uuid)->job_id);
+        self::assertStringNotContainsString('leak-1', implode("\n", $sql));
     }
 
     /**

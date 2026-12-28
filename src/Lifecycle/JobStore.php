@@ -8,6 +8,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Expression;
 use Justrau\Orrery\Failures\GroupKey;
 use Justrau\Orrery\Monitoring\MonitoredTagCache;
+use Justrau\Orrery\Observation\Generation;
 use Justrau\Orrery\Retry\RetryFinalizer;
 use Justrau\Orrery\Runtime\Degradation;
 use Justrau\Orrery\Runtime\Hooks;
@@ -228,15 +229,15 @@ final class JobStore
     }
 
     /**
-     * The bulkPush rows of one batch in one insert, and their tag rows in a
-     * second one (on SQLite in inserts of at most 999 values). The caller
-     * bounds the batch. Returns the observations that
-     * the insert did not settle, for observe(): a row that existed already
-     * (a worker reserved the job first, or a repeat after a lost
-     * acknowledgement that has moved on since).
+     * The bulkPush rows of one batch in a few inserts (on SQLite, inserts of
+     * at most 999 values). The caller bounds the batch. Returns the
+     * observations that the inserts did not settle, for observe(): a row that
+     * existed already (a worker reserved the job first, or a repeat after a
+     * lost acknowledgement that has moved on since).
      *
-     * A batch without tags runs in autocommit, like one untagged push. With
-     * tags, both inserts share one package transaction, so a job is never
+     * Jobs without tags go first, in autocommit, like one untagged push: no
+     * worker waits for them behind the tag rows of other jobs. Jobs with tags
+     * and their tag rows share one package transaction, so a job is never
      * stored without its tags.
      *
      * @param  non-empty-list<Observation>  $observations  of the kind BULK_PUSH, each with its own uuid
@@ -244,52 +245,104 @@ final class JobStore
      */
     public function observeBulk(array $observations): array
     {
-        $rows = [];
-        $tags = [];
+        $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+        $untagged = [];
+        $tagged = [];
 
         foreach ($observations as $observation) {
-            $rows[$observation->uuid] = Rules::decide(null, $observation)->set;
-            $tags[$observation->uuid] = Rules::tagsOf($observation)['tags'];
+            Rules::tagsOf($observation)['tags'] === [] ? $untagged[$observation->uuid] = $observation : $tagged[$observation->uuid] = $observation;
         }
 
-        $tags = array_filter($tags);
+        $unsettled = [];
 
-        if ($tags !== []) {
-            // Before the transaction begins: two autocommit reads.
-            $snapshot = $this->monitoring->snapshot();
+        if ($untagged !== []) {
+            $rows = array_map(static fn (Observation $o): array => Rules::decide(null, $o)->set, array_values($untagged));
 
-            foreach ($tags as $uuid => $names) {
-                $rows[$uuid]['monitored'] = array_intersect_key($snapshot['tags'], array_flip($names)) !== [];
-                $rows[$uuid]['monitor_version'] = $snapshot['version'];
+            if (self::insertRows($connection, self::TABLE, $rows) < count($rows)) {
+                $unsettled = self::unsettledBulkRows($connection, $untagged);
             }
         }
 
-        $insert = static function (Connection $connection) use ($observations, $rows, $tags): array {
-            $inserted = 0;
+        return $tagged === [] ? array_values($unsettled) : [...array_values($unsettled), ...$this->observeTaggedBulk($connection, $tagged)];
+    }
 
-            foreach (self::insertChunks($connection, array_values($rows)) as $chunk) {
-                $inserted += $connection->table(self::TABLE)->insertOrIgnore($chunk);
+    /**
+     * The jobs with tags of observeBulk(). A tag row is written only for a
+     * job row that its transaction inserted: when the insert ignores a row,
+     * the transaction rolls back and runs once more without the rows that
+     * exist. A row that appears in between sends the batch to observe().
+     *
+     * @param  non-empty-array<string, Observation>  $observations  by uuid
+     * @return list<Observation>
+     */
+    private function observeTaggedBulk(Connection $connection, array $observations): array
+    {
+        // Before the transaction begins: two autocommit reads.
+        $snapshot = $this->monitoring->snapshot();
+
+        if ($this->insertTagged($connection, $observations, $snapshot)) {
+            return [];
+        }
+
+        $existing = array_flip($connection->table(self::TABLE)->whereIn('uuid', array_keys($observations))->pluck('uuid')->map(static fn (mixed $uuid): string => (string) $uuid)->all());
+        $new = array_diff_key($observations, $existing);
+
+        return array_values($new === [] || ! $this->insertTagged($connection, $new, $snapshot) ? $observations : array_intersect_key($observations, $existing));
+    }
+
+    /**
+     * All the rows and their tags in one package transaction, or nothing
+     * (false) when one of the rows existed.
+     *
+     * @param  non-empty-array<string, Observation>  $observations  by uuid
+     * @param  array{tags: array<string, mixed>, version: mixed}  $snapshot
+     */
+    private function insertTagged(Connection $connection, array $observations, array $snapshot): bool
+    {
+        $rows = [];
+        $tagRows = [];
+
+        foreach ($observations as $uuid => $observation) {
+            $set = Rules::decide(null, $observation)->set;
+            $tags = Rules::tagsOf($observation)['tags'];
+            $rows[] = [
+                'monitored' => array_intersect_key($snapshot['tags'], array_flip($tags)) !== [],
+                'monitor_version' => $snapshot['version'],
+            ] + $set;
+
+            foreach ($tags as $tag) {
+                $tagRows[] = ['tag' => $tag, 'job_uuid' => $uuid, 'pushed_at' => $set['pushed_at']];
             }
+        }
 
-            $unsettled = $inserted < count($rows) ? self::unsettledBulkRows($connection, $observations) : [];
-            $tagRows = [];
-
-            foreach (array_diff_key($tags, $unsettled) as $uuid => $names) {
-                foreach ($names as $tag) {
-                    $tagRows[] = ['tag' => $tag, 'job_uuid' => $uuid, 'pushed_at' => $rows[$uuid]['pushed_at']];
+        try {
+            $this->transactions->run($connection, static function (Connection $tx) use ($rows, $tagRows): void {
+                if (self::insertRows($tx, self::TABLE, $rows) < count($rows)) {
+                    throw new BulkRowsExisted;
                 }
-            }
 
-            foreach (self::insertChunks($connection, $tagRows) as $chunk) {
-                $connection->table('orrery_job_tags')->insertOrIgnore($chunk);
-            }
+                self::insertRows($tx, 'orrery_job_tags', $tagRows);
+            });
+        } catch (BulkRowsExisted) {
+            return false;
+        }
 
-            return array_values($unsettled);
-        };
+        return true;
+    }
 
-        $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+    /**
+     * @param  list<array<string, mixed>>  $rows  with the same columns
+     * @return int the inserted rows
+     */
+    private static function insertRows(Connection $connection, string $table, array $rows): int
+    {
+        $inserted = 0;
 
-        return $tags === [] ? $insert($connection) : $this->transactions->run($connection, $insert);
+        foreach (self::insertChunks($connection, $rows) as $chunk) {
+            $inserted += $connection->table($table)->insertOrIgnore($chunk);
+        }
+
+        return $inserted;
     }
 
     /**
@@ -311,16 +364,12 @@ final class JobStore
      * The observations whose row is not exactly what their insert writes: a
      * `pending`, unresolved row of their generation and floor.
      *
-     * @param  list<Observation>  $observations
+     * @param  array<string, Observation>  $observations  by uuid
      * @return array<string, Observation> by uuid
      */
     private static function unsettledBulkRows(Connection $connection, array $observations): array
     {
-        $unsettled = [];
-
-        foreach ($observations as $observation) {
-            $unsettled[$observation->uuid] = $observation;
-        }
+        $unsettled = $observations;
 
         $rows = $connection->table(self::TABLE)
             ->whereIn('uuid', array_keys($unsettled))
@@ -549,12 +598,14 @@ final class JobStore
      * completion of the current reservation of the first cycle: the affected
      * rows, or null when the fast statement does not apply. A later cycle
      * needs its history row, a counted outcome of the attempt its
-     * accounting, and an unknown runtime the row's reserved_at: they take
+     * accounting, and an unknown runtime the row's reserved_at. A generation
+     * of another producer needs a comparison of its bytes (a MySQL collation
+     * folds case), and a batch id that is not plain a binding. They all take
      * the read-decide-write path.
      */
     private function fastComplete(Observation $o): ?int
     {
-        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
+        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
             return null;
         }
 
@@ -565,6 +616,12 @@ final class JobStore
         }
 
         $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+        $batch = $this->batchFill($connection, $o);
+
+        if ($batch === [] && Rules::batchIdOf($o) !== null) {
+            return null;
+        }
+
         $time = Clock::toDecimal($o->at);
         $n = $o->attempt;
 
@@ -586,7 +643,7 @@ final class JobStore
                 'runtime_ms' => self::runtimeMs($runtime),
                 'activity_at' => $time,
                 'updated_at' => $time,
-            ] + $this->batchFill($connection, $o));
+            ] + $batch);
     }
 
     private static function runtimeMs(float $runtime): int
