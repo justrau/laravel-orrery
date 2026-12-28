@@ -1011,6 +1011,9 @@ final class PackageSession
     /** The MySQL charsets whose multi-byte characters never hold the byte of a quote or a backslash, by the names that every mysqlnd knows (clientEscapedCharset()). */
     private const CLIENT_ESCAPED_CHARSETS = ['utf8mb4', 'utf8', 'latin1', 'ascii', 'binary'];
 
+    /** The other multi-byte charsets that every mysqlnd knows: a DSN can name them (dsnCharset()). */
+    private const MULTI_BYTE_CHARSETS = ['gbk', 'gb2312', 'gb18030', 'big5', 'sjis', 'cp932', 'euckr', 'ujis', 'eucjpms'];
+
     /** Run after an application init command that names an isolation level (MySQL, MariaDB). */
     public const MYSQL_ISOLATION_STATEMENT = 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ';
 
@@ -1373,8 +1376,9 @@ final class PackageSession
                 $options[PDO::ATTR_AUTOCOMMIT] = true;
                 // One round trip per statement: a server-side prepare is a
                 // trip of its own, and every statement runs once. The values
-                // are still bound. An application's explicit choice stays.
-                $options[PDO::ATTR_EMULATE_PREPARES] ??= self::clientEscapedCharset(['options' => $options] + $config) !== null;
+                // are still bound. An application's explicit choice stays,
+                // and its own connector does not name the charset to PDO.
+                $options[PDO::ATTR_EMULATE_PREPARES] ??= ! $this->app->bound("db.connector.{$driver}") && self::clientEscapedCharset(['options' => $options] + $config) !== null;
                 // The application's init command stays as it is: the
                 // package settings follow it as their own statements
                 // (afterConnect()), so they never depend on multi-statements.
@@ -1424,9 +1428,9 @@ final class PackageSession
     }
 
     /**
-     * The charset of a MySQL session when PDO can escape its values on the
-     * client: the connector names it to PDO (NamesItsCharset), and it is the
-     * charset that Laravel's SET NAMES gives the server. Null when the
+     * The charset of a MySQL session when PDO can escape its bound values on
+     * the client: the connector names it to PDO (NamesItsCharset), and it is
+     * the charset that Laravel's SET NAMES gives the server. Null when the
      * configuration names no charset, one that is not in the list, or an
      * init command that can change it.
      *
@@ -1434,12 +1438,27 @@ final class PackageSession
      */
     public static function clientEscapedCharset(array $config): ?string
     {
+        $charset = self::dsnCharset($config);
+
+        return in_array($charset, self::CLIENT_ESCAPED_CHARSETS, true) ? $charset : null;
+    }
+
+    /**
+     * The charset that a DSN names to PDO, for PDO::quote() too
+     * (EscapedValue). Null as for clientEscapedCharset(), or when PDO may
+     * not know the name.
+     *
+     * @param  array<string, mixed>  $config
+     */
+    public static function dsnCharset(array $config): ?string
+    {
         $charset = is_string($config['charset'] ?? null) ? strtolower($config['charset']) : null;
         $init = ((array) ($config['options'] ?? []))[self::mysqlInitCommandAttribute()] ?? null;
 
-        return in_array($charset, self::CLIENT_ESCAPED_CHARSETS, true) && ! (is_string($init) && preg_match('/names|char/i', $init) === 1)
-            ? $charset
-            : null;
+        return in_array($charset, [...self::CLIENT_ESCAPED_CHARSETS, ...self::MULTI_BYTE_CHARSETS], true)
+            && ! (is_string($init) && preg_match('/names|char/i', $init) === 1)
+                ? $charset
+                : null;
     }
 
     /**

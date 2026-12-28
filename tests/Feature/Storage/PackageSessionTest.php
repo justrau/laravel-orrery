@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Justrau\Orrery\Tests\Feature\Storage;
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Connectors\MySqlConnector;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
@@ -577,6 +578,7 @@ final class PackageSessionTest extends TestCase
         $this->skipUnlessDriver('mysql', 'mariadb');
         $this->defineConnection('gbk_dsn', TestEnvironment::PRIMARY, ['charset' => 'gbk', 'collation' => 'gbk_chinese_ci']);
         $this->defineConnection('no_charset_dsn', TestEnvironment::PRIMARY, ['charset' => null, 'collation' => null]);
+        $this->defineConnection('unknown_dsn', TestEnvironment::PRIMARY, ['charset' => 'greek', 'collation' => 'greek_general_ci']);
         $dsns = [];
         PackageSession::useConnectAttemptForTesting(static function (string $dsn, array $options) use (&$dsns): ?PDO {
             $dsns[] = [preg_match('/;charset=(\w+)$/', $dsn, $match) === 1 ? $match[1] : null, (bool) $options[PDO::ATTR_EMULATE_PREPARES]];
@@ -585,11 +587,31 @@ final class PackageSessionTest extends TestCase
         });
         PackageSession::releaseAll();
 
-        foreach ([TestEnvironment::PRIMARY, 'gbk_dsn', 'no_charset_dsn'] as $name) {
+        foreach ([TestEnvironment::PRIMARY, 'gbk_dsn', 'no_charset_dsn', 'unknown_dsn'] as $name) {
             $this->packageSession()->for($name)->scalar('select 1');
         }
 
-        self::assertSame([['utf8mb4', true], [null, false], [null, false]], $dsns);
+        self::assertSame([['utf8mb4', true], ['gbk', false], [null, false], [null, false]], $dsns);
+
+        // In gbk, the byte before the quote takes the backslash of a quote that PDO escapes for another charset.
+        $value = "\xBF' or 1 = 1 -- ";
+        $gbk = $this->packageSession()->for('gbk_dsn');
+        self::assertSame(0, (int) $gbk->scalar('select count(*) from (select 1 as n) as t where 1 = 0 and n = '.$gbk->getPdo()->quote($value)));
+    }
+
+    /**
+     * Rejects: escaping on the client over a connector that does not name the charset to PDO.
+     */
+    public function test_an_application_connector_keeps_native_prepares(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $driver = (string) $this->app['config']->get('database.connections.'.TestEnvironment::PRIMARY.'.driver');
+        $this->app->bind("db.connector.{$driver}", static fn (): MySqlConnector => new MySqlConnector);
+        $this->defineConnection('own_connector', TestEnvironment::PRIMARY, []);
+
+        $session = $this->packageSession()->for('own_connector');
+
+        self::assertFalse((bool) $session->getPdo()->getAttribute(PDO::ATTR_EMULATE_PREPARES));
     }
 
     /**

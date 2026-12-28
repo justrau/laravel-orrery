@@ -8,12 +8,14 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Queue\DatabaseQueue as BaseDatabaseQueue;
+use Illuminate\Queue\TimeoutExceededException;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Lifecycle\Observation;
 use Justrau\Orrery\Maintenance\TickBudget;
 use Justrau\Orrery\Observation\CommitDeferral;
 use Justrau\Orrery\Observation\DeferredWork;
 use Justrau\Orrery\Observation\PayloadIdentity;
+use Justrau\Orrery\Runtime\ErrorKinds;
 use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
@@ -209,7 +211,7 @@ class BulkResolver
                 // A batch that fails, or a row that existed already, goes
                 // row by row, each on its own: one row's error skips neither
                 // the later rows nor the resolution.
-                $inserted = count($observations) === 1 ? null : $watcher->attempt(self::P2_ROWS, static fn (): array => $store->observeBulk($observations));
+                $inserted = count($observations) === 1 ? null : $watcher->attempt(self::P2_ROWS, static fn (): array => self::insertBatch($store, $observations));
 
                 try {
                     foreach ($inserted?->succeeded() === true ? $inserted->value() : $observations as $observation) {
@@ -320,12 +322,35 @@ class BulkResolver
                 $id = $matches[BulkBatch::key($observation)] ?? null;
 
                 if ($id !== null) {
-                    $wanted[$observation->uuid] = [$observation->generation, $id];
+                    // A repeated uuid: the first insert made the row, the later ones were ignored.
+                    $wanted[$observation->uuid] ??= [$observation->generation, $id];
                 }
             }
 
             $this->resolveRows($wanted);
         });
+    }
+
+    /**
+     * One batch: the observations that still go to observe(). An error that is
+     * not the mirror's connection (a data error, a deadlock, a lock timeout)
+     * gives them all, unreported: each row then reports its own, so nothing
+     * that is stored counts as dropped, and one locked row counts one timeout.
+     *
+     * @param  non-empty-list<Observation>  $observations
+     * @return list<Observation>
+     */
+    private static function insertBatch(JobStore $store, array $observations): array
+    {
+        try {
+            return $store->observeBulk($observations);
+        } catch (Throwable $error) {
+            if ($error instanceof TimeoutExceededException || ErrorKinds::isMirrorDependency($error)) {
+                throw $error;
+            }
+
+            return $observations;
+        }
     }
 
     /**

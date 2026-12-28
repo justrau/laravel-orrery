@@ -127,6 +127,7 @@ final class OutcomeAccountingTest extends CycleTestCase
 
         return [
             'the first attempt' => [[$reserve], ['jobId' => 10, 'attempt' => 1], 'completed', true],
+            'a job of a batch' => [[$reserve], ['jobId' => 10, 'attempt' => 1, 'payload' => ['data' => ['batchId' => '9d1c0a52-7d3e-4c51-9a55-3f1f6f4f2b11']]], 'completed', true],
             'after a release' => [[$reserve, ['release', ['jobId' => 10, 'attempt' => 1, 'newJobId' => 11, 'delay' => 0]], ['reserve', ['jobId' => 11, 'attempt' => 2]]], ['jobId' => 11, 'attempt' => 2], 'completed', true],
             'after a lost attempt' => [[$reserve, ['reserve', ['jobId' => 10, 'attempt' => 3]]], ['jobId' => 10, 'attempt' => 3], 'completed', true],
             'an attempt with a counted outcome' => [[$reserve, ['exception', ['jobId' => 10, 'attempt' => 1]]], ['jobId' => 10, 'attempt' => 1], 'completed', false],

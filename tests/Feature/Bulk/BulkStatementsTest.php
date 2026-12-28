@@ -136,6 +136,7 @@ final class BulkStatementsTest extends BulkTestCase
             if (isset($before[$n])) {
                 self::assertSame('reserved', $row->status);
                 self::assertSame([$before[$n]['reserved_at'], $before[$n]['attempts']], [$row->reserved_at, $row->attempts]);
+                self::assertSame([$before[$n]['pushed_at']], $this->mirror()->table('orrery_job_tags')->where('job_uuid', $row->uuid)->pluck('pushed_at')->all());
             } else {
                 self::assertSame('pending', $row->status);
                 self::assertFalse((bool) $row->job_id_unresolved);
@@ -160,8 +161,32 @@ final class BulkStatementsTest extends BulkTestCase
         $this->bulk(array_fill(0, 5, new TaggedBudgetJob));
 
         self::assertTrue($failed);
+        self::assertSame(0, self::dropped(), 'Every job is stored, so nothing is dropped.');
         self::assertCount(5, $this->assertPendingParity());
         self::assertSame(5 * count(TaggedBudgetJob::TAGS), $this->mirror()->table('orrery_job_tags')->count());
+    }
+
+    /**
+     * Rejects: a resolution that uses the generation of a later, ignored insert of the same uuid.
+     */
+    public function test_a_repeated_uuid_resolves_the_row_of_its_first_insert(): void
+    {
+        $uuid = strtolower((string) Str::uuid());
+        $floor = (int) $this->q()->table('jobs')->max('id');
+        $payloads = [];
+
+        foreach (['a', 'b'] as $n) {
+            $payloads[] = $payload = self::rawPayload($uuid, ['orreryGen' => str_repeat($n, 32)]);
+            $ids[] = (int) $this->q()->table('jobs')->insertGetId(['queue' => 'default', 'payload' => $payload, 'attempts' => 0, 'reserved_at' => null, 'available_at' => time(), 'created_at' => time()]);
+        }
+
+        $work = $this->app->make(BulkResolver::class)->observe(self::QUEUE, 'default', $payloads, $floor);
+        self::assertNotNull($work);
+        $work();
+
+        $row = $this->rowOrFail($uuid);
+        self::assertSame([str_repeat('a', 32), $ids[0]], [$row->cycle_gen, (int) $row->job_id]);
+        self::assertFalse((bool) $row->job_id_unresolved);
     }
 
     /**
