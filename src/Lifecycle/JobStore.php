@@ -8,6 +8,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Expression;
 use Justrau\Orrery\Failures\GroupKey;
 use Justrau\Orrery\Monitoring\MonitoredTagCache;
+use Justrau\Orrery\Observation\Generation;
 use Justrau\Orrery\Retry\RetryFinalizer;
 use Justrau\Orrery\Runtime\Degradation;
 use Justrau\Orrery\Runtime\Hooks;
@@ -23,8 +24,8 @@ use Justrau\Orrery\Storage\TrustedSql;
  *
  * Write path:
  * - Each kind has one fast statement for its expected case: push and bulkPush
- *   are an insertOrIgnore, reserve and release (instrumented, with a known
- *   generation) are one conditional UPDATE. Every other case reads the row
+ *   are an insertOrIgnore, reserve, release and complete (instrumented, with
+ *   a known generation) are one conditional UPDATE. Every other case reads the row
  *   first.
  * - When the fast statement affects no row, the store reads the row, calls
  *   Rules::decide() and runs the decision's statement with the guard columns
@@ -52,7 +53,7 @@ use Justrau\Orrery\Storage\TrustedSql;
  *
  * Cycles and outcome accounting:
  * - Every statement that changes the inputs of observed_gap rewrites it, the
- *   fast reserve and release included (one statement each,
+ *   fast reserve, release and complete included (one statement each,
  *   OutcomeAccounting).
  * - olderCycle: before decide(), a row whose generation differs from a
  *   known instrumented generation is checked against the retained summaries
@@ -92,6 +93,12 @@ final class JobStore
     public const AFTER_READ = 'store.after_read';
 
     public const MAX_ATTEMPTS = 3;
+
+    /** The rows of one insert of observeBulk(). */
+    private const INSERT_ROWS = 1_000;
+
+    /** The values of one SQLite statement, the limit of SQLite before 3.32. */
+    private const SQLITE_VALUES = 999;
 
     /** The hold point after the olderCycle lookup, before the transaction that applies the evidence to the summary. */
     public const BEFORE_OLDER_EVIDENCE = 'store.before_older_evidence';
@@ -222,6 +229,167 @@ final class JobStore
     }
 
     /**
+     * The bulkPush rows of one batch in a few inserts (on SQLite, inserts of
+     * at most 999 values). The caller bounds the batch. Returns the
+     * observations that the inserts did not settle, for observe(): a row that
+     * existed already (a worker reserved the job first, or a repeat after a
+     * lost acknowledgement that has moved on since).
+     *
+     * Jobs without tags go first, in autocommit, like one untagged push: no
+     * worker waits for them behind the tag rows of other jobs. Jobs with tags
+     * and their tag rows share one package transaction, so a job is never
+     * stored without its tags.
+     *
+     * @param  non-empty-list<Observation>  $observations  of the kind BULK_PUSH, each with its own uuid
+     * @return list<Observation>
+     */
+    public function observeBulk(array $observations): array
+    {
+        $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+        $untagged = [];
+        $tagged = [];
+
+        foreach ($observations as $observation) {
+            Rules::tagsOf($observation)['tags'] === [] ? $untagged[$observation->uuid] = $observation : $tagged[$observation->uuid] = $observation;
+        }
+
+        $unsettled = [];
+
+        if ($untagged !== []) {
+            $rows = array_map(static fn (Observation $o): array => Rules::decide(null, $o)->set, array_values($untagged));
+
+            if (self::insertRows($connection, self::TABLE, $rows) < count($rows)) {
+                $unsettled = self::unsettledBulkRows($connection, $untagged);
+            }
+        }
+
+        return $tagged === [] ? array_values($unsettled) : [...array_values($unsettled), ...$this->observeTaggedBulk($connection, $tagged)];
+    }
+
+    /**
+     * The jobs with tags of observeBulk(). A tag row is written only for a
+     * job row that its transaction inserted: when the insert ignores a row,
+     * the transaction rolls back and runs once more without the rows that
+     * exist. A row that appears in between sends the batch to observe().
+     *
+     * @param  non-empty-array<string, Observation>  $observations  by uuid
+     * @return list<Observation>
+     */
+    private function observeTaggedBulk(Connection $connection, array $observations): array
+    {
+        // Before the transaction begins: two autocommit reads.
+        $snapshot = $this->monitoring->snapshot();
+
+        if ($this->insertTagged($connection, $observations, $snapshot)) {
+            return [];
+        }
+
+        $existing = array_flip($connection->table(self::TABLE)->whereIn('uuid', array_keys($observations))->pluck('uuid')->map(static fn (mixed $uuid): string => (string) $uuid)->all());
+        $new = array_diff_key($observations, $existing);
+
+        return array_values($new === [] || ! $this->insertTagged($connection, $new, $snapshot) ? $observations : array_intersect_key($observations, $existing));
+    }
+
+    /**
+     * All the rows and their tags in one package transaction, or nothing
+     * (false) when one of the rows existed.
+     *
+     * @param  non-empty-array<string, Observation>  $observations  by uuid
+     * @param  array{tags: array<string, mixed>, version: mixed}  $snapshot
+     */
+    private function insertTagged(Connection $connection, array $observations, array $snapshot): bool
+    {
+        $rows = [];
+        $tagRows = [];
+
+        foreach ($observations as $uuid => $observation) {
+            $set = Rules::decide(null, $observation)->set;
+            $tags = Rules::tagsOf($observation)['tags'];
+            $rows[] = [
+                'monitored' => array_intersect_key($snapshot['tags'], array_flip($tags)) !== [],
+                'monitor_version' => $snapshot['version'],
+            ] + $set;
+
+            foreach ($tags as $tag) {
+                $tagRows[] = ['tag' => $tag, 'job_uuid' => $uuid, 'pushed_at' => $set['pushed_at']];
+            }
+        }
+
+        try {
+            $this->transactions->run($connection, static function (Connection $tx) use ($rows, $tagRows): void {
+                if (self::insertRows($tx, self::TABLE, $rows) < count($rows)) {
+                    throw new BulkRowsExisted;
+                }
+
+                self::insertRows($tx, 'orrery_job_tags', $tagRows);
+            });
+        } catch (BulkRowsExisted) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows  with the same columns
+     * @return int the inserted rows
+     */
+    private static function insertRows(Connection $connection, string $table, array $rows): int
+    {
+        $inserted = 0;
+
+        foreach (self::insertChunks($connection, $rows) as $chunk) {
+            $inserted += $connection->table($table)->insertOrIgnore($chunk);
+        }
+
+        return $inserted;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows  with the same columns
+     * @return list<list<array<string, mixed>>>
+     */
+    private static function insertChunks(Connection $connection, array $rows): array
+    {
+        if ($rows === []) {
+            return [];
+        }
+
+        $size = $connection->getDriverName() === 'sqlite' ? intdiv(self::SQLITE_VALUES, max(1, count($rows[0]))) : self::INSERT_ROWS;
+
+        return array_chunk($rows, max(1, $size));
+    }
+
+    /**
+     * The observations whose row is not exactly what their insert writes: a
+     * `pending`, unresolved row of their generation and floor.
+     *
+     * @param  array<string, Observation>  $observations  by uuid
+     * @return array<string, Observation> by uuid
+     */
+    private static function unsettledBulkRows(Connection $connection, array $observations): array
+    {
+        $unsettled = $observations;
+
+        $rows = $connection->table(self::TABLE)
+            ->whereIn('uuid', array_keys($unsettled))
+            ->where('status', 'pending')
+            ->where('job_id_unresolved', true)
+            ->whereNull('job_id')
+            ->get(['uuid', 'cycle_gen', 'bulk_floor_id']);
+
+        foreach ($rows as $row) {
+            $observation = $unsettled[(string) $row->uuid] ?? null;
+
+            if ($observation !== null && $row->cycle_gen === $observation->generation && (int) $row->bulk_floor_id === $observation->bulkFloor) {
+                unset($unsettled[(string) $row->uuid]);
+            }
+        }
+
+        return $unsettled;
+    }
+
+    /**
      * olderCycle: the cycle of the retained individual summary whose
      * cycle_gen is the observation's generation. Read only for an existing
      * row of an instrumented connection, when both generations are known and
@@ -322,6 +490,8 @@ final class JobStore
                 return $this->counted('reserve', $this->fastReserve($o), $missed);
             case Observation::RELEASE:
                 return $this->counted('release', $this->fastRelease($o), $missed);
+            case Observation::COMPLETE:
+                return $this->counted('complete', $this->fastComplete($o), $missed);
         }
 
         return null;
@@ -351,7 +521,7 @@ final class JobStore
      */
     private function fastReserve(Observation $o): ?int
     {
-        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
+        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
             return null;
         }
 
@@ -371,10 +541,9 @@ final class JobStore
             'updated_at' => $time,
         ] + Rules::reservationWorker($o) + $this->batchFill($connection, $o);
 
-        return $connection->table(self::TABLE)
+        return Generation::guard($connection->table(self::TABLE), $o->generation)
             ->where('uuid', $o->uuid)
             ->where('status', 'pending')
-            ->where('cycle_gen', $o->generation)
             ->where(static function (Builder $query) use ($o): void {
                 $query->where('job_id', $o->jobId)->orWhereNull('job_id');
             })
@@ -387,7 +556,7 @@ final class JobStore
      */
     private function fastRelease(Observation $o): ?int
     {
-        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
+        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
             return null;
         }
 
@@ -400,10 +569,9 @@ final class JobStore
         // (last_outcome_attempt > n) needs its history row, so it takes the
         // read-decide-write path. The order of the first three columns is the
         // evaluation order that MySQL needs (OutcomeAccounting::gapExpression()).
-        return $connection->table(self::TABLE)
+        return Generation::guard($connection->table(self::TABLE), $o->generation)
             ->where('uuid', $o->uuid)
             ->where('status', 'reserved')
-            ->where('cycle_gen', $o->generation)
             ->where('job_id', $o->jobId)
             ->where('attempts', $n)
             ->where('last_outcome_attempt', '<=', $n)
@@ -422,6 +590,62 @@ final class JobStore
                 'activity_at' => $time,
                 'updated_at' => $time,
             ] + $this->batchFill($connection, $o));
+    }
+
+    /**
+     * completion of the current reservation of the first cycle: the affected
+     * rows, or null when the fast statement does not apply. A later cycle
+     * needs its history row, a counted outcome of the attempt its
+     * accounting, an unknown runtime the row's reserved_at, and a batch id
+     * that is not plain a binding. A generation of another producer is often
+     * one the rule rejects, which must not wait for a write lock. They all
+     * take the read-decide-write path.
+     */
+    private function fastComplete(Observation $o): ?int
+    {
+        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
+            return null;
+        }
+
+        $runtime = RuntimeClock::elapsedMs($o->uuid);
+
+        if ($runtime === null) {
+            return null;
+        }
+
+        $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+        $batch = $this->batchFill($connection, $o);
+
+        if ($batch === [] && Rules::batchIdOf($o) !== null) {
+            return null;
+        }
+
+        $time = Clock::toDecimal($o->at);
+        $n = $o->attempt;
+
+        return Generation::guard($connection->table(self::TABLE), $o->generation)
+            ->where('uuid', $o->uuid)
+            ->where('status', 'reserved')
+            ->where('cycle', 1)
+            ->where('job_id', $o->jobId)
+            ->where('attempts', $n)
+            ->where('last_outcome_attempt', '<', $n)
+            ->update([
+                // First: MySQL evaluates the SET list from left to right (OutcomeAccounting::gapExpression()).
+                'observed_gap' => OutcomeAccounting::gapExpression($n),
+                'observed_attempts' => new Expression('observed_attempts + 1'),
+                'last_outcome_attempt' => $n,
+                'status' => 'completed',
+                'finished_at' => $time,
+                'runtime_ms' => self::runtimeMs($runtime),
+                'activity_at' => $time,
+                'updated_at' => $time,
+            ] + $batch);
+    }
+
+    private static function runtimeMs(float $runtime): int
+    {
+        return (int) min(self::MAX_RUNTIME_MS, round($runtime));
     }
 
     /**
@@ -626,7 +850,7 @@ final class JobStore
             $runtime = max(0.0, ($o->at - $row->reservedAt) * 1000);
         }
 
-        $set['runtime_ms'] = $runtime === null ? null : (int) min(self::MAX_RUNTIME_MS, round($runtime));
+        $set['runtime_ms'] = $runtime === null ? null : self::runtimeMs($runtime);
 
         return $set;
     }

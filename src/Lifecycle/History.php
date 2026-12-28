@@ -25,10 +25,10 @@ use Justrau\Orrery\Storage\TrustedSql;
  * history_discarded + the number of dropped rows. The retained summaries of
  * the cycles that lost rows get history_truncated = true.
  *
- * Serialisation: insert() first locks the job row
- * (lockForUpdate), and so does every other path that inserts history (a
- * guarded update of the row, JobStore::applyLocked(),
- * CycleSummaries::applyLateEvidence()). So two transactions that add history
+ * Serialisation: the caller of insert() holds the lock of the job row in the
+ * same transaction (its insert or guarded update of the row, or a
+ * lockForUpdate() read: JobStore::applyLocked(),
+ * CycleSummaries::applyLateEvidence()), so insert() takes none itself. So two transactions that add history
  * rows of one job, also of different cycles, never count the job's rows
  * from the same snapshot, and the 200-row bound holds. The lock order is
  * always the job row, then the summaries, then the history.
@@ -90,10 +90,11 @@ final class History
      * Inserts one history row and enforces the bounds in the same
      * transaction. $fields holds `occurred_at` (a Clock::toDecimal() text)
      * and the optional columns (the exception columns, source, reason,
-     * context). A keyed row that exists already is ignored.
+     * context). A keyed row that exists already is ignored. The transaction
+     * already holds the lock of the job row (see the class).
      *
      * @param  array<string, mixed>  $fields
-     * @return int|null the id of the added row, or null when the key existed
+     * @return int|null the id of the added row (0 for a keyed row, whose id is not read back), or null when the key existed
      */
     public function insert(Connection $tx, string $uuid, int $cycle, ?int $attempt, string $event, array $fields, ?string $dedupeKey): ?int
     {
@@ -114,17 +115,12 @@ final class History
             'context_bytes' => null,
         ];
 
-        // The job row lock serialises the insert and its count per job (a no-op on SQLite, where BEGIN IMMEDIATE already holds the write lock).
-        $tx->table(JobStore::TABLE)->where('uuid', $uuid)->lockForUpdate()->first(['id']);
-
         if ($dedupeKey === null) {
             $id = (int) $tx->table(self::TABLE)->insertGetId($row);
+        } elseif ($tx->table(self::TABLE)->insertOrIgnore($row) === 0) {
+            return null;
         } else {
-            if ($tx->table(self::TABLE)->insertOrIgnore($row) === 0) {
-                return null;
-            }
-
-            $id = (int) $tx->table(self::TABLE)->where('job_uuid', $uuid)->where('dedupe_key', $dedupeKey)->value('id');
+            $id = 0;
         }
 
         $this->enforceBounds($tx, $uuid);

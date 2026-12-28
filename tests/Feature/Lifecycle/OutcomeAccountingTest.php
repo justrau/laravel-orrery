@@ -6,11 +6,14 @@ namespace Justrau\Orrery\Tests\Feature\Lifecycle;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Justrau\Orrery\Lifecycle\RuntimeClock;
 use Justrau\Orrery\Listeners\ObserveJobException;
 use Justrau\Orrery\Tests\Feature\Lifecycle\Jobs\ScriptedJob;
 use Justrau\Orrery\Tests\Support\Barrier;
 use Justrau\Orrery\Tests\Support\FreshSchema;
+use Justrau\Orrery\Tests\Support\PackageStatements;
 use Justrau\Orrery\Tests\Support\WorkerProcess;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 /**
@@ -54,6 +57,90 @@ final class OutcomeAccountingTest extends CycleTestCase
         $this->observe('exception', $uuid, ['jobId' => 10, 'attempt' => 1]);
         self::assertSame($before, $this->snapshot($uuid), 'the same late outcome again changes nothing');
         self::assertSame(1, $this->historyRows($uuid, 'late_outcome'));
+    }
+
+    /**
+     * A completion with a known runtime takes one statement; without one it
+     * reads the row first. Both leave the same row and the same history.
+     *
+     * Rejects: a one-statement completion that skips a guard (the cycle, the
+     * generation, the job id, the attempt, a counted outcome), or counts the
+     * outcome or the gap in another way.
+     *
+     * @param  list<array{string, array<string, mixed>}>  $before
+     * @param  array<string, mixed>  $completion
+     */
+    #[DataProvider('completions')]
+    public function test_the_one_statement_completion_writes_what_the_rule_writes(array $before, array $completion, string $status, bool $one): void
+    {
+        $rows = [];
+        $recorded = null;
+        PackageStatements::listen($this->app, static function () use (&$recorded): void {
+            $recorded = $recorded === null ? null : $recorded + 1;
+        });
+
+        foreach (['rule', 'fast'] as $path) {
+            $uuid = $this->uuid();
+            $this->observe('push', $uuid, ['jobId' => 10, 'at' => 1_000.0], array_intersect_key($before[0][1]['payload'] ?? [], ['orreryGen' => true]));
+
+            foreach ($before as $i => [$kind, $fields]) {
+                if ($kind === 'unknown') {
+                    self::assertTrue($this->store()->markUnknown($uuid, 10, 1, 'absent', 1_001.0 + $i));
+
+                    continue;
+                }
+
+                $this->observe($kind, $uuid, array_diff_key($fields, ['payload' => true]) + ['at' => 1_001.0 + $i], $fields['payload'] ?? []);
+            }
+
+            if ($path === 'fast') {
+                RuntimeClock::start($uuid);
+            }
+
+            $recorded = 0;
+            $this->observe('complete', $uuid, array_diff_key($completion, ['payload' => true]) + ['at' => 1_100.5], $completion['payload'] ?? []);
+            $made = $recorded;
+            $recorded = null;
+
+            $row = $this->snapshot($uuid);
+            self::assertSame($status, $row['status'], $path);
+
+            if ($path === 'fast') {
+                self::assertSame($status === 'completed', $row['runtime_ms'] !== null);
+                self::assertSame($one, $made === 1, "{$made} statements");
+            }
+
+            $history = $this->mirror()->table('orrery_job_history')->where('job_uuid', $uuid)->orderBy('id')->get(['event', 'cycle', 'attempt'])->map(static fn (object $entry): array => (array) $entry)->all();
+            $rows[$path] = [array_diff_key($row, array_flip(['id', 'uuid', 'payload', 'payload_bytes', 'runtime_ms', 'occurrence_id'])), $history];
+        }
+
+        self::assertSame($rows['rule'], $rows['fast']);
+    }
+
+    /**
+     * @return array<string, array{list<array{string, array<string, mixed>}>, array<string, mixed>, string, bool}>
+     */
+    public static function completions(): array
+    {
+        $reserve = ['reserve', ['jobId' => 10, 'attempt' => 1]];
+        $retry = ['orreryGen' => str_repeat('f', 32)];
+
+        return [
+            'the first attempt' => [[$reserve], ['jobId' => 10, 'attempt' => 1], 'completed', true],
+            'a job of a batch' => [[$reserve], ['jobId' => 10, 'attempt' => 1, 'payload' => ['data' => ['batchId' => '9d1c0a52-7d3e-4c51-9a55-3f1f6f4f2b11']]], 'completed', true],
+            'after a release' => [[$reserve, ['release', ['jobId' => 10, 'attempt' => 1, 'newJobId' => 11, 'delay' => 0]], ['reserve', ['jobId' => 11, 'attempt' => 2]]], ['jobId' => 11, 'attempt' => 2], 'completed', true],
+            'after a lost attempt' => [[$reserve, ['reserve', ['jobId' => 10, 'attempt' => 3]]], ['jobId' => 10, 'attempt' => 3], 'completed', true],
+            'an attempt with a counted outcome' => [[$reserve, ['exception', ['jobId' => 10, 'attempt' => 1]]], ['jobId' => 10, 'attempt' => 1], 'completed', false],
+            'an attempt that another worker reclaimed' => [[$reserve, ['reserve', ['jobId' => 10, 'attempt' => 2]]], ['jobId' => 10, 'attempt' => 1], 'reserved', false],
+            'another job id' => [[$reserve], ['jobId' => 9, 'attempt' => 1], 'completed', false],
+            'a row that reconciliation marked unknown' => [[$reserve, ['unknown', []]], ['jobId' => 10, 'attempt' => 1], 'completed', false],
+            'the second cycle' => [[$reserve, ['fail', ['jobId' => 10, 'attempt' => 1]], ['reserve', ['jobId' => 20, 'attempt' => 1, 'payload' => $retry]]], ['jobId' => 20, 'attempt' => 1, 'payload' => $retry], 'completed', false],
+            'a generation of another producer that differs by case' => [[['reserve', ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => 'Other']]]], ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => 'OTHER']], 'reserved', false],
+            'a generation of another producer' => [[['reserve', ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => 'Other']]]], ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => 'Other']], 'completed', false],
+            'a stored generation in the other case' => [[['reserve', ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => str_repeat('A', 32)]]]], ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => str_repeat('a', 32)]], 'reserved', false],
+            'a batch id that is not plain' => [[$reserve], ['jobId' => 10, 'attempt' => 1, 'payload' => ['data' => ['batchId' => 'run_1']]], 'completed', false],
+            'an older generation' => [[$reserve], ['jobId' => 10, 'attempt' => 1, 'payload' => ['orreryGen' => str_repeat('0', 32)]], 'reserved', false],
+        ];
     }
 
     /**
