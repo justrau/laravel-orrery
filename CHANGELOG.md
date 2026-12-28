@@ -10,6 +10,21 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **A row of headline numbers on the Overview.** The top of the Overview shows the jobs completed and failed in the last hour, the ready jobs, the longest wait of the queues that are not paused, and the live workers. A value that could not be read shows "—", never 0; a total with an unknown part shows "≥"; the row dims while a read fails.
 
+## [0.5.8] - 2026-12-28
+
+### Changed
+
+- **One round trip per statement on MySQL and MariaDB.** The package's own connection no longer prepares each statement on the server first, which cost a second round trip. A connection with a charset such as `gbk` or `sjis`, or an application that sets `PDO::ATTR_EMULATE_PREPARES` itself, keeps its prepares. The application's connections do not change.
+- **A bulk dispatch costs a few statements, not two or five per job.** `Queue::bulk()` and `Bus::batch()` now store the rows of up to 250 jobs in one insert. A bulk of 1,000 jobs sends 10 statements on MySQL, MariaDB and Postgres (22 when the jobs have tags) where it sent about 2,000 (5,000).
+- **A completed job costs one statement, not two.** The completion no longer reads the job's row before it writes it, so an untagged job costs 3 statements in all and a tagged one 6. A completion that needs the read (a retried job, or an attempt whose exception was already counted) costs one statement more than before.
+- **A failed job costs three statements less.** The package no longer locks a job's row a second time in the same transaction before it adds a history row, and no longer reads back an id that nothing uses.
+- **Less PHP work for each job.** The package keeps its database session while the configuration does not change, and no longer works out the session again at each step of a dispatch.
+
+### Fixed
+
+- **Two generations that differ only by case are two generations.** On MySQL and MariaDB a statement could take one for the other when an application sets `orreryGen` in its payloads itself. Orrery's own values were never affected.
+- **Late evidence for a job that is gone is not stored.** An exception report that arrived while its job was removed could leave a history row without a job.
+
 ## [0.5.7] - 2026-12-19
 
 ### Fixed
@@ -229,7 +244,8 @@ The first release: a Horizon-style dashboard for the `database` queue driver of 
 - The package's error reports (`WatchedOperationFailed`) carry no job value: no bindings, no previous exception and no trace.
 - Failure-group keys are an HMAC under `app.key`, so a key in a URL does not reveal its message.
 
-[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.7...HEAD
+[Unreleased]: https://github.com/justrau/laravel-orrery/compare/v0.5.8...HEAD
+[0.5.8]: https://github.com/justrau/laravel-orrery/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/justrau/laravel-orrery/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/justrau/laravel-orrery/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/justrau/laravel-orrery/compare/v0.5.4...v0.5.5

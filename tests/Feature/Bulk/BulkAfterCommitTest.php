@@ -48,7 +48,7 @@ final class BulkAfterCommitTest extends BulkTestCase
 
     private RecordingBulkResolver $resolver;
 
-    /** @var ArrayObject<int, string> */
+    /** @var ArrayObject<int, string> the insert statement of each inserted mirror row */
     private ArrayObject $mirrorInserts;
 
     protected function defineEnvironment($app): void
@@ -80,7 +80,10 @@ final class BulkAfterCommitTest extends BulkTestCase
             $sql = strtolower(ltrim($event->sql));
 
             if (str_starts_with($sql, 'insert') && str_contains($sql, 'orrery_jobs')) {
-                $inserts[] = $event->sql;
+                // One entry per inserted row: a bulk writes its rows in one statement.
+                for ($row = 0; $row <= substr_count($sql, '), ('); $row++) {
+                    $inserts[] = $event->sql;
+                }
             }
         });
         $this->mirrorInserts = $inserts;
@@ -123,7 +126,7 @@ final class BulkAfterCommitTest extends BulkTestCase
         $this->assertPendingParity('The deferred insert at the commit.');
         $this->assertObservedOnce([$this->qPayloads()]);
         self::assertSame(2, $this->bulkRows());
-        self::assertCount(2, $this->mirrorInserts, 'One P2 insert per job, nothing more.');
+        self::assertCount(2, $this->mirrorInserts, 'One P2 row per job, nothing more.');
         self::assertSame(0, $this->historyRows(), 'A P2 row writes no history row.');
         self::assertSame(0, self::unverified());
         self::assertSame(0, self::rollbackUnverified());
@@ -234,7 +237,7 @@ final class BulkAfterCommitTest extends BulkTestCase
         self::assertCount(4, $this->qJobs());
         $this->assertPendingParity('Both inserts.');
         self::assertSame(4, $this->bulkRows());
-        self::assertCount(4, $this->mirrorInserts, 'One P2 insert per job.');
+        self::assertCount(4, $this->mirrorInserts, 'One P2 row per job.');
         self::assertSame(0, $this->historyRows());
 
         $observed = array_merge(...$this->resolver->observed);
@@ -325,7 +328,7 @@ final class BulkAfterCommitTest extends BulkTestCase
         self::assertSame('push', $push->cycle_source);
         self::assertSame(2, $this->bulkRows());
         $this->assertObservedOnce([[(string) $jobs[1]->payload, (string) $jobs[2]->payload]]);
-        self::assertCount(3, $this->mirrorInserts, 'One P1 insert and two P2 inserts.');
+        self::assertCount(3, $this->mirrorInserts, 'One P1 row and two P2 rows.');
         self::assertSame(0, self::unverified());
         self::assertSame(0, $this->historyRows(), 'A bulk observation writes no history row.');
         $this->assertNothingDeferred();

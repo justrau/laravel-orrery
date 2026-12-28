@@ -59,7 +59,7 @@ final class PackageTransaction
      * @param  callable(Connection): T  $work
      * @return T
      *
-     * @throws PackageTransactionBusy
+     * @throws PackageTransactionBusy|Throwable Throwable: what $work throws, after the rollback
      */
     public function run(Connection $session, callable $work): mixed
     {

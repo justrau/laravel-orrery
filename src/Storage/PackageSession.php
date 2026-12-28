@@ -48,7 +48,10 @@ use Throwable;
  *   Linux), and a connection that drops later still reconnects once.
  *
  * The settings per engine:
- * - MySQL and MariaDB: PDO::ATTR_AUTOCOMMIT true; the application's init
+ * - MySQL and MariaDB: PDO::ATTR_AUTOCOMMIT true; emulated prepares, so a
+ *   statement costs one round trip and not two (not with a charset whose
+ *   characters can hold a quote or a backslash byte, and an application
+ *   that sets ATTR_EMULATE_PREPARES itself keeps its value); the application's init
  *   command stays unchanged; after connect one statement
  *   `SET SESSION autocommit = 1, innodb_lock_wait_timeout = 5,
  *   lock_wait_timeout = 5, max_execution_time = <ms>` (MariaDB:
@@ -162,6 +165,9 @@ final class PackageSession
     /** With orrery.database empty: the default connection name and endpoint that the first mirror() of this process followed. */
     private ?string $followedMirror = null;
 
+    /** @var array{config: array<int, mixed>, key: string, connection: Connection}|null the last server session of mirror(), with the configuration that chose it */
+    private ?array $warmMirror = null;
+
     /** Whether this process reported that the mirror followed database.default to another target (once per process). */
     private bool $mirrorMoveReported = false;
 
@@ -229,6 +235,32 @@ final class PackageSession
      * database.default.
      */
     public function mirror(): Connection
+    {
+        $config = $this->app->make('config');
+        $seen = [$config->get('database'), $config->get('orrery')];
+        $warm = $this->warmMirror;
+
+        // A push asks five times. PHP compares an unchanged configuration array by its pointer.
+        if ($warm !== null && $warm['config'] === $seen && ($this->sessions[$warm['key']]['connection'] ?? null) === $warm['connection']) {
+            return $warm['connection'];
+        }
+
+        $mirror = $this->findMirror();
+        $this->warmMirror = null;
+
+        // A SQLite session has checks of its file on every call (sibling(), refuseSharedMirror()).
+        if ($mirror->getDriverName() !== 'sqlite') {
+            foreach ($this->sessions as $key => $entry) {
+                if ($entry['connection'] === $mirror) {
+                    $this->warmMirror = ['config' => $seen, 'key' => $key, 'connection' => $mirror];
+                }
+            }
+        }
+
+        return $mirror;
+    }
+
+    private function findMirror(): Connection
     {
         $configured = $this->app->make('config')->get('orrery.database');
 
@@ -825,6 +857,7 @@ final class PackageSession
         $sessions = $this->sessions;
         $this->sessions = [];
         $this->refusals = [];
+        $this->warmMirror = null;
 
         foreach ($sessions as $entry) {
             self::close($entry['connection']);
@@ -893,6 +926,7 @@ final class PackageSession
     public static function useIdleInTransactionSecondsForTesting(?int $seconds): void
     {
         self::bound()->idleSecondsForTesting = $seconds;
+        self::bound()->warmMirror = null;
     }
 
     /**
@@ -904,6 +938,7 @@ final class PackageSession
     public static function useLockWaitSecondsForTesting(?int $seconds): void
     {
         self::bound()->lockWaitSecondsForTesting = $seconds;
+        self::bound()->warmMirror = null;
     }
 
     /**
@@ -913,6 +948,7 @@ final class PackageSession
     public static function useConnectTimeoutSecondsForTesting(?int $seconds): void
     {
         self::bound()->connectTimeoutSecondsForTesting = $seconds;
+        self::bound()->warmMirror = null;
     }
 
     /**
@@ -971,6 +1007,12 @@ final class PackageSession
             ? (int) constant('Pdo\Mysql::ATTR_INIT_COMMAND')
             : (int) constant('PDO::MYSQL_ATTR_INIT_COMMAND');
     }
+
+    /** The MySQL charsets whose multi-byte characters never hold the byte of a quote or a backslash, by the names that every mysqlnd knows (clientEscapedCharset()). */
+    private const CLIENT_ESCAPED_CHARSETS = ['utf8mb4', 'utf8', 'latin1', 'ascii', 'binary'];
+
+    /** The other multi-byte charsets that every mysqlnd knows: a DSN can name them (dsnCharset()). */
+    private const MULTI_BYTE_CHARSETS = ['gbk', 'gb2312', 'gb18030', 'big5', 'sjis', 'cp932', 'euckr', 'ujis', 'eucjpms'];
 
     /** Run after an application init command that names an isolation level (MySQL, MariaDB). */
     public const MYSQL_ISOLATION_STATEMENT = 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ';
@@ -1332,6 +1374,11 @@ final class PackageSession
             case 'mariadb':
                 $options[PDO::ATTR_TIMEOUT] = $this->connectTimeoutSeconds();
                 $options[PDO::ATTR_AUTOCOMMIT] = true;
+                // One round trip per statement: a server-side prepare is a
+                // trip of its own, and every statement runs once. The values
+                // are still bound. An application's explicit choice stays,
+                // and its own connector does not name the charset to PDO.
+                $options[PDO::ATTR_EMULATE_PREPARES] ??= ! $this->app->bound("db.connector.{$driver}") && self::clientEscapedCharset(['options' => $options] + $config) !== null;
                 // The application's init command stays as it is: the
                 // package settings follow it as their own statements
                 // (afterConnect()), so they never depend on multi-statements.
@@ -1378,6 +1425,40 @@ final class PackageSession
         $config['options'] = $options;
 
         return $config;
+    }
+
+    /**
+     * The charset of a MySQL session when PDO can escape its bound values on
+     * the client: the connector names it to PDO (NamesItsCharset), and it is
+     * the charset that Laravel's SET NAMES gives the server. Null when the
+     * configuration names no charset, one that is not in the list, or an
+     * init command that can change it.
+     *
+     * @param  array<string, mixed>  $config
+     */
+    public static function clientEscapedCharset(array $config): ?string
+    {
+        $charset = self::dsnCharset($config);
+
+        return in_array($charset, self::CLIENT_ESCAPED_CHARSETS, true) ? $charset : null;
+    }
+
+    /**
+     * The charset that a DSN names to PDO, for PDO::quote() too
+     * (EscapedValue). Null as for clientEscapedCharset(), or when PDO may
+     * not know the name.
+     *
+     * @param  array<string, mixed>  $config
+     */
+    public static function dsnCharset(array $config): ?string
+    {
+        $charset = is_string($config['charset'] ?? null) ? strtolower($config['charset']) : null;
+        $init = ((array) ($config['options'] ?? []))[self::mysqlInitCommandAttribute()] ?? null;
+
+        return in_array($charset, [...self::CLIENT_ESCAPED_CHARSETS, ...self::MULTI_BYTE_CHARSETS], true)
+            && ! (is_string($init) && preg_match('/names|char/i', $init) === 1)
+                ? $charset
+                : null;
     }
 
     /**
@@ -1515,7 +1596,7 @@ final class PackageSession
         $pdo = $factory === null ? null : $factory($sessionName, $config);
 
         if ($pdo instanceof PDO) {
-            $this->applyToFactoryPdo($pdo, $driver, $pooled);
+            $this->applyToFactoryPdo($pdo, $config, $driver, $pooled);
             $this->afterConnect($pdo, $config, $driver, $pooled, $sibling);
 
             return $pdo;
@@ -1609,8 +1690,10 @@ final class PackageSession
     /**
      * The settings that Laravel's connector would apply, for a PDO from the
      * test factory.
+     *
+     * @param  array<string, mixed>  $config
      */
-    private function applyToFactoryPdo(PDO $pdo, string $driver, bool $pooled): void
+    private function applyToFactoryPdo(PDO $pdo, array $config, string $driver, bool $pooled): void
     {
         // Exception mode first: a failed setting must never pass unnoticed.
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -1619,6 +1702,7 @@ final class PackageSession
             case 'mysql':
             case 'mariadb':
                 $pdo->setAttribute(PDO::ATTR_AUTOCOMMIT, true);
+                $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, ((array) ($config['options'] ?? []))[PDO::ATTR_EMULATE_PREPARES] ?? false);
                 break;
 
             case 'pgsql':
