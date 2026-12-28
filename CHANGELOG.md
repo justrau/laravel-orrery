@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Changed
+
+- **A completed job costs one statement, not two.** The completion no longer reads the job's row before it writes it, so an untagged job costs 3 statements in all and a tagged one 6.
+
 ## [0.5.7] - 2026-12-19
 
 ### Fixed
