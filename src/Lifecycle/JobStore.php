@@ -23,8 +23,8 @@ use Justrau\Orrery\Storage\TrustedSql;
  *
  * Write path:
  * - Each kind has one fast statement for its expected case: push and bulkPush
- *   are an insertOrIgnore, reserve and release (instrumented, with a known
- *   generation) are one conditional UPDATE. Every other case reads the row
+ *   are an insertOrIgnore, reserve, release and complete (instrumented, with
+ *   a known generation) are one conditional UPDATE. Every other case reads the row
  *   first.
  * - When the fast statement affects no row, the store reads the row, calls
  *   Rules::decide() and runs the decision's statement with the guard columns
@@ -52,7 +52,7 @@ use Justrau\Orrery\Storage\TrustedSql;
  *
  * Cycles and outcome accounting:
  * - Every statement that changes the inputs of observed_gap rewrites it, the
- *   fast reserve and release included (one statement each,
+ *   fast reserve, release and complete included (one statement each,
  *   OutcomeAccounting).
  * - olderCycle: before decide(), a row whose generation differs from a
  *   known instrumented generation is checked against the retained summaries
@@ -441,6 +441,8 @@ final class JobStore
                 return $this->counted('reserve', $this->fastReserve($o), $missed);
             case Observation::RELEASE:
                 return $this->counted('release', $this->fastRelease($o), $missed);
+            case Observation::COMPLETE:
+                return $this->counted('complete', $this->fastComplete($o), $missed);
         }
 
         return null;
@@ -541,6 +543,55 @@ final class JobStore
                 'activity_at' => $time,
                 'updated_at' => $time,
             ] + $this->batchFill($connection, $o));
+    }
+
+    /**
+     * completion of the current reservation of the first cycle: the affected
+     * rows, or null when the fast statement does not apply. A later cycle
+     * needs its history row, a counted outcome of the attempt its
+     * accounting, and an unknown runtime the row's reserved_at: they take
+     * the read-decide-write path.
+     */
+    private function fastComplete(Observation $o): ?int
+    {
+        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
+            return null;
+        }
+
+        $runtime = RuntimeClock::elapsedMs($o->uuid);
+
+        if ($runtime === null) {
+            return null;
+        }
+
+        $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+        $time = Clock::toDecimal($o->at);
+        $n = $o->attempt;
+
+        return $connection->table(self::TABLE)
+            ->where('uuid', $o->uuid)
+            ->where('status', 'reserved')
+            ->where('cycle', 1)
+            ->where('cycle_gen', $o->generation)
+            ->where('job_id', $o->jobId)
+            ->where('attempts', $n)
+            ->where('last_outcome_attempt', '<', $n)
+            ->update([
+                // First: MySQL evaluates the SET list from left to right (OutcomeAccounting::gapExpression()).
+                'observed_gap' => OutcomeAccounting::gapExpression($n),
+                'observed_attempts' => new Expression('observed_attempts + 1'),
+                'last_outcome_attempt' => $n,
+                'status' => 'completed',
+                'finished_at' => $time,
+                'runtime_ms' => self::runtimeMs($runtime),
+                'activity_at' => $time,
+                'updated_at' => $time,
+            ] + $this->batchFill($connection, $o));
+    }
+
+    private static function runtimeMs(float $runtime): int
+    {
+        return (int) min(self::MAX_RUNTIME_MS, round($runtime));
     }
 
     /**
@@ -745,7 +796,7 @@ final class JobStore
             $runtime = max(0.0, ($o->at - $row->reservedAt) * 1000);
         }
 
-        $set['runtime_ms'] = $runtime === null ? null : (int) min(self::MAX_RUNTIME_MS, round($runtime));
+        $set['runtime_ms'] = $runtime === null ? null : self::runtimeMs($runtime);
 
         return $set;
     }

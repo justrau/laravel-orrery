@@ -5,7 +5,7 @@
 ## JobStore and Rules
 
 - `JobStore::observe()` applies each observation to `orrery_jobs` with `Rules::decide()`. Each rule is a named method of `Rules` (`push`, `reserve`, `release`, `complete`, `fail`, `markUnknown`, …), and `Decision::$rule` holds its name. `Rules` is pure: it reads no database.
-- A fast conditional statement serves the expected case: an insert-or-ignore for a push, one update for a reservation and a release. Every other case reads the row, decides, and writes with a guard. A guard miss repeats at most `JobStore::MAX_ATTEMPTS` (3) times, then counts a dropped observation.
+- A fast conditional statement serves the expected case: an insert-or-ignore for a push, one update for a reservation, a release and a completion (of the first cycle, with a known runtime and no counted outcome of the attempt). Every other case reads the row, decides, and writes with a guard. A guard miss repeats at most `JobStore::MAX_ATTEMPTS` (3) times, then counts a dropped observation.
 - A completion writes `runtime_ms`. The store writes no metric: the tick counts minutes into `orrery_samples`.
 - Side effects (tag rows, failed tags, history, the occurrence) run only in the package transaction of the write that changed the row.
 - Every write whose `$set` contains `exception_class` or `exception_message` also writes `failure_key = Failures\GroupKey::of(…)`. The key is an HMAC keyed by `app.key` of the original sanitized, bounded message's normalised first line (`GroupKey::normalise()`: the variable parts replaced, version `v2`). A stored key is never recomputed: rows keyed under `v1` (the exact first line) or before the UI rebuild (unsalted) keep their key until retention drops them.
@@ -20,11 +20,11 @@
 
 | Path | Push | Reserve | Completion |
 | --- | --- | --- | --- |
-| Untagged | `insert orrery_jobs` | `update orrery_jobs` | `select orrery_jobs`, `update orrery_jobs` |
+| Untagged | `insert orrery_jobs` | `update orrery_jobs` | `update orrery_jobs` |
 | Tagged | begin, `insert orrery_jobs`, `insert orrery_job_tags`, commit | `update orrery_jobs` | the same |
 
 - `CEILING` (8 untagged, 11 tagged) is an upper bound next to the exact lists, so a later change cannot raise the budget by editing one list.
-- The completion reads its row first: the rule needs the cycle, the accounting guard and the `reserved_at` fallback of the runtime.
+- A completion that the one update does not match reads its row: the rule needs the cycle, the accounting guard and the `reserved_at` fallback of the runtime.
 - A tagged push refreshes the monitoring version and the monitored tags once per `MonitoredTagCache::TTL_SECONDS` (10 s); a separate test pins those two reads.
 - A worker adds, outside the per-job budget: one signal read per second, one heartbeat write per 15 s, and one heartbeat write when a reservation's queue differs from the last written `current_queue`.
 - The measured window runs on a frozen watcher clock (`Watcher::freezeMonotonicForTesting()`).

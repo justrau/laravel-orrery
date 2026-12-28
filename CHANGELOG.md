@@ -10,6 +10,7 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 - **One round trip per statement on MySQL and MariaDB.** The package's own connection no longer prepares each statement on the server first, which cost a second round trip. A connection with a charset such as `gbk` or `sjis`, or an application that sets `PDO::ATTR_EMULATE_PREPARES` itself, keeps its prepares. The application's connections do not change.
 - **A bulk dispatch costs a few statements, not two or five per job.** `Queue::bulk()` and `Bus::batch()` now store the rows of up to 250 jobs in one insert. A bulk of 1,000 jobs sends 10 statements on MySQL, MariaDB and Postgres (22 when the jobs have tags) where it sent about 2,000 (5,000).
+- **A completed job costs one statement, not two.** The completion no longer reads the job's row before it writes it, so an untagged job costs 3 statements in all and a tagged one 6.
 
 ## [0.5.7] - 2026-12-19
 
