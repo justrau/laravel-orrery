@@ -193,10 +193,23 @@ final class LifecycleRacesTest extends CycleTestCase
         self::assertSame('UP', $summary?->cycle_gen);
         $history = $this->historyRows($uuid);
 
+        $reached = 0;
+        Hooks::$callback = function (string $point) use ($uuid, &$reached): void {
+            if ($point === JobStore::BEFORE_OLDER_EVIDENCE) {
+                $reached++;
+                // Only the locked read sees this change.
+                $this->mirror()->table(CycleSummaries::TABLE)->where('job_uuid', $uuid)->update(['cycle_gen' => 'up']);
+            }
+        };
+
         $unmatched = self::unmatched();
         self::assertFalse($this->observe('exception', $uuid, ['jobId' => 100, 'attempt' => 2], ['orreryGen' => 'up'])->applied);
+        self::assertSame([0, $unmatched + 1], [$reached, self::unmatched()], 'the lookup finds no summary');
 
-        self::assertSame($unmatched + 1, self::unmatched());
+        self::assertFalse($this->observe('exception', $uuid, ['jobId' => 100, 'attempt' => 2], ['orreryGen' => 'UP'])->applied);
+        self::assertSame([1, $unmatched + 2], [$reached, self::unmatched()], 'the locked read finds none either');
+
+        $this->mirror()->table(CycleSummaries::TABLE)->where('job_uuid', $uuid)->update(['cycle_gen' => 'UP']);
         self::assertEquals($summary, $this->mirror()->table(CycleSummaries::TABLE)->where('job_uuid', $uuid)->first());
         self::assertSame($history, $this->historyRows($uuid));
     }
