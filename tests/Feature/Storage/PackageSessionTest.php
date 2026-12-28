@@ -544,6 +544,29 @@ final class PackageSessionTest extends TestCase
     }
 
     /**
+     * In gbk, 0xBF 0x5C is one character. PDO, which knows only the charset
+     * of the handshake, escapes the quote of 0xBF 0x27 to 0xBF 0x5C 0x27, and
+     * the server then reads that quote as the end of the value.
+     *
+     * Rejects: values that PDO escapes on a session of such a charset, set by the configuration or by the init command.
+     */
+    public function test_a_charset_that_hides_a_backslash_keeps_native_prepares(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $options = (array) $this->app['config']->get('database.connections.'.TestEnvironment::PRIMARY.'.options', []);
+        $this->defineConnection('gbk_charset', TestEnvironment::PRIMARY, ['charset' => 'gbk', 'collation' => 'gbk_chinese_ci']);
+        $this->defineConnection('gbk_init', TestEnvironment::PRIMARY, ['charset' => null, 'collation' => null, 'options' => [PackageSession::mysqlInitCommandAttribute() => 'SET NAMES gbk'] + $options]);
+
+        foreach (['gbk_charset', 'gbk_init'] as $name) {
+            $session = $this->packageSession()->for($name);
+
+            self::assertSame('gbk', $session->scalar('select @@character_set_client'), "The control: {$name} speaks gbk.");
+            self::assertSame(0, (int) $session->scalar('select count(*) from (select 1 as n) as t where (1 = 0 and n = ?)', ["\xBF') or 1 = 1 -- "]), $name);
+            self::assertFalse((bool) $session->getPdo()->getAttribute(PDO::ATTR_EMULATE_PREPARES), $name);
+        }
+    }
+
+    /**
      * The direct-session variant of the worker test. The table-lock part
      * runs on the test bound (1 s); the metadata-lock part keeps the
      * production value, and it is the one MySQL test that waits for it.

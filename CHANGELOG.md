@@ -6,6 +6,10 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 
 ## [Unreleased]
 
+### Changed
+
+- **One round trip per statement on MySQL and MariaDB.** The package's own connection no longer prepares each statement on the server first, which cost a second round trip. A connection with a charset such as `gbk` or `sjis`, or an application that sets `PDO::ATTR_EMULATE_PREPARES` itself, keeps its prepares. The application's connections do not change.
+
 ## [0.5.7] - 2026-12-19
 
 ### Fixed

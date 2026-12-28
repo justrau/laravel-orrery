@@ -49,8 +49,9 @@ use Throwable;
  *
  * The settings per engine:
  * - MySQL and MariaDB: PDO::ATTR_AUTOCOMMIT true; emulated prepares, so a
- *   statement costs one round trip and not two (an application that sets
- *   ATTR_EMULATE_PREPARES itself keeps its value); the application's init
+ *   statement costs one round trip and not two (not with a charset whose
+ *   characters can hold a quote or a backslash byte, and an application
+ *   that sets ATTR_EMULATE_PREPARES itself keeps its value); the application's init
  *   command stays unchanged; after connect one statement
  *   `SET SESSION autocommit = 1, innodb_lock_wait_timeout = 5,
  *   lock_wait_timeout = 5, max_execution_time = <ms>` (MariaDB:
@@ -974,6 +975,9 @@ final class PackageSession
             : (int) constant('PDO::MYSQL_ATTR_INIT_COMMAND');
     }
 
+    /** The MySQL charsets whose multi-byte characters never hold the byte of a quote or a backslash (clientEscapingIsSafe()). */
+    private const CLIENT_ESCAPED_CHARSETS = ['utf8mb4', 'utf8mb3', 'utf8', 'latin1', 'ascii', 'binary'];
+
     /** Run after an application init command that names an isolation level (MySQL, MariaDB). */
     public const MYSQL_ISOLATION_STATEMENT = 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ';
 
@@ -1337,7 +1341,7 @@ final class PackageSession
                 // One round trip per statement: a server-side prepare is a
                 // trip of its own, and every statement runs once. The values
                 // are still bound. An application's explicit choice stays.
-                $options[PDO::ATTR_EMULATE_PREPARES] ??= true;
+                $options[PDO::ATTR_EMULATE_PREPARES] ??= self::clientEscapingIsSafe($config, $options);
                 // The application's init command stays as it is: the
                 // package settings follow it as their own statements
                 // (afterConnect()), so they never depend on multi-statements.
@@ -1384,6 +1388,26 @@ final class PackageSession
         $config['options'] = $options;
 
         return $config;
+    }
+
+    /**
+     * Whether values that PDO escapes on the client are safe on this MySQL
+     * session. Laravel sets the charset with SET NAMES, which PDO does not
+     * see, so PDO escapes with the charset of the handshake. That is safe
+     * only when no character of the session's charset holds the byte of a
+     * quote or a backslash: gbk, big5, sjis, cp932 and gb18030 have such
+     * characters. An init command that names a charset is not parsed.
+     *
+     * @param  array<string, mixed>  $config
+     * @param  array<int, mixed>  $options
+     */
+    private static function clientEscapingIsSafe(array $config, array $options): bool
+    {
+        $charset = $config['charset'] ?? null;
+        $init = $options[self::mysqlInitCommandAttribute()] ?? null;
+
+        return ($charset === null || (is_string($charset) && in_array(strtolower($charset), self::CLIENT_ESCAPED_CHARSETS, true)))
+            && ! (is_string($init) && preg_match('/names|char/i', $init) === 1);
     }
 
     /**
@@ -1627,7 +1651,7 @@ final class PackageSession
             case 'mysql':
             case 'mariadb':
                 $pdo->setAttribute(PDO::ATTR_AUTOCOMMIT, true);
-                $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, ((array) ($config['options'] ?? []))[PDO::ATTR_EMULATE_PREPARES] ?? true);
+                $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, ((array) ($config['options'] ?? []))[PDO::ATTR_EMULATE_PREPARES] ?? false);
                 break;
 
             case 'pgsql':
