@@ -4,6 +4,7 @@ namespace Justrau\Orrery\Lifecycle;
 
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
+use Justrau\Orrery\Observation\Generation;
 use Justrau\Orrery\Storage\Clock;
 
 /**
@@ -109,9 +110,8 @@ final class CycleSummaries
             return null;
         }
 
-        $summary = $tx->table(self::TABLE)
+        $summary = Generation::guard($tx->table(self::TABLE), $o->generation)
             ->where('job_uuid', $uuid)
-            ->where('cycle_gen', $o->generation)
             ->where('merged', false)
             ->lockForUpdate()
             ->first();
@@ -176,9 +176,8 @@ final class CycleSummaries
             return null;
         }
 
-        $cycle = $tx->table(self::TABLE)
+        $cycle = Generation::guard($tx->table(self::TABLE), $generation)
             ->where('job_uuid', $uuid)
-            ->where('cycle_gen', $generation)
             ->where('merged', false)
             ->value('cycle');
 

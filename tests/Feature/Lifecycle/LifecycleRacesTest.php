@@ -158,6 +158,64 @@ final class LifecycleRacesTest extends CycleTestCase
     }
 
     /**
+     * Rejects: late evidence that writes history for a job removed after the lookup, without its lock.
+     */
+    public function test_a_job_removed_between_the_lookup_and_the_locked_read_counts_unmatched(): void
+    {
+        $uuid = $this->failedAndRetried(self::gen(1));
+        $summary = $this->mirror()->table(CycleSummaries::TABLE)->where('job_uuid', $uuid)->first();
+        $history = $this->historyRows($uuid);
+
+        $removed = false;
+        Hooks::$callback = function (string $point) use ($uuid, &$removed): void {
+            if ($point === JobStore::BEFORE_OLDER_EVIDENCE && ! $removed) {
+                $removed = true;
+                $this->mirror()->table('orrery_jobs')->where('uuid', $uuid)->delete();
+            }
+        };
+
+        $unmatched = self::unmatched();
+        self::assertFalse($this->observe('exception', $uuid, ['jobId' => 100, 'attempt' => 2], ['orreryGen' => self::gen(1)])->applied);
+
+        self::assertTrue($removed, 'the lookup found the summary before the removal');
+        self::assertSame($unmatched + 1, self::unmatched());
+        self::assertEquals($summary, $this->mirror()->table(CycleSummaries::TABLE)->where('job_uuid', $uuid)->first());
+        self::assertSame($history, $this->historyRows($uuid));
+    }
+
+    /**
+     * Rejects: late evidence that a case-folding collation gives to the summary of another generation.
+     */
+    public function test_late_evidence_of_a_generation_in_the_other_case_is_unmatched(): void
+    {
+        $uuid = $this->failedAndRetried('UP');
+        $summary = $this->mirror()->table(CycleSummaries::TABLE)->where('job_uuid', $uuid)->first();
+        self::assertSame('UP', $summary?->cycle_gen);
+        $history = $this->historyRows($uuid);
+
+        $unmatched = self::unmatched();
+        self::assertFalse($this->observe('exception', $uuid, ['jobId' => 100, 'attempt' => 2], ['orreryGen' => 'up'])->applied);
+
+        self::assertSame($unmatched + 1, self::unmatched());
+        self::assertEquals($summary, $this->mirror()->table(CycleSummaries::TABLE)->where('job_uuid', $uuid)->first());
+        self::assertSame($history, $this->historyRows($uuid));
+    }
+
+    /**
+     * A job whose first cycle, of $generation, failed and is frozen in a summary by a native retry.
+     */
+    private function failedAndRetried(string $generation): string
+    {
+        $uuid = $this->uuid();
+        $this->observe('push', $uuid, ['jobId' => 100], ['orreryGen' => $generation]);
+        $this->observe('reserve', $uuid, ['jobId' => 100, 'attempt' => 1], ['orreryGen' => $generation]);
+        $this->observe('fail', $uuid, ['jobId' => 100, 'attempt' => 1, 'exception' => new \RuntimeException('first cycle')], ['orreryGen' => $generation]);
+        self::assertSame('nativeRetry', $this->observe('reserve', $uuid, ['jobId' => 200, 'attempt' => 1], ['orreryGen' => self::G2])->rule);
+
+        return $uuid;
+    }
+
+    /**
      * Rejects: a new occurrence that keeps the bound record of the previous one (never filled from
      * an older failure), or a rejected, accounted or O failure that clears it.
      */

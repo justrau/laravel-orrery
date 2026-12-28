@@ -6,6 +6,7 @@ namespace Justrau\Orrery\Tests\Feature\Bulk;
 
 use Exception;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Str;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Lifecycle\Observation;
@@ -165,9 +166,11 @@ final class BulkStatementsTest extends BulkTestCase
             }
         });
 
+        Exceptions::fake();
         $this->bulk(array_fill(0, 5, new TaggedBudgetJob));
 
         self::assertTrue($failed);
+        $reported ? Exceptions::assertReportedCount(1) : Exceptions::assertNothingReported();
         self::assertSame($reported ? 1 : 0, self::dropped(), 'An error that one row can cause is that row\'s to report.');
         self::assertCount(5, $this->assertPendingParity());
         self::assertSame(5 * count(TaggedBudgetJob::TAGS), $this->mirror()->table('orrery_job_tags')->count());

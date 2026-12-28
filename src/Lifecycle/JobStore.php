@@ -521,7 +521,7 @@ final class JobStore
      */
     private function fastReserve(Observation $o): ?int
     {
-        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
+        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
             return null;
         }
 
@@ -556,7 +556,7 @@ final class JobStore
      */
     private function fastRelease(Observation $o): ?int
     {
-        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
+        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
             return null;
         }
 
@@ -597,11 +597,13 @@ final class JobStore
      * rows, or null when the fast statement does not apply. A later cycle
      * needs its history row, a counted outcome of the attempt its
      * accounting, an unknown runtime the row's reserved_at, and a batch id
-     * that is not plain a binding. They all take the read-decide-write path.
+     * that is not plain a binding. A generation of another producer is often
+     * one the rule rejects, which must not wait for a write lock. They all
+     * take the read-decide-write path.
      */
     private function fastComplete(Observation $o): ?int
     {
-        if (! $o->instrumented || $o->generation === null || $o->jobId === null || $o->attempt === null) {
+        if (! $o->instrumented || $o->generation === null || ! Generation::isOwn($o->generation) || $o->jobId === null || $o->attempt === null) {
             return null;
         }
 

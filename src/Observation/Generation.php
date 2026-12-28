@@ -16,6 +16,12 @@ final class Generation
         return bin2hex(random_bytes(16));
     }
 
+    /** Whether $generation has the form of new(). */
+    public static function isOwn(string $generation): bool
+    {
+        return preg_match('/^[0-9a-f]{32}$/D', $generation) === 1;
+    }
+
     /**
      * Guards a statement by the row's generation, byte for byte: on MySQL and
      * MariaDB the collation of the column folds case, and a generation can
