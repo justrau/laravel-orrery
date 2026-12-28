@@ -14,6 +14,11 @@ All notable changes to Orrery (`justrau/laravel-orrery`) are listed in this file
 - **A failed job costs three statements less.** The package no longer locks a job's row a second time in the same transaction before it adds a history row, and no longer reads back an id that nothing uses.
 - **Less PHP work for each job.** The package keeps its database session while the configuration does not change, and no longer works out the session again at each step of a dispatch.
 
+### Fixed
+
+- **Two generations that differ only by case are two generations.** On MySQL and MariaDB a statement could take one for the other when an application sets `orreryGen` in its payloads itself. Orrery's own values were never affected.
+- **Late evidence for a job that is gone is not stored.** An exception report that arrived while its job was removed could leave a history row without a job.
+
 ## [0.5.7] - 2026-12-19
 
 ### Fixed
