@@ -517,6 +517,33 @@ final class PackageSessionTest extends TestCase
     }
 
     /**
+     * A server-side prepare is a round trip of its own, so it doubles the
+     * cost of every package statement.
+     *
+     * Rejects: Laravel's native prepares on a package session, an application's explicit choice that the package overrides, or an integer that comes back as a string.
+     */
+    public function test_a_mysql_package_statement_costs_one_round_trip(): void
+    {
+        $this->skipUnlessDriver('mysql', 'mariadb');
+        $options = (array) $this->app['config']->get('database.connections.'.TestEnvironment::PRIMARY.'.options', []);
+        $this->defineConnection('native_prepares', TestEnvironment::PRIMARY, ['options' => [PDO::ATTR_EMULATE_PREPARES => false] + $options]);
+        $this->defineConnection('factory_prepares', TestEnvironment::PRIMARY);
+        PackageSession::usePdoFactoryForTesting(fn (string $name, array $config): ?PDO => $name === PackageSession::NAME_PREFIX.'factory_prepares' ? $this->rawPdo($config) : null);
+        $prepares = static fn (Connection $session): int => (int) $session->selectOne("show session status like 'Com_stmt_prepare'")->Value;
+
+        foreach ([TestEnvironment::PRIMARY => false, 'factory_prepares' => false, 'native_prepares' => true] as $name => $native) {
+            $session = $this->packageSession()->for($name);
+            $before = $prepares($session);
+            $row = $session->selectOne('select ? as number, ? as text, 5000000000 as large, 1.5e0 as fraction', [7, "a'b\\c?"]);
+
+            self::assertSame($native, $prepares($session) > $before, $name);
+            self::assertSame([7, "a'b\\c?", 5_000_000_000, 1.5], [$row->number, $row->text, $row->large, $row->fraction], $name);
+        }
+
+        self::assertFalse((bool) $this->app['db']->connection(TestEnvironment::PRIMARY)->getPdo()->getAttribute(PDO::ATTR_EMULATE_PREPARES), 'The application keeps its native prepares.');
+    }
+
+    /**
      * The direct-session variant of the worker test. The table-lock part
      * runs on the test bound (1 s); the metadata-lock part keeps the
      * production value, and it is the one MySQL test that waits for it.

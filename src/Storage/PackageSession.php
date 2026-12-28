@@ -48,7 +48,9 @@ use Throwable;
  *   Linux), and a connection that drops later still reconnects once.
  *
  * The settings per engine:
- * - MySQL and MariaDB: PDO::ATTR_AUTOCOMMIT true; the application's init
+ * - MySQL and MariaDB: PDO::ATTR_AUTOCOMMIT true; emulated prepares, so a
+ *   statement costs one round trip and not two (an application that sets
+ *   ATTR_EMULATE_PREPARES itself keeps its value); the application's init
  *   command stays unchanged; after connect one statement
  *   `SET SESSION autocommit = 1, innodb_lock_wait_timeout = 5,
  *   lock_wait_timeout = 5, max_execution_time = <ms>` (MariaDB:
@@ -1332,6 +1334,10 @@ final class PackageSession
             case 'mariadb':
                 $options[PDO::ATTR_TIMEOUT] = $this->connectTimeoutSeconds();
                 $options[PDO::ATTR_AUTOCOMMIT] = true;
+                // One round trip per statement: a server-side prepare is a
+                // trip of its own, and every statement runs once. The values
+                // are still bound. An application's explicit choice stays.
+                $options[PDO::ATTR_EMULATE_PREPARES] ??= true;
                 // The application's init command stays as it is: the
                 // package settings follow it as their own statements
                 // (afterConnect()), so they never depend on multi-statements.
@@ -1515,7 +1521,7 @@ final class PackageSession
         $pdo = $factory === null ? null : $factory($sessionName, $config);
 
         if ($pdo instanceof PDO) {
-            $this->applyToFactoryPdo($pdo, $driver, $pooled);
+            $this->applyToFactoryPdo($pdo, $config, $driver, $pooled);
             $this->afterConnect($pdo, $config, $driver, $pooled, $sibling);
 
             return $pdo;
@@ -1609,8 +1615,10 @@ final class PackageSession
     /**
      * The settings that Laravel's connector would apply, for a PDO from the
      * test factory.
+     *
+     * @param  array<string, mixed>  $config
      */
-    private function applyToFactoryPdo(PDO $pdo, string $driver, bool $pooled): void
+    private function applyToFactoryPdo(PDO $pdo, array $config, string $driver, bool $pooled): void
     {
         // Exception mode first: a failed setting must never pass unnoticed.
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -1619,6 +1627,7 @@ final class PackageSession
             case 'mysql':
             case 'mariadb':
                 $pdo->setAttribute(PDO::ATTR_AUTOCOMMIT, true);
+                $pdo->setAttribute(PDO::ATTR_EMULATE_PREPARES, ((array) ($config['options'] ?? []))[PDO::ATTR_EMULATE_PREPARES] ?? true);
                 break;
 
             case 'pgsql':
