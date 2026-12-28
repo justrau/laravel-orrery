@@ -3,19 +3,24 @@
 namespace Justrau\Orrery\Queue;
 
 use Closure;
+use Generator;
 use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Queue\DatabaseQueue as BaseDatabaseQueue;
 use Justrau\Orrery\Lifecycle\JobStore;
 use Justrau\Orrery\Lifecycle\Observation;
 use Justrau\Orrery\Maintenance\TickBudget;
 use Justrau\Orrery\Observation\CommitDeferral;
 use Justrau\Orrery\Observation\DeferredWork;
+use Justrau\Orrery\Observation\Generation;
 use Justrau\Orrery\Observation\PayloadIdentity;
+use Justrau\Orrery\Runtime\ErrorKinds;
 use Justrau\Orrery\Runtime\Hooks;
 use Justrau\Orrery\Runtime\Watcher;
 use Justrau\Orrery\Storage\Clock;
+use Justrau\Orrery\Storage\EscapedValue;
 use Justrau\Orrery\Storage\HostFiles;
 use Justrau\Orrery\Storage\PackageSession;
 use Justrau\Orrery\Storage\TrustedSql;
@@ -32,7 +37,8 @@ use Throwable;
  *   never touches the application's transaction.
  * - observe(): builds the bulkPush observations of one insert now and returns
  *   the work that the commit deferral runs: it inserts the
- *   bulkPush rows (`pending`, job_id_unresolved, bulk_floor_id = floor), and
+ *   bulkPush rows (`pending`, job_id_unresolved, bulk_floor_id = floor) in
+ *   batches of BATCH_ROWS rows and BATCH_BYTES of payload, and
  *   then runs one resolution for the whole insert.
  * - The resolution reads the jobs rows with `id > floor` of the queue, in id
  *   order, at most (count + 1,000) rows, on the observer session. A row
@@ -115,6 +121,14 @@ class BulkResolver
 
     private const P2_ROW = 'bulk:p2_row';
 
+    private const P2_ROWS = 'bulk:p2_rows';
+
+    /** The rows of one insert, and of one resolving update, of a bulk. */
+    public const BATCH_ROWS = 250;
+
+    /** The payload bytes of one insert, so that no statement comes near a server's packet limit (16 MB on MariaDB). */
+    public const BATCH_BYTES = 1_048_576;
+
     private const TICK_READ = 'bulk:tick_read';
 
     public function __construct(
@@ -136,8 +150,8 @@ class BulkResolver
 
     /**
      * The bulkPush observations of one insert, built now, and the work that
-     * runs them: the bulkPush rows in insert order, each in its own watched
-     * attempt, then one resolution. Null when no payload gives an
+     * runs them: the bulkPush rows in insert order, in batches, then one
+     * resolution. Null when no payload gives an
      * observation.
      *
      * The commit deferral holds this work as one item, so a dropped bulk
@@ -194,14 +208,21 @@ class BulkResolver
         $run = function () use ($store, $batch): void {
             $watcher = Watcher::instance();
 
-            // Each bulkPush row on its own: one row's error skips neither the
-            // later rows nor the resolution. Each write frees its decoded
-            // copy; the resolution reads only the uuid and the generation.
-            foreach ($batch->observations() as $observation) {
+            foreach (self::insertBatches($batch->observations()) as $observations) {
+                // A batch that fails, or a row that existed already, goes
+                // row by row, each on its own: one row's error skips neither
+                // the later rows nor the resolution.
+                $inserted = count($observations) === 1 ? null : $watcher->attempt(self::P2_ROWS, static fn (): array => self::insertBatch($store, $observations));
+
                 try {
-                    $watcher->attempt(self::P2_ROW, static fn () => $store->observe($observation));
+                    foreach ($inserted?->succeeded() === true ? $inserted->value() : $observations as $observation) {
+                        $watcher->attempt(self::P2_ROW, static fn () => $store->observe($observation));
+                    }
                 } finally {
-                    $observation->forgetDecoded();
+                    // The resolution reads only the uuid and the generation.
+                    foreach ($observations as $observation) {
+                        $observation->forgetDecoded();
+                    }
                 }
             }
 
@@ -296,14 +317,128 @@ class BulkResolver
             $rows = $this->readAbove($batch->connection, $batch->queue, $batch->floor, $batch->count() + self::MARGIN);
             $matches = self::match(self::wanted($batch->observations()), $rows);
 
+            $wanted = [];
+
             foreach ($batch->observations() as $observation) {
                 $id = $matches[BulkBatch::key($observation)] ?? null;
 
                 if ($id !== null) {
-                    $this->resolveRow($observation->uuid, $observation->generation, $id);
+                    if (isset($wanted[$observation->uuid])) {
+                        // A repeated uuid: each publication is tried, in insert order.
+                        $this->resolveRows($wanted);
+                        $wanted = [];
+                    }
+
+                    $wanted[$observation->uuid] = [$observation->generation, $id];
                 }
             }
+
+            $this->resolveRows($wanted);
         });
+    }
+
+    /**
+     * One batch: the observations that still go to observe(). An error that a
+     * single row can cause (a value, a deadlock, a lock timeout) gives them
+     * all, unreported: each row then reports its own, so nothing that is
+     * stored counts as dropped, and one locked row counts one timeout. Any
+     * other error is reported, and the rows go to observe() too.
+     *
+     * @param  non-empty-list<Observation>  $observations
+     * @return list<Observation>
+     */
+    private static function insertBatch(JobStore $store, array $observations): array
+    {
+        try {
+            return $store->observeBulk($observations);
+        } catch (Throwable $error) {
+            // SQLSTATE classes: data exception, integrity constraint, transaction rollback.
+            $ofOneRow = ErrorKinds::isMirrorTimeout($error)
+                || ($error instanceof QueryException && preg_match('/^(22|23|40)/', (string) $error->getCode()) === 1);
+
+            return $ofOneRow ? $observations : throw $error;
+        }
+    }
+
+    /**
+     * The observations of a bulk in insert order, in batches of at most
+     * BATCH_ROWS rows and BATCH_BYTES of payload (one larger payload is a
+     * batch of its own). A uuid that repeats starts a new batch, so each
+     * batch names a row once.
+     *
+     * @param  list<Observation>  $observations
+     * @return Generator<int, non-empty-list<Observation>>
+     */
+    private static function insertBatches(array $observations): Generator
+    {
+        $batch = [];
+        $bytes = 0;
+
+        foreach ($observations as $observation) {
+            $size = strlen($observation->payload);
+
+            if ($batch !== [] && (count($batch) === self::BATCH_ROWS || $bytes + $size > self::BATCH_BYTES || isset($batch[$observation->uuid]))) {
+                yield array_values($batch);
+                $batch = [];
+                $bytes = 0;
+            }
+
+            $batch[$observation->uuid] = $observation;
+            $bytes += $size;
+        }
+
+        if ($batch !== []) {
+            yield array_values($batch);
+        }
+    }
+
+    /**
+     * resolveRow() for many rows: one guarded update per BATCH_ROWS rows. A
+     * row without a generation takes resolveRow().
+     *
+     * @param  array<string, array{?string, int}>  $wanted  [generation, jobs.id] by uuid
+     */
+    private function resolveRows(array $wanted): void
+    {
+        $stamped = array_filter($wanted, static fn (array $row): bool => $row[0] !== null);
+
+        foreach (array_diff_key($wanted, $stamped) as $uuid => [$generation, $id]) {
+            $this->resolveRow($uuid, $generation, $id);
+        }
+
+        $connection = Container::getInstance()->make(PackageSession::class)->mirror();
+
+        foreach (array_chunk($stamped, self::BATCH_ROWS, true) as $rows) {
+            $ids = [];
+            $generations = [];
+
+            foreach ($rows as $uuid => [$generation, $id]) {
+                array_push($ids, EscapedValue::of($connection, $uuid), $id);
+                array_push($generations, $uuid, $generation);
+            }
+
+            $case = 'CASE uuid '.str_repeat('WHEN %s THEN %s ', count($rows)).'END';
+
+            $query = $connection->table(JobStore::TABLE)
+                ->whereIn('uuid', array_keys($rows))
+                ->where('status', 'pending')
+                ->where('job_id_unresolved', true)
+                ->whereNull('job_id');
+
+            // Bound: a generation can come from a payload, and the SQL text reaches a report. Its bytes, as in Generation::guard().
+            $wanted = 'CASE uuid '.str_repeat('WHEN ? THEN ? ', count($rows)).'END';
+            Generation::foldsCase($query)
+                ? $query->whereRaw('CAST(cycle_gen AS BINARY) = CAST('.$wanted.' AS BINARY)', $generations)
+                : $query->whereRaw('cycle_gen = '.$wanted, $generations);
+
+            $query
+                ->update([
+                    'cycle_first_job_id' => TrustedSql::expression('COALESCE(cycle_first_job_id, '.$case.')', ...$ids),
+                    'job_id' => TrustedSql::expression($case, ...$ids),
+                    'job_id_unresolved' => false,
+                    'updated_at' => Clock::toDecimal(Clock::now()),
+                ]);
+        }
     }
 
     /**
@@ -622,7 +757,7 @@ class BulkResolver
         if ($generation === null) {
             $query->whereNull('cycle_gen');
         } else {
-            $query->where('cycle_gen', $generation);
+            Generation::guard($query, $generation);
         }
 
         return $query->update([

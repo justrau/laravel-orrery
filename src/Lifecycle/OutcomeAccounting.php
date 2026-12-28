@@ -66,7 +66,7 @@ final class OutcomeAccounting
     /**
      * The gap as one SQL expression for a statement that leaves the row with
      * `attempts` = $n and adds one to the observed and running terms when
-     * last_outcome_attempt < $n. That covers both fast statements:
+     * last_outcome_attempt < $n. That covers the fast statements:
      * - the fast reserve (`reserved` at attempt n: a = 1 when last < n);
      * - the fast release of the current attempt n (`pending`, and the release
      *   itself is the outcome of n: observed + 1 when last < n).

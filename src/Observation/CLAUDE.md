@@ -12,7 +12,7 @@ With `swap_connector` on (the default), `Connectors\DatabaseConnector` returns t
 - `pushRaw()` stamps a new generation and observes a republish.
 - `pop()`: the heartbeat (worker processes only), the control check, then the reservation with this worker's identity. It forwards every argument.
 - `deleteAndRelease()` and `release()`: the release with the new job id.
-- `bulk()`: `parent::bulk()` unchanged with the call's capture (`Queue\BulkCapture`), then `BulkResolver::observe()` of the records built during the call, and of Laravel 13's after-commit insert at its own time. One path serves every Laravel release.
+- `bulk()`: `parent::bulk()` unchanged with the call's capture (`Queue\BulkCapture`), then `BulkResolver::observe()` of the records built during the call, and of Laravel 13's after-commit insert at its own time. One path serves every Laravel release. The rows are written in batches (`BulkResolver::BATCH_ROWS`, `BATCH_BYTES`): one insert (`JobStore::observeBulk()`) and one resolving update per batch, with a transaction and a tag insert when the batch has tags. A failed batch, and a row that existed already, go row by row through `JobStore::observe()`.
 - A payload without a canonical-UUID `uuid` or `id` is never mirrored.
 
 **Uninstrumented connections.** With the swap off, or when another package's connector wins the `database` binding, only outcomes are mirrored: no `pending` or `reserved` row. `Queue\Instrumentation::uninstrumented()` lists those connections (`/api/health`, `/api/workload` with `instrumented: false`).

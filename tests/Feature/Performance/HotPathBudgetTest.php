@@ -41,19 +41,17 @@ use PHPUnit\Framework\AssertionFailedError;
  *
  * | Path | Push | Reserve | Completion | Total |
  * | --- | --- | --- | --- | --- |
- * | swap on, untagged | 1 | 1 | 2 | 4 |
- * | swap on, tagged | 4 | 1 | 2 | 7 |
+ * | swap on, untagged | 1 | 1 | 1 | 3 |
+ * | swap on, tagged | 4 | 1 | 1 | 6 |
  *
  * CEILING holds the numbers before the core phase (8 and 11) as an upper
  * bound next to the exact lists, so a later change cannot raise the budget
  * by editing one list.
  *
- * The completion is one read of the row and one guarded update in
- * autocommit, which also writes runtime_ms (the tick counts
- * the minutes into orrery_samples, so a completion writes no metric). The
- * read gives the rule its row: the cycle (a `completed` history row only
- * when cycle > 1), the accounting guard and the reserved_at
- * fallback of the runtime.
+ * The completion is one guarded update in autocommit, which also writes
+ * runtime_ms and the outcome accounting (the tick counts the minutes into
+ * orrery_samples, so a completion writes no metric). A completion of a later
+ * cycle, or of an attempt with a counted outcome, reads its row first.
  */
 final class HotPathBudgetTest extends TestCase
 {
@@ -61,7 +59,7 @@ final class HotPathBudgetTest extends TestCase
     private const UNTAGGED = [
         'push' => ['insert orrery_jobs'],
         'reserve' => ['update orrery_jobs'],
-        'complete' => ['select orrery_jobs', 'update orrery_jobs'],
+        'complete' => ['update orrery_jobs'],
     ];
 
     /** The warm tagged success path with the swap on (the monitoring cache is warm). */
@@ -78,7 +76,7 @@ final class HotPathBudgetTest extends TestCase
     private const LOOKUPS = [
         'push' => ['CommitDeferral' => 1, 'JobStore' => 1, 'OpenBulkCaptures' => 4, 'PackageSession' => 1, 'PendingBulkCaptures' => 1, 'Watcher' => 1],
         'reserve' => ['CommitDeferral' => 3, 'Heartbeats' => 2, 'JobStore' => 1, 'ObserveJobProcessing' => 1, 'PackageSession' => 1, 'PendingBulkCaptures' => 1, 'ProcessState' => 4, 'RecordWorkerHeartbeat' => 3, 'RuntimeClock' => 1, 'Watcher' => 5],
-        'complete' => ['Degradation' => 1, 'JobStore' => 1, 'ObserveJobAttempted' => 1, 'ObserveJobProcessed' => 1, 'PackageSession' => 2, 'PendingBulkCaptures' => 1, 'RuntimeClock' => 2, 'Watcher' => 2],
+        'complete' => ['Degradation' => 1, 'JobStore' => 1, 'ObserveJobAttempted' => 1, 'ObserveJobProcessed' => 1, 'PackageSession' => 1, 'PendingBulkCaptures' => 1, 'RuntimeClock' => 2, 'Watcher' => 2],
     ];
 
     private bool $recording = false;
@@ -182,13 +180,13 @@ final class HotPathBudgetTest extends TestCase
     /**
      * Rejects: an extra mirror statement on the success path.
      */
-    public function test_untagged_success_path_costs_four_round_trips(): void
+    public function test_untagged_success_path_costs_three_round_trips(): void
     {
         $this->runJob(new BasicJob);
 
         $this->recordJob(new BasicJob);
 
-        $this->assertBudget(self::UNTAGGED, 4);
+        $this->assertBudget(self::UNTAGGED, 3);
         self::assertSame([], $this->observer, 'the swap-on path reads no application table');
         $this->assertCompletedRow();
     }
@@ -196,13 +194,13 @@ final class HotPathBudgetTest extends TestCase
     /**
      * Rejects: one tag insert per tag.
      */
-    public function test_tagged_job_costs_seven(): void
+    public function test_tagged_job_costs_six(): void
     {
         $this->runJob(new TaggedBudgetJob);
 
         $uuid = $this->recordJob(new TaggedBudgetJob);
 
-        $this->assertBudget(self::TAGGED, 7);
+        $this->assertBudget(self::TAGGED, 6);
         $this->assertCompletedRow();
         self::assertSame(
             TaggedBudgetJob::TAGS,
@@ -221,7 +219,7 @@ final class HotPathBudgetTest extends TestCase
 
         $this->recordJob(new TaggedBudgetJob);
 
-        $this->assertBudget(['push' => ['select orrery_settings', 'select orrery_monitored_tags', ...self::TAGGED['push']]] + self::TAGGED, 9);
+        $this->assertBudget(['push' => ['select orrery_settings', 'select orrery_monitored_tags', ...self::TAGGED['push']]] + self::TAGGED, 8);
         $this->assertCompletedRow();
     }
 
@@ -235,7 +233,7 @@ final class HotPathBudgetTest extends TestCase
         $this->runJob(new BasicJob);
         $this->recordJob(new BasicJob);
 
-        $this->assertBudget(self::UNTAGGED, 4);
+        $this->assertBudget(self::UNTAGGED, 3);
         self::assertSame([], $this->stray, 'every package statement ran on the counted mirror session');
 
         // The counted session reaches the configured mirror connection:
@@ -265,7 +263,7 @@ final class HotPathBudgetTest extends TestCase
 
         $this->recordJob(new BasicJob);
 
-        $this->assertBudget(self::UNTAGGED, 4);
+        $this->assertBudget(self::UNTAGGED, 3);
 
         // A new mirror session reads nothing before its first statement,
         // except the sibling SQLite mirror file, which reads its schema
@@ -276,9 +274,9 @@ final class HotPathBudgetTest extends TestCase
         $extra = $sessions->mirrorIsSibling() ? 1 : 0;
 
         if ($pooled) {
-            self::assertGreaterThanOrEqual(4, $coldTrips, 'the cold round trips: '.json_encode($this->trips));
+            self::assertGreaterThanOrEqual(3, $coldTrips, 'the cold round trips: '.json_encode($this->trips));
         } else {
-            self::assertSame(4 + $extra, $coldTrips, 'the cold round trips: '.json_encode($this->trips));
+            self::assertSame(3 + $extra, $coldTrips, 'the cold round trips: '.json_encode($this->trips));
         }
 
         self::assertNotNull($this->mirror()->table('orrery_jobs')->where('uuid', $cold)->value('uuid'));
@@ -296,7 +294,7 @@ final class HotPathBudgetTest extends TestCase
         $uuid = $this->recordJob(new BasicJob);
 
         try {
-            $this->assertBudget(self::UNTAGGED, 4);
+            $this->assertBudget(self::UNTAGGED, 3);
         } catch (AssertionFailedError) {
             self::assertSame(0, $this->total(), 'the open breaker skipped every package statement');
             self::assertNull($this->mirror()->table('orrery_jobs')->where('uuid', $uuid)->value('uuid'));

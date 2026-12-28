@@ -36,7 +36,7 @@ Every change keeps these.
 
 - **Watcher only, never throw into the host.** Every package operation runs inside `Runtime\Watcher::run()` or `attempt()`. The queue, the job and the application's transactions behave as without the package. Reports carry no job value (`SafeError`).
 - **Unknown is never zero.** A value that could not be read is null, absent or `unknown`, never 0, "idle" or "healthy", in the API and in the SPA. A capped or censored value says "at least".
-- **The hot-path budget is fixed.** `HotPathBudgetTest` and `FailurePathBudgetTest` pin the round trips of the success and failure paths exactly (untagged 1 + 1 + 2, tagged 4 + 1 + 2). Change a budget only with a spec change.
+- **The hot-path budget is fixed.** `HotPathBudgetTest` and `FailurePathBudgetTest` pin the round trips of the success and failure paths exactly (untagged 1 + 1 + 1, tagged 4 + 1 + 1). Change a budget only with a spec change.
 - **Every package read and write goes through `Storage\PackageSession`**, never the application's connection.
 - **SQLite host files.** D17: the package never writes a host file automatically; only operator actions do. D18: automatic reads only in WAL. See `src/Storage/CLAUDE.md`.
 - **Static state.** Package state lives in container bindings (singleton for process state, scoped for a unit of work). A new static is allowed only for the public static API or a test seam, listed in `StaticStateInventoryTest` with its reset in the owning module's `resetForTesting()`. See `tests/CLAUDE.md`.
