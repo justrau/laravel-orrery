@@ -27,4 +27,5 @@ test('tileText formats a count and keeps a text value', () => {
 test('tileText marks a lower bound with ≥', () => {
     assert.equal(tileText({value: 1000, atLeast: true}), '≥ 1,000');
     assert.equal(tileText({value: 1000, atLeast: false}), '1,000');
+    assert.equal(tileText({value: '123k', atLeast: true}), '≥ 123k');
 });

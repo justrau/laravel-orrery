@@ -7,6 +7,7 @@
     import Icon from '../../components/ui/Icon.vue';
     import Notice from '../../components/ui/Notice.vue';
     import GroupRow from '../../components/ui/GroupRow.vue';
+    import StatTiles from '../../components/ui/StatTiles.vue';
     import InspectorLayout from '../../shell/InspectorLayout.vue';
     import {failureGroups, groupsIncomplete, sidebarQueues} from '../../shell/data';
     import {live, liveWatcherHealth, requestLiveRefresh, setToolbar} from '../../shell/store';
@@ -42,6 +43,7 @@
         hasGlobalPause,
         nativeContinueCommands,
         overviewAttention,
+        overviewTiles,
         queueControlSelection,
         queuesSubtitle,
         retentionOf,
@@ -88,6 +90,8 @@
      * - Every poll reads the rest: the control signals, the throughput (and
      *   from it the rate of the last five minutes) and the markers. A
      *   response is applied only while its poll is the newest one.
+     * - The headline tiles (overviewTiles()) read only these parts: the
+     *   shell's workload and workers, and the screen's throughput.
      * - The attention notices follow the spec's rule (attentionItems()), and
      *   the subtitle also names the watcher health.
      * - A pause, continue or terminate opens a ConfirmSheet with a FROZEN
@@ -122,6 +126,7 @@
             InspectorLayout,
             Notice,
             QueueCard,
+            StatTiles,
             'o-button': Button,
         },
 
@@ -157,6 +162,18 @@
         },
 
         computed: {
+            /** The headline tiles (overviewTiles()): the shell's workload and workers, and the screen's throughput. */
+            kpi() {
+                return overviewTiles({
+                    workload: this.workload,
+                    workers: this.workers,
+                    throughput: this.throughput,
+                    workloadError: this.live.workloadError,
+                    workersError: this.live.workersError,
+                    throughputError: !!this.errors.throughput,
+                });
+            },
+
             leaveText() {
                 return codeText('bulk_run_in_progress');
             },
@@ -570,6 +587,8 @@
     <inspector-layout>
         <poll :request="refresh" :interval="pollSeconds" />
 
+        <stat-tiles class="o-overview__kpi" :tiles="kpi.tiles" :stale="kpi.stale" data-kpi-row />
+
         <div v-if="canOperate" class="o-overview__bulk" data-bulk-run>
             <bulk-run :open="bulk.open" action="retry" :source="bulk.source" :selection-key="bulk.key"
                       :storage-key="$options.BULK_STORAGE_KEY" source-kind="groups"
@@ -773,6 +792,47 @@
 
     .o-overview__action {
         min-width: 140px;
+    }
+
+    /* The layout column shrinks its children: the tile row keeps its height. */
+    .o-overview__kpi {
+        flex-shrink: 0;
+    }
+
+    /*
+     * A label that wraps never moves its value: the values sit at the foot of
+     * the tiles, on one line, so a new value never changes the row's height.
+     */
+    .o-overview__kpi :deep(.o-stat-tiles__value) {
+        margin-top: auto;
+        white-space: nowrap;
+    }
+
+    /*
+     * Below 768 px five columns are too narrow: two per line, the last tile
+     * alone on its line. Two classes beat StatTiles' own `.o-stat-tiles`
+     * rule, whatever the order of the bundled styles.
+     */
+    @media (max-width: 767px) {
+        .o-overview__kpi.o-stat-tiles {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .o-overview__kpi.o-stat-tiles :deep(.o-stat-tiles__tile) {
+            border-bottom: 1px solid var(--color-separator);
+            border-right: 0;
+        }
+
+        .o-overview__kpi.o-stat-tiles :deep(.o-stat-tiles__tile:nth-child(odd)) {
+            border-right: 1px solid var(--color-separator);
+        }
+
+        .o-overview__kpi.o-stat-tiles :deep(.o-stat-tiles__tile:last-child) {
+            border-bottom: 0;
+            border-right: 0;
+            grid-column: 1 / -1;
+        }
     }
 
     .o-overview__section {
